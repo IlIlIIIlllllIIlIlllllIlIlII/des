@@ -1,5 +1,10 @@
 # 运行生成的产物（报表/图片/动画/JSON），不入库
 results/
+# 未带 --out 时落在项目根目录的散落产物
+/*.png
+/*.gif
+/*.txt
+/*.json
 
 # Python
 __pycache__/
