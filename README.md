@@ -1,0 +1,285 @@
+# 梁场离散事件仿真（DES / simpy）
+
+基于离散事件仿真（DES）+ Python `simpy`，对预制梁场（precast beam yard）建模：
+把"钢筋笼 → 模板安装 → 浇筑 → 养护 → 拆模 → 张拉 → 压浆 → 移梁 → 存梁 → 装车运出"这条
+**工序链**和**资源容量**（台座、模板、龙门吊、存梁台位……）翻译成离散事件模型，回答四类问题：
+
+1. **产能 / 工期验证**：某型梁 N 片、截止 d 天，现有资源能否按期完成？
+2. **资源瓶颈识别**：谁满负荷、谁在排队（利用率 / 等待 / 队长）。
+3. **资源配置优化**：扫台座数、模板套数、存梁位数……找满足工期的最优组合。
+4. **随机扰动分析**：节拍用三角分布、设备可故障，多次复现（蒙特卡洛）求 makespan 的
+   期望、标准差与 95% 置信区间。
+
+## 快速开始
+
+```bash
+pip install simpy matplotlib pytest
+
+# 基线方案：30 片梁，8 次复现，文本报表 + 利用率图 + 甘特图
+python -m beamyard.main run --seed 42 --plot --gantt --out results/
+
+# 一键输出全部产物：报表 + 利用率图 + 利用率曲线 + 甘特图 + 动画 + JSON
+python -m beamyard.main run -r 1 --all --out results/
+# （文字报表始终会写入 results/report.txt；各产物由对应 flag 控制，
+#   只跑 --animate 就只有 sim.gif 更新——用 --all 一次全出）
+
+# 台座数敏感性 4..8：每次 20 复现 + 对比箱线图 + 推荐配置
+python -m beamyard.main sweep -k beds -v 4 5 6 7 8 -r 20 --out results/
+
+# 自定义需求计划：CSV 读入 + 甘特图
+python -m beamyard.main run --demand-csv demand_br1.csv --gantt
+
+# 生成 / 使用 TOML 配置模板（三独立文件 + 合并视图）
+python -m beamyard.main init-config config/
+#   → config/scenario.toml（资源数量）  config/process.toml（施工工序流程）
+#     config/demand.toml（梁数+架梁计划） config/base.toml（合并视图）
+python -m beamyard.main run --scenario config/scenario.toml \
+    --process config/process.toml --demand-file config/demand.toml -r 30
+python -m beamyard.main run --config config/base.toml -r 30   # 合并视图等价
+
+# 导出 JSON 供二次分析 / 无 pytest 的自检（C1/C2/C5）
+python -m beamyard.main run --export-json results/base.json
+python -m beamyard.main selfcheck
+```
+
+时间单位：**小时 (h)**，报告中按 24h/天换算。连续时钟（不设班次）。
+
+## 配置文件（三个独立文件）
+
+```bash
+python -m beamyard.main init-config config/   # 一次生成全部模板
+```
+
+| 文件 | 管什么 |
+|---|---|
+| `config/scenario.toml` | **资源数量**：台座 `beds`、模板 `form_sets`、龙门吊 `gantry_cranes`、存梁台位 `storage_capacity` 等 + 行为/统计参数 |
+| `config/process.toml` | **施工工序流程**：`[[routes.梁型]]` 工序链（每片梁走哪几步、各步占哪些资源、顺序如何），可增删/调序 |
+| `config/demand.toml` | **梁数与架梁计划**：`[[demand]]` 行（qty=总梁数、release_time/due_h/install_h）；架梁节奏可选放 `[install]` 节 |
+
+三个文件**可单独改、单独用**（没给的部分用内置默认）：
+
+```bash
+# 只定制工序流程，其余用默认
+python -m beamyard.main run --process config/process.toml
+
+# 只定制资源数量（还能再叠加命令行覆盖）
+python -m beamyard.main run --scenario config/scenario.toml --beds 8 -r 20
+
+# 在 demand.toml 末尾追加架梁节奏（[install] 节）后运行
+[install]
+start_h = 240.0
+per_day = 1.0
+```
+
+> **自动加载**：只要 `config/` 目录下存在这三个文件，**不带任何配置参数裸跑 `run`/`sweep` 也会自动加载**（stderr 会提示"已自动加载配置"）。所以平时改完文件直接 `python -m beamyard.main run` 即可；显式给了 `--config` 或 `--scenario/--process/--demand-file` 时不再自动加载（以显式为准）。
+
+## 目录结构
+
+```
+beamyard/
+  config.py     参数 dataclass + 工序链 route 表 + 默认需求 + TOML 模板导出/回读
+  data.py       需求计划（CSV 读写 / 随机生成 / 校验）
+  model.py      simpy 内核：资源、单梁进程、watchdog、可复现 RNG
+  monitor.py    统计采集（与模型解耦）+ 资源指标聚合（利用率/等待/队长）
+  scenarios.py  多复现聚合（t 置信区间）、参数扫描、推荐配置
+  analyze.py    文本报表 + 利用率柱状图 / 甘特图 / 方案对比箱线图
+  main.py       CLI（run / sweep / init-config / selfcheck）
+```
+
+## 建模约定（重要）
+
+### 工序链 = 表驱动（核心扩展点）
+
+工序链在 `config.DEFAULT_ROUTES` 中用 `StepDef` 元组定义。**每片梁沿表逐步执行**，每个 step 用
+三组资源键字段描述引擎行为（见 `config.py` 模块 docstring）：
+
+| 字段 | 含义 |
+|---|---|
+| `acquire` | 本步需**新获取**的资源（已持有的自动跳过），按全局锁序递增获取 |
+| `hold` | 本步新获取且需**跨步保留**的资源（必须 ⊆ acquire）。未 release 的旧持有自动延续 |
+| `release` | 本步要释放的已在手资源 |
+| `release_at` | 释放时机：`"end"`（默认）本步作业完成后释放（如拆模完成台座才空出）；`"start"` 本步开始前先释放再获取（如装车一开始存梁位就腾出，同时避免与龙门吊的循环等待） |
+
+**增删工序、调整先后顺序（如"先拆模再养护"）只改这张表，`model.py`/`monitor.py` 一行不用动。**
+例如把默认"养护占台座 → 拆模释放"改成"先拆模 → 养护为纯延时"：
+
+```python
+StepDef("strip", 7, release=("bed", "form")),   # 先拆模：立即释放台座+模板
+StepDef("cure", 48),                           # 后养护：纯延时，不占任何资源
+```
+
+真实"拆模后运到养护区养护"则需**新增资源键**（如 `curing_shed`）——**纯配置即可，无需改代码**，
+在 `scenario.toml` 的 `[scenario]` 下加一行点式键（键名 = 工序里 acquire/hold/release 用的代号）：
+
+```toml
+[scenario]
+resources.curing_shed = 2   # 自定义资源：蒸汽养护棚，同时可养护 2 片梁
+```
+
+然后 `process.toml` 的 `cure` 步即可 `acquire=['curing_shed']`。内置 8 类之外的资源都这么加；
+`resources.键名` 也可以覆盖内置数量（如 `resources.bed = 6`）。物理顺序的合理性由配置者负责，
+模型只保证机械一致性。
+
+#### 技巧：如何表达"占住工位直到另一资源可用"（两步持有）
+
+典型场景：钢筋笼在**绑扎区**绑完，要**吊装到台座**、腾出绑扎工位，才能绑下一个。
+若只写一步 `rebar: acquire=[rebar_station]`，绑完工位即自动释放，绑扎就能独立于台座跑在前面
+（不符合现场）。用"**两步持有**"表达：
+
+```toml
+[[routes.B32]]          # 现状：绑完即释放工位（工位独立于台座）
+name = 'rebar'
+acquire = ['rebar_station']
+# 无 hold → 绑完自动释放
+
+[[routes.B32]]          # 改法：绑扎并【占住工位】
+name = 'rebar'
+acquire = ['rebar_station']
+hold = ['rebar_station']
+
+[[routes.B32]]          # 等台座空→吊装上台→【让出工位】
+name = 'cage_to_bed'
+acquire = ['bed']       # 等 bed 的这段时间，rebar_station 仍被持有
+hold = ['bed']
+release = ['rebar_station']
+```
+
+原理：引擎在一个 step 内**先按锁序 acquire 全部资源、再执行时长**。`cage_to_bed` 等 `bed`
+的整个等待期里，上一步 `hold` 的 `rebar_station` 仍被持有 → 工位被占住，直到笼子吊装上台
+（`release_at="end"`）才释放。因此 `formwork` 也相应改成只 `acquire=['form']`（bed 已被继承持有）。
+
+**套用要点**：① `hold` 必须 ⊆ `acquire`；② 释放的必须是更早持有过的资源，且新请求按锁序递增
+（顺序写错引擎会静态报 `ModelConfigError`，不会静默算错）；③ 两种变体切换只改这三行——
+   直接在台座上绑扎 = `rebar` 一步 `acquire=['rebar_station','bed']` 并 `hold=['bed']`；
+   有存胎架缓冲、绑完即可绑下一个 = 维持现状（rebar 不加 hold）。
+
+### 台座占用语义
+
+`bed` 台座在 `formwork` 步获取并跨 浇筑→养护→拆模 持有，`strip`（`release_at="end"`）
+作业完成才释放。张拉/压浆不占台座；移梁只占龙门吊 + 存梁台位；存梁台位在 `load` 步
+`release_at="start"`（装车一开始即腾出，且先释放存梁位再申请龙门吊，保证无环）。
+
+### 防死锁硬约束（引擎静态检查 + 运行期断言）
+
+1. 多资源请求严格按**全局锁序**（`build_resource_capacities()` 的键序）递增；
+2. **持有高锁序资源时不得再请求更低锁序资源**（否则抛 `ModelConfigError`）；
+3. `release` 必须 ⊆ 已持有集合；
+4. 存梁中的梁不再请求任何资源 → wait-for 图无环。
+
+### 随机性与可复现
+
+仅用 stdlib `random.Random`。每次复现 `Random(seed + rep_index)`，**同一 seed 两次运行结果逐位
+一致**。节拍 = 标量（常数）或 `Triangle(low, mode, high)`。设备故障（可选，非抢占式）在
+`ScenarioParams.reliability` 配置 `{资源键: (MTBF小时, MTTR小时)}`，进行中作业不被打断
+（偏乐观，量级小时内可接受）。
+
+### 完工口径与统计窗口
+
+`completion_event = "storage"`（移梁完成，默认）/ `"ship"`（装车完成）决定 makespan，也用于
+考核 due（每片梁各自的 `due_h`）。资源指标窗口 W = 场景 `horizon`，默认 = 本次 makespan。
+
+## 架梁计划与存梁缓冲
+
+梁场是"**连续生产 → 存梁区缓冲 → 按架梁计划被拉走安装**"。默认路线里 `move`（移梁）后有一步
+`wait_install`（`wait_until="install"`）：梁持有存梁台位直至**架梁时刻 `install_h`** 才放行，
+存梁位因此承载真实的缓冲压力——用来回答"**存梁区该建多大规模**"。
+
+架梁计划的提供方式（二选一或混用，有值的梁优先）：
+
+```bash
+# ① 节奏自动排：从第 240h 起每天放行 1 片（未指定 install_h 的梁按间隔 24/per_day 自动补）
+python -m beamyard.main run --install-start 240 --install-per-day 1 -r 20
+
+# ② 需求 CSV/TOML 逐片指定
+#    CSV: 增加列 install_h（可选）
+python -m beamyard.main run --demand-csv demand_with_install.csv
+```
+
+```csv
+beam_type,qty,release_time,due_h,install_h
+B32,30,0,720,240
+```
+
+考核：
+
+| 指标 | 口径 |
+|---|---|
+| `due_h` 自定工期 | 产成/装车 ≤ due_h → "按期"（独立考核，正交于架梁） |
+| `install_h` 架梁 | 产成(移梁完) ≤ install_h → "架梁"，否则"晚架" |
+
+**存梁区定容演示**（输出"XX 个台位够不够"）：
+
+```bash
+python -m beamyard.main sweep -k storage_capacity -v 3 6 9 12 15 20 \
+    --install-start 240 --install-per-day 1 -r 8
+# 结果：3/6/9 个台位时产能被存梁位卡住（makespan 36→30 天）；12 个台位为临界点，
+#       makespan 降到 27.5 天且按期/架梁 100%；继续加到 15/20 无收益 → 推荐 12。
+```
+
+资源表新增"峰占"列（并发占用峰值）辅助判断：容量 < 峰值即会卡产能。
+
+## 动态可视化：过程动画（GIF）
+
+把"整个模拟过程"回放成 GIF 动画（无需 ffmpeg，用 Pillow；已含在依赖里）：
+
+```bash
+python -m beamyard.main run -r 1 --animate --gif-frames 120 --out results/
+# → results/sim.gif（默认：工序站位图）
+```
+
+**工序站位图（默认 `--gif-style layout`）**：一个资源 = 一格方框，被占用时框里显示占用梁号。
+
+```
+时刻 12.0h ≈ 第 0.5 天      产成 3/30 · 装车 0/30 · 制梁台座排2
+钢筋加工区  [钢筋1 B32-001] [钢筋2 空] [钢筋3 空]
+制梁台座    [台座1 B32-002] [台座2 空] [台座3 B32-004]
+模板        [模板1 B32-002] [模板2 空] [模板3 空]
+浇筑工位    [浇筑1 空]
+张拉设备    [张拉1 空]
+压浆设备    [压浆1 空]
+龙门吊      [龙门吊1 空]
+存梁台位    [存梁1 B32-001] [存梁2 空] ...
+```
+- 同类资源排在一起，整组按**施工工序顺序**从上到下（钢筋区→台座/模板→浇筑→张拉→压浆→龙门吊→存梁区）；
+- 空框=灰底+单位名；占用框=**每片梁独立颜色**（20 色调色板循环，B32-100 红、B32-101 绿…）+ `单位号 梁号`；有排队的资源行亮琥珀底；
+- 该版式只用占用/等待记录，**`--no-detail` 下也能出图**。
+
+**甘特版式（`--gif-style gantt`）**：保留原"梁工序演进 + 资源通道"动画（需 `collect_detail=True`）。
+
+```bash
+python -m beamyard.main run --animate --gif-style gantt --out results/   # → sim_gantt.gif
+```
+
+参数：`--gif-fps`(3，默认慢放；快看用 6~12)、`--gif-frames`(180)、`--gif-dpi`(92)；gantt 版另有 `--gif-max-beams`(60)。
+帧数越高越细腻但内存越大（Pillow 全帧驻留，180 帧 ≈ 数百 MB 峰值），
+预览用 60~120，展示用 180~300。搭配架梁计划看存梁缓冲最直观：
+
+**利用率随时间变化曲线**（补充报表里"全程平均利用率"）：
+
+```bash
+python -m beamyard.main run --util-curve --out results/
+# → results/utilization_curve.png：每个资源一个子图（小图阵列），每条线 = 该资源
+#   瞬时占用数/容量(0~100%)，横轴=小时，灰色虚线=全程平均利用率（与报表一致）。
+#   注意：纵轴已按容量归一化——容量 2 的钢筋加工区是「一条线」（占用台数÷2），
+#   不是两条。
+```
+`--install-start 240 --install-per-day 1 --animate --gif-frames 300`
+（会看到存梁框逐帧填满、再随架梁放行逐框腾空）。
+
+## 输出指标
+
+- 每资源：利用率、作业数、平均/最大/p95 等待、时间平均队长、峰值队长；
+- 场景：makespan 的 n / mean / sd / 95% CI（n<30 用 t 分布）/ p10/p50/p90 / 按期率；
+- 瓶颈 Top3（利用率降序，同利用率按平均等待）；
+- 逐梁：产成(移梁完) / 装车 / 流水天数 / 是否逾期。
+
+## 验证
+
+`python -m beamyard.main selfcheck` 不依赖 pytest，直接验证三件事：
+
+- **C1** 单梁常数节拍：makespan == 各工序节拍之和；
+- **C2** 正常配置下资源并发占用峰值 ≤ 容量（聚合时自动断言，违规抛 `OverCapacityError`）；
+- **C5** 极端压力配置（1 台座 / 1 存梁位 / 1 龙门吊 / 不装车）触发 watchdog 而非挂死。
+
+完整 pytest 套件（C3 甘特图目测、C4 确定性、C6 单调性、C7 聚合健全性、C8 利用率自查）见本仓库
+`tests/`（当前为待补状态）。

@@ -1,0 +1,284 @@
+# 梁场仿真配置-合并模板（分割视图见 scenario.toml / process.toml / demand.toml）
+
+
+[scenario]
+# ---- 资源数量（改下面数字即可调整规模） ----
+# name：方案名（报表标题里显示；随便起）
+name = 'base'
+# rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
+rebar_stations = 2
+# beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
+beds = 5
+# form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
+form_sets = 3
+# concrete_placers：混凝土浇筑工位数：同时可浇筑几片梁
+concrete_placers = 1
+# tension_jacks：张拉设备数（初张拉/终张拉合并为一个工序）
+tension_jacks = 1
+# grout_machines：压浆设备数
+grout_machines = 1
+# gantry_cranes：龙门吊/提梁机数（移梁、装车共用）
+gantry_cranes = 1
+# storage_capacity：存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行
+storage_capacity = 12
+
+# ---- 行为开关 ----
+# truck_out：true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）
+truck_out = true
+# completion_event：完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成
+completion_event = 'storage'
+# install_start = None   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节
+# install_per_day = None   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节
+
+# ---- 统计参数 ----
+# horizon：统计窗口(小时)；None(留空)=按本次完工时间
+#horizon = 0.0
+# seed：随机种子：固定后结果逐次可复现（不同作业用不同值）
+seed = 42
+# replications：随机复现次数：求结论用 20~30，预览 3~5
+replications = 8
+# collect_detail：记录每片梁每步明细（甘特图/JSON 需要）；省内存可设 false
+collect_detail = true
+# debug：模型不变量断言，建议保持 true（出错信息更明确）
+debug = true
+
+# ---- 可靠性故障（可选）：{资源键: [平均无故障小时, 平均修复小时]} ----
+# 启用后该资源会随机停机，进行中的工序不打断
+
+# ============================================================
+# 梁数与架梁计划
+# 下面每个 [[demand]] 块 = 一批梁。常用写法（批量）：
+#   beam_type   = 梁型，必须和 process.toml 中的 [[routes.梁型]] 对应
+#                 （内置：B32=32m箱梁 T24=24mT梁，可自行改名/增删）
+#   qty         = 这一批几片梁；不写 beam_id 时自动编号 B32-001、B32-002…
+#   release_time= 最早可开工时间(小时)。0=一开始就全力生产；
+#                 想分批进场就分多个块写 24 / 48 …
+#   due_h       = 自定工期截止(小时)，到点未产成记'逾期'；不填=不考核
+#   install_h   = 架梁/放行时刻(小时)：梁在存梁区等到此刻才被拉走安装；
+#                 不填=交给 [install] 节奏自动排；再没有=移梁后立即放行
+# 要逐片单独指定：把 qty 换成 beam_id 即可（优先级高于批量编号）
+# ============================================================
+
+[[demand]]
+beam_type = 'B32'
+qty = 20
+release_time = 0.0   # 第 0 天起可开工
+due_h = 720.0   # = 30 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T24'
+qty = 10
+release_time = 0.0   # 第 0 天起可开工
+due_h = 720.0   # = 30 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+# ============================================================
+# 施工工序流程：每片梁按【从上到下的顺序】把下面每个 [[routes.梁型]] 块走一遍
+#
+#  改顺序   = 把整个块上下挪动
+#  删工序   = 整块删除
+#  加工序   = 复制一块改名、填好时长和资源即可（工序链数据驱动，无需改代码）
+#
+# 每块的字段含义：
+#   name         = 工序名（自取；甘特图/报表用）
+#   process_time = 时长(小时)：数组=三角分布[最乐观, 最可能, 最悲观]；单个数=固定时长
+#   acquire      = 本步要『新占用』的资源（已占用的自动跳过）
+#   hold         = 本步新占用的、要『延续到后续步骤』的资源（必须 ⊆ acquire）
+#   release      = 本步要『归还』的已占资源（在更早的步 acquire/hold 过）
+#   release_at   = 'end' 本步做完才释放（默认）/ 'start' 开始前先释放再占用
+#   wait_until   = 'install' 本步等待到该梁架梁时刻才结束（存梁缓冲，别删）
+#
+# ★ 资源释放的两套机制（别搞混）：
+#   ① 自动释放：本步『新获取』但没写进 hold 的资源 → 步结束自动归还（一次性使用）
+#      （例：pour 的 concrete_placer、move 里的 gantry 都是用完即还）
+#   ② 显式释放：用 release 归还『之前持有』的资源；release=[] 表示本步不归还
+#   —— 从前面步继承持有的资源（hold 延续下来的）【不写 release 就一直占着】
+#
+# 一句话：新拿的想留着 → 写进 hold；之前占的要还 → 写 release。
+#
+# 资源代号：rebar_station 钢筋加工区 | bed 制梁台座 | form 模板
+#           concrete_placer 浇筑工位 | tension_jack 张拉 | grout_machine 压浆
+#           gantry 龙门吊 | storage 存梁台位
+# ============================================================
+
+# ---- 梁型 B32 的工序链 ----
+[[routes.B32]]
+name = 'rebar'
+process_time = [12, 16, 20]
+acquire = ['rebar_station']
+hold = ['rebar_station']
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'cage_to_bed'
+process_time = [1, 2, 3]
+acquire = ['bed']
+hold = ['bed']
+release = ['rebar_station']
+release_at = 'end'
+
+[[routes.B32]]
+name = 'formwork'
+process_time = [10, 12, 14]
+acquire = ['form']
+hold = ['form']
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'pour'
+process_time = [4, 5, 6]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'cure'
+process_time = 48.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'strip'
+process_time = [6, 7, 8]
+acquire = []
+hold = []
+release = ['bed', 'form']
+release_at = 'end'
+
+[[routes.B32]]
+name = 'tension'
+process_time = [10, 12, 14]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'grout'
+process_time = [8, 9, 10]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'move'
+process_time = [0.5, 1, 2]
+acquire = ['gantry', 'storage']
+hold = ['storage']
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['storage']
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.B32]]
+name = 'load'
+process_time = [0.5, 1, 1.5]
+acquire = ['gantry']
+hold = []
+release = []
+release_at = 'end'
+
+
+# ---- 梁型 T24 的工序链 ----
+[[routes.T24]]
+name = 'rebar'
+process_time = [8, 10, 12]
+acquire = ['rebar_station']
+hold = ['rebar_station']
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'cage_to_bed'
+process_time = [0.5, 1, 1.5]
+acquire = ['bed']
+hold = ['bed']
+release = ['rebar_station']
+release_at = 'end'
+
+[[routes.T24]]
+name = 'formwork'
+process_time = [6, 8, 10]
+acquire = ['form']
+hold = ['form']
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'pour'
+process_time = [2, 3, 4]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'cure'
+process_time = 24.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'strip'
+process_time = [4, 5, 6]
+acquire = []
+hold = []
+release = ['bed', 'form']
+release_at = 'end'
+
+[[routes.T24]]
+name = 'tension'
+process_time = [6, 8, 10]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'grout'
+process_time = [4, 5, 6]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'move'
+process_time = [0.5, 0.7, 1.0]
+acquire = ['gantry', 'storage']
+hold = ['storage']
+release = []
+release_at = 'end'
+
+[[routes.T24]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['storage']
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T24]]
+name = 'load'
+process_time = [0.4, 0.5, 0.7]
+acquire = ['gantry']
+hold = []
+release = []
+release_at = 'end'

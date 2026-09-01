@@ -1,0 +1,592 @@
+"""配置层：数据类、工序链 route 表、默认需求计划、TOML 加载/导出。
+
+设计要点：
+- 工序链是**表驱动**的：每片梁沿一条 ``tuple[StepDef, ...]`` 走各工序，
+  增删工序、调整顺序只需改这里,模型引擎 ``model.py`` 不用动。
+- StepDef 的资源键字段（引擎对表的解释见 model.py）：
+    acquire   — 本步需要新获取的资源（已在手中的自动跳过）；
+    hold      — 本步**新获取**且需要跨步保留的资源（从旧步继承的持有自动延续，
+                无需在此声明；声明必须 ⊆ acquire）；
+    release   — 本步要释放的已在手资源；
+    release_at— 释放时机："end"(默认)= 本步作业完成后释放（物理自然语义，
+                如拆模完成台座才空出）；"start"= 本步开始前先释放再获取
+                （如装车一开始存梁位就腾出，且避免与获取的龙门吊产生循环等待）；
+    wait_until— 动态等待："install"= 本步等待到该梁 install_h（架梁/放行时刻）为止，
+                duration = max(0, install_h - env.now)；install_h 为空则视为 0（立即返回）。
+- 资源持有不再显式声明"继续持有"，凡未 release 的都自动延续。
+- 无环保证：引擎强制"只向更高锁序资源发起新请求；有较低序资源在手时先 release"，
+  因此存梁/装车等步骤不会形成循环等待（详见 model.py 与 README）。
+"""
+from __future__ import annotations
+
+import random
+import sys
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import Optional, Union
+
+try:  # Python >= 3.11 内建
+    import tomllib
+except ImportError:  # pragma: no cover
+    import tomli as tomllib  # type: ignore[no-redef]
+
+__all__ = [
+    "DurationSpec",
+    "Triangle",
+    "StepDef",
+    "ScenarioParams",
+    "RunConfig",
+    "DEFAULT_ROUTES",
+    "DEFAULT_DEMAND",
+]
+
+
+# --------------------------------------------------------------------------
+# 时长与工序步
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Triangle:
+    """三角分布（PERT 风格）节拍输入：low / mode / high（小时）。"""
+
+    low: float
+    mode: float
+    high: float
+
+    def sample(self, rng: random.Random) -> float:
+        return rng.triangular(self.low, self.high, self.mode)
+
+
+DurationSpec = Union[float, Triangle]  # 标量 = 常数节拍
+
+
+def _worst_of(spec: DurationSpec) -> float:
+    return spec.high if isinstance(spec, Triangle) else float(spec)
+
+
+@dataclass(frozen=True)
+class StepDef:
+    """工序链中的一步。字段含义见模块 docstring。"""
+
+    name: str
+    process_time: DurationSpec
+    acquire: tuple[str, ...] = ()
+    hold: tuple[str, ...] = ()
+    release: tuple[str, ...] = ()
+    release_at: str = "end"    # "end"(默认) | "start"，见模块 docstring
+    wait_until: str = ""       # ""(默认) | "install"，见模块 docstring
+
+    def __post_init__(self) -> None:
+        if self.release_at not in ("end", "start"):
+            raise ValueError(f"StepDef['{self.name}'].release_at 应为 end|start，"
+                             f"实际 {self.release_at!r}")
+        if self.wait_until not in ("", "install"):
+            raise ValueError(f"StepDef['{self.name}'].wait_until 应为 ''|'install'，"
+                             f"实际 {self.wait_until!r}")
+        if not set(self.hold).issubset(set(self.acquire)):
+            raise ValueError(
+                f"StepDef['{self.name}'].hold={self.hold} 超出其 acquire={self.acquire}；"
+                "hold 只应列出本步新获取且需保留的资源，旧持有会自动延续。"
+            )
+
+
+def sample_duration(spec: DurationSpec, rng: random.Random) -> float:
+    return spec.sample(rng) if isinstance(spec, Triangle) else float(spec)
+
+
+# --------------------------------------------------------------------------
+# 场景参数（一次完整配置，也是参数扫描的隔离单位）
+# --------------------------------------------------------------------------
+
+_RESOURCE_FIELDS = (
+    "rebar_stations", "beds", "form_sets", "concrete_placers",
+    "tension_jacks", "grout_machines", "gantry_cranes", "storage_capacity",
+)
+
+
+@dataclass(frozen=True)
+class ScenarioParams:
+    """一次配置的容量参数、行为开关与统计参数。
+
+    容量字段的**登记顺序**即全局资源锁序（防死锁依据），不要随意调换。
+    """
+
+    name: str = "base"
+
+    # --- 容量参数（敏感性分析 / 优化扫描对象） ---
+    rebar_stations: int = 2   # 钢筋加工区
+    beds: int = 5             # 制梁台座
+    form_sets: int = 3        # 模板套数
+    concrete_placers: int = 1 # 混凝土浇筑工位
+    tension_jacks: int = 1    # 张拉设备
+    grout_machines: int = 1   # 压浆设备
+    gantry_cranes: int = 1    # 龙门吊/提梁机
+    storage_capacity: int = 12  # 存梁台位
+
+    # --- 行为开关 ---
+    truck_out: bool = True               # True=装车运出；False=skip load+wait_install 步（梁留存梁区）
+    completion_event: str = "storage"    # makespan 口径："storage"(移梁完成) | "ship"(装车完成)
+
+    # --- 架梁计划（可选）：给未指定 install_h 的梁自动补架梁/放行时刻 ---
+    install_start: Optional[float] = None    # 架梁开始时刻(小时)；与 install_per_day 成对使用
+    install_per_day: Optional[float] = None  # 每天架梁片数（决定放行间隔 24/per_day 小时）
+
+    # --- 统计 ---
+    horizon: Optional[float] = None      # 统计窗口(小时)；None=取本次 makespan
+    seed: int = 42
+    replications: int = 8
+    collect_detail: bool = True          # 是否记录 step 明细（甘特图/JSON）
+    debug: bool = True                   # 是否开启模型不变量 assert
+
+    # --- 可靠性（可选）：{资源键: (MTBF, MTTR) 小时}，非抢占式故障 ---
+    reliability: dict[str, tuple[float, float]] = field(default_factory=dict)
+
+    # --- 自定义资源（可选）：{资源键: 数量}，键名=工序 acquire/hold/release 里的代号 ---
+    # 内置 8 类之外的资源（如蒸汽养护棚 curing_shed）写在这里，无需改代码。
+    extra_resources: dict[str, int] = field(default_factory=dict)
+
+    # ------------------------------------------------------------------
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+    def override(self, **kwargs: object) -> "ScenarioParams":
+        """浅拷贝并覆盖若干字段（参数扫描用）。"""
+        return replace(self, **kwargs)
+
+    def build_resource_capacities(self) -> dict[str, int]:
+        """由容量字段映射为资源注册表；键的迭代顺序 = 全局锁序。"""
+        caps = {
+            "rebar_station": self.rebar_stations,
+            "bed": self.beds,
+            "form": self.form_sets,
+            "concrete_placer": self.concrete_placers,
+            "tension_jack": self.tension_jacks,
+            "grout_machine": self.grout_machines,
+            "gantry": self.gantry_cranes,
+            "storage": self.storage_capacity,
+        }
+        caps.update(self.extra_resources)  # 自定义资源（可覆盖内置数量）
+        return {k: v for k, v in caps.items()}
+
+
+# --------------------------------------------------------------------------
+# 工序链默认路由
+# --------------------------------------------------------------------------
+
+# 32m 简支箱梁（高速铁路常用）
+_ROUTE_B32 = (
+    StepDef("rebar",     Triangle(12, 16, 20), acquire=("rebar_station",), hold=("rebar_station",)),
+    StepDef("cage_to_bed", Triangle(1, 2, 3),   acquire=("bed",), hold=("bed",),
+            release=("rebar_station",)),
+    StepDef("formwork",  Triangle(10, 12, 14), acquire=("form",), hold=("form",)),
+    StepDef("pour",      Triangle(4, 5, 6),    acquire=("concrete_placer",)),
+    StepDef("cure",      48.0),
+    StepDef("strip",     Triangle(6, 7, 8),    release=("bed", "form")),
+    StepDef("tension",   Triangle(10, 12, 14), acquire=("tension_jack",)),
+    StepDef("grout",     Triangle(8, 9, 10),   acquire=("grout_machine",)),
+    StepDef("move",      Triangle(0.5, 1, 2),  acquire=("gantry", "storage"), hold=("storage",)),
+    StepDef("wait_install", 0.0, wait_until="install", release=("storage",)),
+    StepDef("load",      Triangle(0.5, 1, 1.5), acquire=("gantry",)),
+)
+
+# 24m T 梁（节拍更快、占用更短）
+_ROUTE_T24 = (
+    StepDef("rebar",     Triangle(8, 10, 12), acquire=("rebar_station",), hold=("rebar_station",)),
+    StepDef("cage_to_bed", Triangle(0.5, 1, 1.5), acquire=("bed",), hold=("bed",),
+            release=("rebar_station",)),
+    StepDef("formwork",  Triangle(6, 8, 10),  acquire=("form",), hold=("form",)),
+    StepDef("pour",      Triangle(2, 3, 4),   acquire=("concrete_placer",)),
+    StepDef("cure",      24.0),
+    StepDef("strip",     Triangle(4, 5, 6),   release=("bed", "form")),
+    StepDef("tension",   Triangle(6, 8, 10),  acquire=("tension_jack",)),
+    StepDef("grout",     Triangle(4, 5, 6),   acquire=("grout_machine",)),
+    StepDef("move",      Triangle(0.5, 0.7, 1.0), acquire=("gantry", "storage"), hold=("storage",)),
+    StepDef("wait_install", 0.0, wait_until="install", release=("storage",)),
+    StepDef("load",      Triangle(0.4, 0.5, 0.7), acquire=("gantry",)),
+)
+
+DEFAULT_ROUTES: dict[str, tuple[StepDef, ...]] = {
+    "B32": _ROUTE_B32,
+    "T24": _ROUTE_T24,
+}
+
+# 所有路线中出现过的工序名集合（analyze 画甘特图用固定顺序）
+STEP_ORDER: tuple[str, ...] = (
+    "rebar", "cage_to_bed", "formwork", "pour", "cure", "strip",
+    "tension", "grout", "move", "wait_install", "load",
+)
+
+
+# --------------------------------------------------------------------------
+# 运行配置（一次完整运行的静态输入）
+# --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class RunConfig:
+    """一次完整运行的全部静态输入：场景参数 + 工序链 + 需求计划。"""
+
+    scenario: ScenarioParams
+    routes: dict[str, tuple[StepDef, ...]] = field(default_factory=lambda: DEFAULT_ROUTES)
+    demand: tuple["BeamItem", ...] = field(default_factory=lambda: DEFAULT_DEMAND)
+
+    # ------------------------------------------------------------------
+    @classmethod
+    def from_toml(cls, path) -> "RunConfig":
+        """从单文件加载 RunConfig（合并模板：[scenario] + [[routes.…]] + [[demand]]）。"""
+        raw = _load_toml(path)
+        return cls(scenario=_parse_scenario(raw),
+                   routes=_parse_routes(raw),
+                   demand=_parse_demand(raw))
+
+    @classmethod
+    def from_toml_split(
+        cls,
+        scenario_path=None,
+        process_path=None,
+        demand_path=None,
+    ) -> "RunConfig":
+        """从三个独立配置文件加载：
+        scenario 文件=[scenario]资源/行为；process 文件=[[routes.…]]工序链；
+        demand 文件=[[demand]]梁数与架梁计划（可选 [install] 节提供节奏）。"""
+        scenario = _parse_scenario(_load_toml(scenario_path)) if scenario_path else ScenarioParams()
+        routes = _parse_routes(_load_toml(process_path)) if process_path else DEFAULT_ROUTES
+        demand = _parse_demand(_load_toml(demand_path)) if demand_path else DEFAULT_DEMAND
+
+        if demand_path:
+            rhythm = _parse_install_rhythm(_load_toml(demand_path))
+            if rhythm:
+                scenario = scenario.override(
+                    install_start=rhythm[0], install_per_day=rhythm[1])
+        return cls(scenario=scenario, routes=routes, demand=demand)
+
+    def to_toml(self, path) -> None:
+        """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
+        blocks = [
+            "# 梁场仿真配置-合并模板（分割视图见 scenario.toml / process.toml / demand.toml）\n",
+            *_build_scenario_lines(self.scenario, include_install=True),
+            *_build_demand_lines(self.demand),
+            *_build_routes_lines(self.routes),
+        ]
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(blocks))
+
+    def to_toml_split(self, out_dir: Union[str, "os.PathLike[str]"]) -> list[str]:
+        """把当前配置拆成三个独立模板文件：
+
+        - 资源/行为：scenario.toml（[scenario]，含台座/模板等容量）
+        - 工序流程：process.toml（[[routes.…]]，不含 [scenario]）
+        - 梁数+架梁计划：demand.toml（[[demand]] 与可选 [install] 节奏段）
+        """
+        out = Path(out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+
+        def _write(name: str, lines: list[str]) -> None:
+            (out / name).write_text("\n".join(lines), encoding="utf-8")
+
+        _write("scenario.toml",
+               ["# 资源数量与行为/统计参数",
+                *_build_scenario_lines(self.scenario, include_install=False)])
+        _write("process.toml", ["# 施工工序流程（工序链，可增删/调序步骤）",
+                                *_build_routes_lines(self.routes)])
+        if self.scenario.install_start is not None:
+            # 已有架梁节奏 → 不显示注释示例，直接写活跃 [install] 节
+            demand_lines = _build_demand_lines(self.demand, example_install=False)
+            demand_lines += ["", "# ---- 架梁节奏（已设置，改这里即可）----",
+                             *_build_install_section(self.scenario)]
+        else:
+            demand_lines = _build_demand_lines(self.demand, example_install=True)
+        _write("demand.toml", demand_lines)
+        return [str(out / "scenario.toml"), str(out / "process.toml"), str(out / "demand.toml")]
+
+
+# --------------------------------------------------------------------------
+# TOML 解析辅助（三个独立配置文件与合并文件共用同一套段解析）
+# --------------------------------------------------------------------------
+
+def _load_toml(path) -> dict:
+    with open(path, "rb") as f:
+        return tomllib.load(f)
+
+
+def _parse_scenario(raw: dict) -> ScenarioParams:
+    s = dict(raw.get("scenario") or {})
+    rel_in = s.pop("reliability", None) or {}
+    reliability = {k: (float(v[0]), float(v[1])) for k, v in rel_in.items()}
+    extra = s.pop("resources", None) or {}
+    extra_resources = {k: int(v) for k, v in extra.items()}
+
+    valid = set(ScenarioParams.__dataclass_fields__) - {"reliability", "extra_resources"}
+    unknown = set(s) - valid
+    if unknown:
+        raise ValueError(
+            f"scenario 存在未知字段 {sorted(unknown)}。"
+            f"若想新增自定义资源，请写在 [scenario.resources] 段：\n"
+            f"    [scenario.resources]\n"
+            f"    curing_shed = 2\n"
+            f"（键名 = process.toml 工序里 acquire/hold/release 使用的资源代号）"
+        )
+    return ScenarioParams(**{**s, "reliability": reliability,
+                             "extra_resources": extra_resources})
+
+
+def _parse_routes(raw: dict) -> dict:
+    if not raw.get("routes"):
+        return DEFAULT_ROUTES
+    routes: dict = {}
+    for typ, steps in raw["routes"].items():
+        route = []
+        for st in steps:
+            pt = st["process_time"]
+            proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
+                if isinstance(pt, list) else float(pt)
+            route.append(StepDef(
+                st["name"], proc,
+                acquire=tuple(st.get("acquire", [])),
+                hold=tuple(st.get("hold", [])),
+                release=tuple(st.get("release", [])),
+                release_at=st.get("release_at", "end"),
+                wait_until=st.get("wait_until", ""),
+            ))
+        routes[typ] = tuple(route)
+    return routes
+
+
+def _parse_demand(raw: dict) -> tuple:
+    if not raw.get("demand"):
+        return DEFAULT_DEMAND
+    from .data import BeamDemand, BeamItem, expand_demand
+
+    segments: list[tuple[str, object]] = []
+    for d in raw["demand"]:
+        if d.get("beam_id", "").strip():
+            segments.append(("s", BeamItem(
+                beam_id=d["beam_id"].strip(),
+                beam_type=d["beam_type"],
+                release_time=float(d.get("release_time", 0.0)),
+                due_h=None if d.get("due_h") is None else float(d["due_h"]),
+                install_h=None if d.get("install_h") is None else float(d["install_h"]),
+            )))
+        else:
+            segments.append(("g", BeamDemand(
+                beam_type=d["beam_type"],
+                qty=int(d.get("qty", 1)),
+                release_time=float(d.get("release_time", 0.0)),
+                due_h=None if d.get("due_h") is None else float(d["due_h"]),
+                install_h=None if d.get("install_h") is None else float(d["install_h"]),
+            )))
+    groups = [seg for kind, seg in segments if kind == "g"]
+    expanded = list(expand_demand(groups))
+    parsed: list[BeamItem] = []
+    gi = 0
+    for kind, val in segments:
+        if kind == "s":
+            parsed.append(val)  # type: ignore[arg-type]
+        else:
+            n = val.qty  # type: ignore[attr-defined]
+            parsed.extend(expanded[gi:gi + n])
+            gi += n
+    return tuple(parsed)
+
+
+def _parse_install_rhythm(raw: dict):
+    inst = raw.get("install")
+    if not inst:
+        return None
+    return (float(inst["start_h"]), float(inst["per_day"]))
+
+
+# --------------------------------------------------------------------------
+# TOML 生成辅助
+# --------------------------------------------------------------------------
+
+def _build_install_section(s: ScenarioParams) -> list[str]:
+    return [
+        "[install]  # 架梁节奏：从 start_h 起每天放行 per_day 片（覆盖未指定 install_h 的梁）",
+        f"start_h = {s.install_start!r}",
+        f"per_day = {s.install_per_day!r}",
+    ]
+
+
+_SCENARIO_COMMENTS: dict[str, str] = {
+    "name": "方案名（报表标题里显示；随便起）",
+    "rebar_stations": "钢筋加工区工位数：同时可绑扎几个钢筋笼",
+    "beds": "制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模",
+    "form_sets": "模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡",
+    "concrete_placers": "混凝土浇筑工位数：同时可浇筑几片梁",
+    "tension_jacks": "张拉设备数（初张拉/终张拉合并为一个工序）",
+    "grout_machines": "压浆设备数",
+    "gantry_cranes": "龙门吊/提梁机数（移梁、装车共用）",
+    "storage_capacity": "存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行",
+    "truck_out": "true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）",
+    "completion_event": "完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成",
+    "horizon": "统计窗口(小时)；None(留空)=按本次完工时间",
+    "seed": "随机种子：固定后结果逐次可复现（不同作业用不同值）",
+    "replications": "随机复现次数：求结论用 20~30，预览 3~5",
+    "collect_detail": "记录每片梁每步明细（甘特图/JSON 需要）；省内存可设 false",
+    "debug": "模型不变量断言，建议保持 true（出错信息更明确）",
+}
+
+def _build_scenario_lines(s: ScenarioParams, include_install: bool) -> list[str]:
+    L = ["", "[scenario]", "# ---- 资源数量（改下面数字即可调整规模） ----"]
+    for k, v in asdict(s).items():
+        if k == "reliability":
+            L.append("\n# ---- 可靠性故障（可选）：{资源键: [平均无故障小时, 平均修复小时]} ----")
+            L.append("# 启用后该资源会随机停机，进行中的工序不打断")
+            continue
+        if k == "extra_resources":
+            if s.extra_resources:
+                L.append("# ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----")
+                for rk, rv in s.extra_resources.items():
+                    L.append(f"resources.{rk} = {rv}")
+            else:
+                L.append("# ---- 自定义资源（可选）：内置 8 类之外的资源写这里，无需改代码 ----")
+                L.append("# 例：cure 步占用蒸汽养护棚 → 去掉下面两行的 # 生效，")
+                L.append("#     process.toml 里 cure 的 acquire=['curing_shed']")
+                L.append("# resources.curing_shed = 2")
+            continue
+        if k in ("install_start", "install_per_day"):
+            if include_install:
+                L.append(f"# {k} = {v!r}   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节")
+            continue
+        # 分区小标题
+        if k == "truck_out":
+            L.append("\n# ---- 行为开关 ----")
+        elif k == "horizon":
+            L.append("\n# ---- 统计参数 ----")
+        # 新手注释
+        tip = _SCENARIO_COMMENTS.get(k)
+        if tip:
+            L.append(f"# {k}：{tip}")
+        if isinstance(v, bool):
+            L.append(f"{k} = {'true' if v else 'false'}")
+        elif v is None:
+            L.append(f"#{k} = 0.0")
+        else:
+            L.append(f"{k} = {v!r}")
+    if s.reliability:
+        L.append("\n[scenario.reliability]")
+        for k, (mtbf, mttr) in s.reliability.items():
+            L.append(f"{k} = [{mtbf!r}, {mttr!r}]")
+    return L
+
+
+def _build_demand_lines(demand, example_install: bool = False) -> list[str]:
+    groups: dict = {}
+    for it in demand:
+        groups.setdefault((it.beam_type, it.release_time, it.due_h, it.install_h), []).append(it)
+    L = [
+        "",
+        "# ============================================================",
+        "# 梁数与架梁计划",
+        "# 下面每个 [[demand]] 块 = 一批梁。常用写法（批量）：",
+        "#   beam_type   = 梁型，必须和 process.toml 中的 [[routes.梁型]] 对应",
+        "#                 （内置：B32=32m箱梁 T24=24mT梁，可自行改名/增删）",
+        "#   qty         = 这一批几片梁；不写 beam_id 时自动编号 B32-001、B32-002…",
+        "#   release_time= 最早可开工时间(小时)。0=一开始就全力生产；",
+        "#                 想分批进场就分多个块写 24 / 48 …",
+        "#   due_h       = 自定工期截止(小时)，到点未产成记'逾期'；不填=不考核",
+        "#   install_h   = 架梁/放行时刻(小时)：梁在存梁区等到此刻才被拉走安装；",
+        "#                 不填=交给 [install] 节奏自动排；再没有=移梁后立即放行",
+        "# 要逐片单独指定：把 qty 换成 beam_id 即可（优先级高于批量编号）",
+        "# ============================================================",
+    ]
+
+    def _due_line(due):
+        if due is None:
+            return "# due_h = 720.0   # 不填=不考核（缺省即 None）"
+        return f"due_h = {due!r}   # = {due / 24:g} 天到期"
+
+    def _install_line(inst):
+        if inst is None:
+            return "# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）"
+        return f"install_h = {inst!r}   # 第 {inst / 24:g} 天架梁"
+
+    for (typ, rel, _due, _inst), items in groups.items():
+        auto = all(it.beam_id == f"{typ}-{i:03d}" for i, it in enumerate(items, 1))
+        if auto:
+            L += ["", "[[demand]]",
+                  f"beam_type = {typ!r}", f"qty = {len(items)}",
+                  f"release_time = {rel!r}   # 第 {rel / 24:g} 天起可开工",
+                  _due_line(_due), _install_line(_inst)]
+        else:
+            for it in items:
+                L += ["", "[[demand]]",
+                      f"beam_id = {it.beam_id!r}", f"beam_type = {it.beam_type!r}",
+                      f"release_time = {it.release_time!r}   # 第 {it.release_time / 24:g} 天起可开工",
+                      _due_line(it.due_h), _install_line(it.install_h)]
+    if example_install:
+        L += ["",
+              "# 架梁节奏（可选）：把下面三行首的 # 去掉即启用 ——",
+              "# 从 start_h 起，每 24/per_day 小时放行一片（自动给没写 install_h 的梁排）",
+              "# [install]",
+              "# start_h = 240.0",
+              "# per_day = 1.0",
+              ""]
+    return L
+
+
+def _build_routes_lines(routes) -> list[str]:
+    L = ["",
+         "# ============================================================",
+         "# 施工工序流程：每片梁按【从上到下的顺序】把下面每个 [[routes.梁型]] 块走一遍",
+         "#",
+         "#  改顺序   = 把整个块上下挪动",
+         "#  删工序   = 整块删除",
+         "#  加工序   = 复制一块改名、填好时长和资源即可（工序链数据驱动，无需改代码）",
+         "#",
+         "# 每块的字段含义：",
+         "#   name         = 工序名（自取；甘特图/报表用）",
+         "#   process_time = 时长(小时)：数组=三角分布[最乐观, 最可能, 最悲观]；单个数=固定时长",
+         "#   acquire      = 本步要『新占用』的资源（已占用的自动跳过）",
+         "#   hold         = 本步新占用的、要『延续到后续步骤』的资源（必须 ⊆ acquire）",
+         "#   release      = 本步要『归还』的已占资源（在更早的步 acquire/hold 过）",
+         "#   release_at   = 'end' 本步做完才释放（默认）/ 'start' 开始前先释放再占用",
+         "#   wait_until   = 'install' 本步等待到该梁架梁时刻才结束（存梁缓冲，别删）",
+         "#",
+         "# ★ 资源释放的两套机制（别搞混）：",
+         "#   ① 自动释放：本步『新获取』但没写进 hold 的资源 → 步结束自动归还（一次性使用）",
+         "#      （例：pour 的 concrete_placer、move 里的 gantry 都是用完即还）",
+         "#   ② 显式释放：用 release 归还『之前持有』的资源；release=[] 表示本步不归还",
+         "#   —— 从前面步继承持有的资源（hold 延续下来的）【不写 release 就一直占着】",
+         "#",
+         "# 一句话：新拿的想留着 → 写进 hold；之前占的要还 → 写 release。",
+         "#",
+         "# 资源代号：rebar_station 钢筋加工区 | bed 制梁台座 | form 模板",
+         "#           concrete_placer 浇筑工位 | tension_jack 张拉 | grout_machine 压浆",
+         "#           gantry 龙门吊 | storage 存梁台位",
+         "# ============================================================"]
+    for typ, route in routes.items():
+        L += ["", f"# ---- 梁型 {typ} 的工序链 ----"]
+        for st in route:
+            pt = (
+                f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
+                if isinstance(st.process_time, Triangle) else repr(float(st.process_time))
+            )
+            L += [f"[[routes.{typ}]]", f'name = {st.name!r}', f"process_time = {pt}",
+                  f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
+                  f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+            if st.wait_until:
+                L.append(f"wait_until = {st.wait_until!r}")
+            L.append("")
+    return L
+
+
+# 避免循环导入：BeamItem 在 data.py 中定义，DEFAULT_DEMAND 用它
+from .data import BeamItem  # noqa: E402
+
+
+def default_demand(**overrides: int) -> tuple[BeamItem, ...]:
+    """生成默认需求计划（由 override 参数控制 B32/T24 数量），全部 0 时刻进场，
+    统一的截止时间 due_h = 30 天。"""
+    n_b32 = overrides.get("n_b32", 20)
+    n_t24 = overrides.get("n_t24", 10)
+    due_h = overrides.get("due_h", 30 * 24.0)
+    items: list[BeamItem] = []
+    for i in range(1, n_b32 + 1):
+        items.append(BeamItem(f"B32-{i:03d}", "B32", release_time=0.0, due_h=due_h))
+    for i in range(1, n_t24 + 1):
+        items.append(BeamItem(f"T24-{i:03d}", "T24", release_time=0.0, due_h=due_h))
+    return tuple(items)
+
+
+DEFAULT_DEMAND: tuple[BeamItem, ...] = default_demand()

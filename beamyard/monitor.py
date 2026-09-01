@@ -1,0 +1,204 @@
+"""统计采集与聚合：与模型内核解耦。
+
+StatsCollector 只接收「资源键字符串 + 时间戳」回调，不持有任何 simpy / 资源对象。
+因此增删工序、增删资源都不会影响监控代码。
+
+指标定义（每条资源）：
+    利用率 utilization = Σ占用(/cap·窗口W)，W = horizon 或 makespan；
+    avg/max/p95_wait = 各次 request 从发出到获取的等待时长；
+    queue_avg/queue_max = 时间平均队长 / 峰值队长（仅计「正在排队未获得」的请求，
+    扫描线法：对 [t_request, t_acquire) 区间按事件排序求 Q(t) 的积分与峰值）。
+"""
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Optional
+
+__all__ = [
+    "WaitRecord",
+    "OccRecord",
+    "StepRecord",
+    "StatsCollector",
+    "ResourceStats",
+    "resource_stats",
+    "OverCapacityError",
+]
+
+
+class OverCapacityError(RuntimeError):
+    """不变量违规：某资源并发占用峰值超过容量。"""
+
+
+@dataclass
+class WaitRecord:
+    resource: str
+    beam_id: str
+    step: Optional[str]
+    t_request: float
+    t_acquire: Optional[float] = None
+
+
+@dataclass
+class OccRecord:
+    resource: str
+    beam_id: str
+    start: float
+    end: Optional[float] = None
+
+
+@dataclass
+class StepRecord:
+    beam_id: str
+    step: str
+    start: float  # 含等待的请求时刻
+    end: float    # 本步执行完毕时刻
+
+
+@dataclass(frozen=True)
+class ResourceStats:
+    resource: str
+    cap: int
+    utilization: float
+    job_count: int
+    total_busy: float
+    avg_wait: float
+    max_wait: float
+    p95_wait: float
+    queue_avg: float
+    queue_max: float
+    peak_concurrent: int  # 并发占用峰值（扫描线最大同刻占用）
+
+
+class StatsCollector:
+    """模型引擎的回调接收方。所有方法都是幂等追加、无 simpy 依赖。"""
+
+    def __init__(self, record_steps: bool = True):
+        self.record_steps = record_steps
+        self.waits: list[WaitRecord] = []
+        self.occ: list[OccRecord] = []
+        self.steps: list[StepRecord] = []
+        self.beam_done: dict[str, tuple[float, float]] = {}  # beam_id -> (produce, ship)
+        # 逐 (resource, beam_id) 的尚未闭环记录（同梁对同资源是严格顺序处理的，用 FIFO）
+        self._open_waits: dict[tuple[str, str], deque[WaitRecord]] = {}
+        self._open_occ: dict[tuple[str, str], deque[OccRecord]] = {}
+
+    # ------------------------------------------------------------------
+    def on_wait_start(self, resource: str, beam_id: str, step: str, t_request: float) -> None:
+        rec = WaitRecord(resource, beam_id, step, t_request)
+        self.waits.append(rec)
+        self._open_waits.setdefault((resource, beam_id), deque()).append(rec)
+
+    def on_acquire(self, resource: str, beam_id: str, t_acquire: float) -> None:
+        wq = self._open_waits.get((resource, beam_id))
+        if wq:
+            wq.popleft().t_acquire = t_acquire
+        # 开启占用区间
+        occ = OccRecord(resource, beam_id, t_acquire)
+        self.occ.append(occ)
+        self._open_occ.setdefault((resource, beam_id), deque()).append(occ)
+
+    def on_release(self, resource: str, beam_id: str, t_release: float) -> None:
+        oq = self._open_occ.get((resource, beam_id))
+        if oq:
+            oq.popleft().end = t_release
+
+    def on_step(self, beam_id: str, step: str, t_start: float, t_end: float) -> None:
+        if self.record_steps:
+            self.steps.append(StepRecord(beam_id, step, t_start, t_end))
+
+    def on_beam_done(self, beam_id: str, produce_time: float, ship_time: float) -> None:
+        self.beam_done[beam_id] = (produce_time, ship_time)
+
+
+# --------------------------------------------------------------------------
+# 聚合
+# --------------------------------------------------------------------------
+
+def _median(values: list[float]) -> float:
+    n = len(values)
+    if n == 0:
+        return float("nan")
+    vs = sorted(values)
+    if n % 2 == 1:
+        return vs[n // 2]
+    return (vs[n // 2 - 1] + vs[n // 2]) / 2.0
+
+
+def _p95(values: list[float]) -> float:
+    vs = sorted(values)
+    n = len(vs)
+    if n == 0:
+        return float("nan")
+    idx = max(0, min(n - 1, int(0.95 * n)))
+    return vs[idx]
+
+
+def resource_stats(
+    collector: StatsCollector,
+    capacities: dict[str, int],
+    horizon: float,
+) -> dict[str, ResourceStats]:
+    """按资源聚合指标；同时做不变量断言 C2：并发占用峰值（无重叠归并）≤ 容量。"""
+    out: dict[str, ResourceStats] = {}
+    W = max(horizon, 1.0)
+    for res, cap in capacities.items():
+        # --- 占用区间（已按 on_acquire/on_release 成对） ---
+        occs = [o for o in collector.occ if o.resource == res and o.end is not None]
+        busy = sum(o.end - o.start for o in occs)
+
+        # 扫描线求并发占用峰值，并断言 ≤ 容量
+        events: list[tuple[float, int]] = []
+        for o in occs:
+            events.append((o.start, +1))
+            events.append((o.end, -1))
+        events.sort()
+        con = max_con = 0
+        last = 0.0
+        for t, d in events:
+            con += d
+            max_con = max(max_con, con)
+            last = t
+        if max_con > cap:
+            raise OverCapacityError(
+                f"资源 {res}: 并发占用峰值 {max_con} > 容量 {cap} （模型不变量被破坏）")
+        util = min(1.0, busy / (cap * W)) if cap > 0 else 0.0
+
+        # --- 等待 ---
+        ws = [w for w in collector.waits
+              if w.resource == res and w.t_acquire is not None]
+        wait_durs = [w.t_acquire - w.t_request for w in ws]
+        avg_wait = _median(wait_durs) if wait_durs else 0.0
+        max_wait = max(wait_durs) if wait_durs else 0.0
+        p95 = _p95(wait_durs) if wait_durs else 0.0
+
+        # --- 队长（扫描线 Q(t) = 等待中的请求数） ---
+        ev: list[tuple[float, int]] = []
+        for w in ws:
+            ev.append((w.t_request, +1))
+            ev.append((w.t_acquire, -1))
+        ev.sort()
+        q = area = 0
+        max_q = 0
+        last_t = 0.0
+        for t, d in ev:
+            area += q * (t - last_t)
+            q += d
+            max_q = max(max_q, q)
+            last_t = t
+        q_avg = area / W
+
+        out[res] = ResourceStats(
+            resource=res,
+            cap=cap,
+            utilization=util,  # 保留全精度，展示层自行格式化
+            job_count=len(occs),
+            total_busy=round(busy, 2),
+            avg_wait=round(avg_wait, 2),
+            max_wait=round(max_wait, 2),
+            p95_wait=round(p95, 2),
+            queue_avg=round(q_avg, 3),
+            queue_max=max_q,
+            peak_concurrent=max_con,
+        )
+    return out

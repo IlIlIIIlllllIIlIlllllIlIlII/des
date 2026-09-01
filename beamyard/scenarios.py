@@ -1,0 +1,218 @@
+"""多复现 + 参数扫描 + 结果聚合。
+
+每个"方案"（ScenarioResult）= 同一 ScenarioParams 下 n 次复现（蒙特卡洛）的聚合。
+聚合指标（CompletionStats）：
+    mean / sd / 95% 置信区间（n<30 用 t 分布 / n>=30 用 z≈1.96）
+    p10 / p50 / p90 / min / max + 按期完成率 meet_due_pct
+"""
+from __future__ import annotations
+
+import dataclasses
+import math
+import random
+from dataclasses import dataclass, field
+from typing import Callable, Optional, Sequence
+
+from .config import RunConfig, ScenarioParams
+from .model import ReplicationOutput, SimulationEngine
+
+__all__ = [
+    "CompletionStats",
+    "ScenarioResult",
+    "run_scenario",
+    "run_scenario_grid",
+    "completion_stats",
+    "recommend",
+    "save_results",
+]
+
+# t_{df,0.975} 表（df=1..29）；df>=30 用 z=1.96
+_T95 = {
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571,
+    6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262, 10: 2.228,
+    11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093, 20: 2.086,
+    21: 2.080, 22: 2.074, 23: 2.069, 24: 2.064, 25: 2.060,
+    26: 2.056, 27: 2.052, 28: 2.048, 29: 2.045,
+}
+_Z95 = 1.96
+
+
+def completion_stats(
+    samples: Sequence[float],
+    meet_due_pct: Optional[float] = None,
+    meet_install_pct: Optional[float] = None,
+) -> "CompletionStats":
+    n = len(samples)
+    if n == 0:
+        raise ValueError("样本为空")
+    s = sorted(samples)
+    mean = sum(s) / n
+    sd = math.sqrt(sum((x - mean) ** 2 for x in s) / max(1, n - 1)) if n > 1 else 0.0
+    crit = (_T95[n - 1] if n < 30 else _Z95) if n > 1 else float("nan")
+    half = crit * sd / math.sqrt(n) if n > 1 else float("nan")
+    q = lambda f: s[min(n - 1, max(0, int(f * (n - 1))))]
+    return CompletionStats(
+        n=n,
+        mean=mean,
+        sd=sd,
+        ci_lo=mean - half,
+        ci_hi=mean + half,
+        min_=s[0],
+        max_=s[-1],
+        p10=q(0.10),
+        p50=q(0.50),
+        p90=q(0.90),
+        meet_due_pct=meet_due_pct,
+        meet_install_pct=meet_install_pct,
+    )
+
+
+@dataclass(frozen=True)
+class CompletionStats:
+    n: int
+    mean: float
+    sd: float
+    ci_lo: float
+    ci_hi: float
+    min_: float
+    max_: float
+    p10: float
+    p50: float
+    p90: float
+    meet_due_pct: Optional[float] = None      # 自定工期考核：produce/ship ≤ due_h
+    meet_install_pct: Optional[float] = None  # 架梁考核：produce(移梁完) ≤ install_h
+
+
+@dataclass(frozen=True)
+class ScenarioResult:
+    scenario: ScenarioParams
+    rep_outputs: tuple[ReplicationOutput, ...]
+    stats: CompletionStats
+
+
+# --------------------------------------------------------------------------
+
+def _due_of(cfg: RunConfig) -> Optional[float]:
+    """全体梁的考核截止口径：最大 due_h；无则 None。"""
+    dues = [d.due_h for d in cfg.demand if d.due_h is not None]
+    return max(dues) if dues else None
+
+
+def _beam_in_due(cfg: RunConfig, out: ReplicationOutput) -> bool:
+    """本复现是否所有梁都在各自 due 内完成（按 completion_event 口径）。"""
+    by_id = {bt[0]: bt for bt in out.beam_times}  # bt = (beam_id, produce, ship)
+    pick = 2 if cfg.scenario.completion_event == "ship" else 1
+    for item in cfg.demand:
+        if item.due_h is None:
+            continue
+        if by_id[item.beam_id][pick] > item.due_h:
+            return False
+    return True
+
+
+def _beam_on_install(cfg: RunConfig, out: ReplicationOutput) -> bool:
+    """本复现是否所有梁都在各自架梁时刻前产成（produce ≤ install_h）。"""
+    by_id = {bt[0]: bt for bt in out.beam_times}  # produce = bt[1]
+    for item in cfg.demand:
+        if item.install_h is None:
+            continue
+        if by_id[item.beam_id][1] > item.install_h:
+            return False
+    return True
+
+
+def run_scenario(
+    cfg: RunConfig,
+    progress: Optional[Callable[[int, int], None]] = None,
+) -> ScenarioResult:
+    """在给定 RunConfig 下跑 scenario.replications 次独立复现并聚合。"""
+    # 入口归一化：把场景级架梁节奏并进 demand（与引擎一致，保证考核口径统一）
+    if cfg.scenario.install_start is not None or cfg.scenario.install_per_day is not None:
+        from .data import attach_install_plan
+        demand = attach_install_plan(
+            cfg.demand, cfg.scenario.install_start, cfg.scenario.install_per_day)
+        cfg = dataclasses.replace(cfg, demand=demand)
+
+    n = cfg.scenario.replications
+    outputs: list[ReplicationOutput] = []
+    due = _due_of(cfg)
+    ok = 0
+    has_install = any(d.install_h is not None for d in cfg.demand)
+    ok_install = 0
+    for r in range(n):
+        engine = SimulationEngine(cfg, random.Random(cfg.scenario.seed + r))
+        out = engine.run_replication(r)
+        outputs.append(out)
+        if due is not None and _beam_in_due(cfg, out):
+            ok += 1
+        if has_install and _beam_on_install(cfg, out):
+            ok_install += 1
+        if progress:
+            progress(r + 1, n)
+    samples = [o.makespan_h for o in outputs]
+    stats = completion_stats(
+        samples,
+        meet_due_pct=(ok / n if due is not None else None),
+        meet_install_pct=(ok_install / n if has_install else None),
+    )
+    return ScenarioResult(scenario=cfg.scenario, rep_outputs=tuple(outputs), stats=stats)
+
+
+def run_scenario_grid(
+    base: RunConfig,
+    vary_key: str,
+    values: Sequence[object],
+    progress: Optional[Callable[[object, int, int], None]] = None,
+) -> list[ScenarioResult]:
+    """参数扫描：对 vary_key 的每个取值生成一个方案（其余参数不变）。"""
+    results: list[ScenarioResult] = []
+    for v in values:
+        params = base.scenario.override(**{vary_key: v})
+        cfg = RunConfig(scenario=params, routes=base.routes, demand=base.demand)
+        res = run_scenario(cfg, progress=(lambda done, total, _v=v: progress(_v, done, total)) if progress else None)
+        results.append(res)
+    return results
+
+
+def recommend(results: list[ScenarioResult], due_h: Optional[float] = None) -> ScenarioResult:
+    """推荐一个方案：满足截止（默认每梁各自 due）前提下取 p90 最小。"""
+    if not results:
+        raise ValueError("方案列表为空")
+    winners = results
+    if due_h is not None:
+        winners = [r for r in results if r.stats.p90 <= due_h]
+        if not winners:
+            winners = sorted(results, key=lambda r: r.stats.p90)[:1]
+    return min(winners, key=lambda r: r.stats.p90)
+
+
+def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[dict] = None) -> None:
+    """把多方案结果导出为 JSON（含每方案聚合与骨架性的资源指标均值）。"""
+    import json
+
+    data: dict = {}
+    if extra_keys:
+        data["meta"] = extra_keys
+    data["results"] = []
+    for r in results:
+        s = r.stats
+        util = {}
+        if r.rep_outputs and r.rep_outputs[0].resource_stats:
+            keys = list(r.rep_outputs[0].resource_stats)
+            for k in keys:
+                vals = [o.resource_stats[k].utilization for o in r.rep_outputs]
+                util[k] = round(sum(vals) / len(vals), 4)
+        data["results"].append({
+            "scenario": r.scenario.as_dict(),
+            "completion": {
+                "n": s.n, "mean_h": round(s.mean, 2), "sd_h": round(s.sd, 2),
+                "ci95": [round(s.ci_lo, 2), round(s.ci_hi, 2)],
+                "p10_h": round(s.p10, 2), "p50_h": round(s.p50, 2), "p90_h": round(s.p90, 2),
+                "meet_due_pct": s.meet_due_pct,
+                "meet_install_pct": s.meet_install_pct,
+            },
+            "mean_utilization": util,
+        })
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
