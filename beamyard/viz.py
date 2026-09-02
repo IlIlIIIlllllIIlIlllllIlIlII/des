@@ -12,6 +12,8 @@
 """
 from __future__ import annotations
 
+import math
+import sys
 from collections import Counter
 from typing import Optional
 
@@ -31,6 +33,20 @@ __all__ = [
     "render_animation",
     "render_layout_animation",
 ]
+
+
+def _fit_dpi(fig, frames: int, dpi: int, budget_mb: int = 500) -> int:
+    """PillowWriter 全帧驻内存，峰值≈帧数×单帧像素×4字节。
+    估算超预算时自动降 dpi（打印提示），避免 MemoryError 中途崩溃。"""
+    w, h = fig.get_size_inches()
+    est = frames * (w * dpi) * (h * dpi) * 4.0
+    if est <= budget_mb * 1e6:
+        return dpi
+    new_dpi = max(24, int(math.sqrt(budget_mb * 1e6 / (frames * w * h * 4.0))))
+    print(f"  ⚠ 动画预计占用 {est/1e6:.0f}MB > 预算 {budget_mb}MB，"
+          f"已自动降 dpi {dpi}→{new_dpi}（可用 --gif-frames/--gif-dpi 手动控制）",
+          file=sys.stderr)
+    return new_dpi
 
 
 # --------------------------------------------------------------------------
@@ -271,7 +287,7 @@ def render_animation(
         return []
 
     anim = FuncAnimation(fig, _update, frames=ts, blit=False, repeat=False)
-    anim.save(path, writer=PillowWriter(fps=fps), dpi=dpi)
+    anim.save(path, writer=PillowWriter(fps=fps), dpi=_fit_dpi(fig, frames, dpi))
     plt.close(fig)
     return path
 
@@ -333,7 +349,10 @@ def render_layout_animation(
     from matplotlib.patches import Rectangle
 
     caps = cfg.full_capacity_registry()   # 含移动体/轨道段（走行占位也显示为通道）
-    res_keys = [k for k in caps if caps[k] >= 1]      # 工序顺序（锁序）即行序
+    # 只显示本复现实际占用过的资源，避免大量空资源把画布/内存撑大
+    used = {o.resource for o in out.occupancy}
+    res_keys = [k for k in caps if caps[k] >= 1 and k in used] or \
+        [k for k in caps if caps[k] >= 1]
     assigned = assign_unit_slots(out.occupancy, caps)
     sl = slot_of(assigned)
     total = len(cfg.demand)
@@ -436,6 +455,6 @@ def render_layout_animation(
         return []
 
     anim = FuncAnimation(fig, _update, frames=ts, blit=False, repeat=False)
-    anim.save(path, writer=PillowWriter(fps=fps), dpi=dpi)
+    anim.save(path, writer=PillowWriter(fps=fps), dpi=_fit_dpi(fig, frames, dpi))
     plt.close(fig)
     return path
