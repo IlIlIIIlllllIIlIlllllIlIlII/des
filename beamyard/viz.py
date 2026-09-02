@@ -65,8 +65,8 @@ def _frame_times(steps, occupancy, horizon: float, frames: int) -> list:
     return sorted(merged)
 
 
-def _fit_dpi(fig, frames: int, dpi: int, budget_mb: int = 500) -> int:
-    """PillowWriter 全帧驻内存，峰值≈帧数×单帧像素×4字节。
+def _fit_dpi(fig, frames: int, dpi: int, budget_mb: int = 350) -> int:
+    """PillowWriter 全帧驻内存，峰值≈帧数×单帧像素×4字节（量化时另需副本）。
     估算超预算时自动降 dpi（打印提示），避免 MemoryError 中途崩溃。"""
     w, h = fig.get_size_inches()
     est = frames * (w * dpi) * (h * dpi) * 4.0

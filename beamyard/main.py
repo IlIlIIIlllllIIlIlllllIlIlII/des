@@ -194,8 +194,8 @@ def cmd_run(args) -> int:
             path = Path(out) / "sim.gif"
             render_layout_animation(cfg, rep0, str(path),
                                     fps=args.gif_fps or 3,
-                                    frames=args.gif_frames or 180,
-                                    dpi=args.gif_dpi or 92)
+                                    frames=args.gif_frames or 90,
+                                    dpi=args.gif_dpi or 72)
             print(f"▶ 工序站位动画 → {path}")
         else:  # gantt
             if not rep0.steps:
@@ -203,7 +203,7 @@ def cmd_run(args) -> int:
             else:
                 path = Path(out) / "sim_gantt.gif"
                 render_animation(cfg, rep0, str(path), fps=args.gif_fps or 3,
-                                 frames=args.gif_frames or 180, dpi=args.gif_dpi or 92,
+                                 frames=args.gif_frames or 90, dpi=args.gif_dpi or 72,
                                  max_beams=args.gif_max_beams or 60)
                 print(f"▶ 甘特过程动画 → {path}")
     if getattr(args, "export_json", None):
@@ -400,8 +400,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "gantt=甘特+资源通道（需 collect_detail=True）")
     r.add_argument("--gif-fps", dest="gif_fps", type=int, default=3,
                    help="GIF 播放速度(帧/秒)，越小越慢；默认 3，快看用 6~12")
-    r.add_argument("--gif-frames", dest="gif_frames", type=int, default=180)
-    r.add_argument("--gif-dpi", dest="gif_dpi", type=int, default=92)
+    r.add_argument("--gif-frames", dest="gif_frames", type=int, default=90,
+                   help="动画帧数（默认 90；帧数大内存高，Pillow 全帧驻留）")
+    r.add_argument("--gif-dpi", dest="gif_dpi", type=int, default=72)
     r.add_argument("--gif-max-beams", dest="gif_max_beams", type=int, default=60)
     r.add_argument("--max-gantt-beams", dest="max_gantt_beams", type=int, default=60)
     r.add_argument("--export-json", help="导出结果 JSON 路径")
