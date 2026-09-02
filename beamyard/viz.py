@@ -35,6 +35,36 @@ __all__ = [
 ]
 
 
+def _frame_times(steps, occupancy, horizon: float, frames: int) -> list:
+    """事件对齐帧：均匀网格 + 插入每次占用/步的开始与结束时刻。
+
+    避免短占用（走行几秒~几分钟）整段掉在采样缝隙里显示为 0。
+    事件过多时退化为纯均匀（防帧数爆炸）。
+    """
+    n = max(2, int(frames))
+    uniform = {horizon * i / (n - 1) for i in range(n)}
+
+    def _edge_ok(t):
+        return 0.0 < t < horizon
+
+    edges = set()
+    for r in steps:
+        if _edge_ok(r.start):
+            edges.add(r.start)
+        if _edge_ok(r.end):
+            edges.add(r.end)
+    for o in occupancy:
+        if _edge_ok(o.start):
+            edges.add(o.start)
+        e = o.end if o.end is not None else horizon
+        if _edge_ok(e):
+            edges.add(e)
+    merged = uniform | edges
+    if len(merged) > 2 * n:  # 事件过多，退化纯均匀
+        return sorted(uniform)
+    return sorted(merged)
+
+
 def _fit_dpi(fig, frames: int, dpi: int, budget_mb: int = 500) -> int:
     """PillowWriter 全帧驻内存，峰值≈帧数×单帧像素×4字节。
     估算超预算时自动降 dpi（打印提示），避免 MemoryError 中途崩溃。"""
@@ -199,7 +229,7 @@ def render_animation(
         raise ValueError("无占用/等待明细：动画需要完整监控记录")
 
     steps, occ, waits, bt = out.steps, out.occupancy, out.waits, out.beam_times
-    ts = [horizon * i / (frames - 1) for i in range(frames)]
+    ts = _frame_times(steps, occ, horizon, frames)
     order = [d.beam_id for d in cfg.demand][:max_beams]
     rows = {b: i for i, b in enumerate(order)}
 
@@ -415,8 +445,8 @@ def render_layout_animation(
     txt_t = fig.text(0.01, 0.985, "", fontsize=11)
     txt_status = fig.text(0.99, 0.985, "", fontsize=10, ha="right")
 
-    ts = [horizon * i / (frames - 1) for i in range(max(2, int(frames)))]
     steps, occ, waits, bt = out.steps, out.occupancy, out.waits, out.beam_times
+    ts = _frame_times(steps, occ, horizon, frames)
 
     def _update(t: float):
         st = frame_state(steps, occ, waits, bt, t, order, max_beams=total)

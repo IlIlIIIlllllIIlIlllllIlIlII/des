@@ -270,7 +270,16 @@ def plot_utilization_curve(
     horizon = out.makespan_h
     if horizon <= 1e-9:
         raise ValueError(f"makespan 为 {horizon:.3g}h，无法画曲线")
-    ts = np.linspace(0.0, horizon, n_points)
+    # 事件对齐采样：均匀点 + 每次占用起止时刻（短占用不会整段掉进采样缝隙）
+    uniform = np.linspace(0.0, horizon, n_points)
+    extra: set = set()
+    for o in out.occupancy:
+        if 0.0 < o.start < horizon:
+            extra.add(float(o.start))
+        e = o.end if o.end is not None else horizon
+        if 0.0 < e < horizon:
+            extra.add(float(e))
+    ts = np.array(sorted(set(uniform.tolist()) | extra))
 
     occ_by_res: dict[str, list] = {}
     for o in out.occupancy:
@@ -288,6 +297,7 @@ def plot_utilization_curve(
         fig, ax = plt.subplots(figsize=(11, 6))
         for i, res in enumerate(res_keys):
             ax.plot(ts, _series(res, caps[res]), lw=1.6, color=colors[i % 20],
+                    drawstyle="steps-post",
                     label=f"{_res_cn(res, labels)} ({caps[res]})")
             ax.axhline(out.resource_stats[res].utilization, color=colors[i % 20],
                        ls=":", lw=0.8, alpha=0.5)
@@ -313,7 +323,8 @@ def plot_utilization_curve(
     for i, res in enumerate(res_keys):
         ax = axes.ravel()[i]
         cap = caps[res]
-        ax.plot(ts, _series(res, cap), color=colors[i % 20], lw=1.5)
+        ax.plot(ts, _series(res, cap), color=colors[i % 20], lw=1.5,
+                drawstyle="steps-post")
         avg = out.resource_stats[res].utilization
         ax.axhline(avg, color="gray", ls=":", lw=0.9)
         ax.set_title(f"{_res_cn(res, labels)} · 容量{cap}\n平均{avg:.0%}", fontsize=9)
