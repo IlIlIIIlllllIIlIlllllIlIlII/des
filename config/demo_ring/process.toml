@@ -38,7 +38,7 @@ parallel = ['bind_top', 'bind_bottom']
 [[routes.B32]]
 name = 'crane_to_bed'
 process_time = 0
-move = { mover = 'gantry1', to = 'bed' }
+move = { mover = 'gantry1', from = 'rebar', to = 'bed' }
 
 [[routes.B32]]
 name = 'mount_bed'
@@ -107,7 +107,7 @@ release_at = 'end'
 [[routes.B32]]
 name = 'move'
 process_time = 0
-move = { mover = 'gantry1', to = 'storage' }
+move = { mover = 'gantry1', from = 'bed', to = 'storage' }
 
 [[routes.B32]]
 name = 'place_storage'
@@ -128,7 +128,7 @@ release_at = 'end'
 [[routes.B32]]
 name = 'to_truck'
 process_time = 0
-move = { mover = 'gantry1', to = 'truck' }
+move = { mover = 'gantry1', from = 'storage', to = 'truck' }
 
 
 # ============================================================

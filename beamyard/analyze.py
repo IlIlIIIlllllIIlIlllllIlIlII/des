@@ -142,6 +142,18 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
     for tip in bottleneck_top(ref, labels=labels):
         L.append("  " + tip)
 
+    # ----- 走行统计（移动体） -----
+    L.append("")
+    L.append("-- 走行统计（龙门吊/轨道小车，首个复现）--")
+    if not cfg.used_movers():
+        L.append("  （无轨道移动体）")
+    else:
+        ms = sr.rep_outputs[0].mover_stats
+        for m in cfg.used_movers():
+            n, meters, hours = ms.get(m, (0, 0.0, 0.0))
+            L.append(f"  {_res_cn(m, labels)}[{m}]: 走行 {n} 次 · "
+                     f"累计 {meters:,.0f} m · {hours:.1f} h")
+
     # ----- 梁级明细 -----
     L.append("")
     L.append("-- 梁级完工明细（首个复现，最多 25 行；完整数据见 --export-json）--")

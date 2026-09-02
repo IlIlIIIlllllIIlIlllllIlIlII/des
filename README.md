@@ -220,10 +220,12 @@ start = "rebar"               # 初始位置
 speed = 2.0                   # 米/秒
 
 # 工序里的纯移动步：process_time=0，只写 move
+# from = 取件点（可选）：带 from 时引擎先从移动体『实际当前位置』空驶到 from，再载运到 to，
+#        空驶按实际位置实时算（多梁并发无需写死调度，空驶段在甘特记 'xxx@空驶'）
 [[routes.B32]]
 name = 'move'                 # 移梁入存梁区建议名 'move'（产成口径约定）
 process_time = 0
-move = { mover = 'gantry1', to = 'storage' }
+move = { mover = 'gantry1', from = 'bed', to = 'storage' }
 ```
 
 语义要点：

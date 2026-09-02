@@ -99,10 +99,21 @@ class StepDef:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
                     f"hold/release/release_at/wait_until/parallel（纯移动步）")
-            if set(self.move) != {"mover", "to"} or not self.move.get("mover") \
-                    or not self.move.get("to"):
+            allowed = {"mover", "to", "from"}
+            missing = {"mover", "to"} - set(self.move)
+            unknown = set(self.move) - allowed
+            if missing or unknown:
                 raise ValueError(
-                    f"StepDef['{self.name}'].move 需含 mover 与 to 两个键，实际 {self.move}")
+                    f"StepDef['{self.name}'].move 需含 mover 与 to（可选 from=取件点），"
+                    f"实际 {self.move}")
+            if not self.move.get("mover") or not self.move.get("to"):
+                raise ValueError(
+                    f"StepDef['{self.name}'].move 的 mover/to 不能为空")
+            if "from" in self.move and (not isinstance(self.move["from"], str)
+                                        or not self.move["from"].strip()):
+                raise ValueError(
+                    f"StepDef['{self.name}'].move 的 from 必须是非空位置名，"
+                    f"实际 {self.move.get('from')!r}")
         if not set(self.hold).issubset(set(self.acquire)):
             raise ValueError(
                 f"StepDef['{self.name}'].hold={self.hold} 超出其 acquire={self.acquire}；"
@@ -764,9 +775,13 @@ def _build_routes_lines(routes) -> list[str]:
                       f"parallel = {list(st.parallel)!r}", ""]
                 continue
             if st.move:
+                parts = [f"mover = {st.move['mover']!r}"]
+                if "from" in st.move:
+                    parts.append(f"from = {st.move['from']!r}")
+                parts.append(f"to = {st.move['to']!r}")
                 L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
                       "process_time = 0",
-                      f"move = {{ mover = {st.move['mover']!r}, to = {st.move['to']!r} }}", ""]
+                      f"move = {{ {', '.join(parts)} }}", ""]
                 continue
             pt = (
                 f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
@@ -795,9 +810,13 @@ def _build_parallel_lines(parallel) -> list[str]:
         for subname, route in subs.items():
             for st in route:
                 if st.move:
+                    parts = [f"mover = {st.move['mover']!r}"]
+                    if "from" in st.move:
+                        parts.append(f"from = {st.move['from']!r}")
+                    parts.append(f"to = {st.move['to']!r}")
                     L += [f"[[parallel.{typ}.{subname}]]", f'name = {st.name!r}',
                           "process_time = 0",
-                          f"move = {{ mover = {st.move['mover']!r}, to = {st.move['to']!r} }}", ""]
+                          f"move = {{ {', '.join(parts)} }}", ""]
                     continue
                 pt = (
                     f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"

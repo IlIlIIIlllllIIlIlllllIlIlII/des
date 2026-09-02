@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import dataclasses
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import simpy
@@ -76,6 +76,8 @@ class ReplicationOutput:
     steps: tuple["object", ...]                        # StepRecord 明细（甘特图；detail=False 为空）
     occupancy: tuple[OccRecord, ...] = ()             # 全部资源占用区间（动画下半区用）
     waits: tuple[WaitRecord, ...] = ()                # 全部等待区间（排队数/等待时间用）
+    mover_stats: dict[str, tuple[int, float, float]] = field(default_factory=dict)
+    # 移动体走行统计：{mover: (趟数, 累计米, 累计小时)}，趟数=空了/载运各算一次有边走行的"腿"
 
 
 class SimulationEngine:
@@ -90,8 +92,9 @@ class SimulationEngine:
                 cfg.demand, cfg.scenario.install_start, cfg.scenario.install_per_day)
             self.cfg = dataclasses.replace(cfg, demand=demand)
         self.rng = rng if rng is not None else random.Random(self.cfg.scenario.seed)
-        # 移动体初始位置（run_replication 每复现会重新从 start 重置）
+        # 移动体初始位置与走行统计（run_replication 每复现会重新重置）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
+        self._mover_stats = {}
         self._validate()
 
     # ------------------------------------------------------------------
@@ -188,6 +191,11 @@ class SimulationEngine:
                 raise ModelConfigError(
                     f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to!r}；"
                     f"位置：{list(positions)}")
+            pickup = st.move.get("from")
+            if pickup is not None and pickup not in positions:
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {pickup!r}；"
+                    f"位置：{list(positions)}")
             for a, b, _l in self.cfg.ring_forward_edges(mv.track):
                 seg = self.cfg.segment_key(mv.track, a, b)
                 if seg in base_keys:
@@ -253,6 +261,11 @@ class SimulationEngine:
         total_m = sum(l for _a, _b, l in self.cfg.ring_forward_edges(mv.track))
         return total_m / (mv.speed * 3600.0)
 
+    def _worst_move_h(self, step) -> float:
+        """move 步最坏时长：基础=整环/speed；带 from 时先空驶≤1环再载运≤1环 → ×2。"""
+        h = self._track_worst_move(step.move["mover"])
+        return h * 2 if "from" in step.move else h
+
     def _guard_h(self) -> float:
         """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待/走行）× 5 + 余量。"""
         worst = 0.0
@@ -266,12 +279,12 @@ class SimulationEngine:
                         for ss in sub:
                             block = max(
                                 block,
-                                (self._track_worst_move(ss.move["mover"])
+                                (self._worst_move_h(ss)
                                  if ss.move else _worst_of(ss.process_time)),
                             )
                     total += block
                 elif s.move:
-                    total += self._track_worst_move(s.move["mover"])
+                    total += self._worst_move_h(s)
                 else:
                     total += _worst_of(s.process_time)
             if item.install_h is not None:
@@ -288,8 +301,9 @@ class SimulationEngine:
         detail = s.collect_detail if collect_detail is None else collect_detail
 
         env = simpy.Environment()
-        # 移动体位置：跨梁共享、每复现重置（C4 确定性兼容）
+        # 移动体位置/走行统计：跨梁共享、每复现重置（C4 确定性兼容）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
+        self._mover_stats = {}
         caps = self._caps
         resources: dict[str, simpy.Resource] = {}
         for key, cap in caps.items():
@@ -347,6 +361,8 @@ class SimulationEngine:
             steps=tuple(collector.steps),
             occupancy=tuple(collector.occ),
             waits=tuple(collector.waits),
+            mover_stats={m: (int(v[0]), round(v[1], 3), round(v[2], 3))
+                         for m, v in self._mover_stats.items()},
         )
 
     # ------------------------------------------------------------------
@@ -501,8 +517,11 @@ class SimulationEngine:
         return out
 
     def _exec_move(self, env, item, step, resources, collector, held):
-        """纯移动步：独占移动体 → 顺时针逐边占段走行 → 到位。
+        """纯移动步：独占移动体 → 逐腿逐边占段走行 → 到位。
 
+        带 from（取件点）：先"空驶"从移动体实际位置到 from，再到 to——
+        空驶按实际当前位置实时算，多梁并发无需写死调度。
+        无 from：单腿（当前位置→to），与旧语义逐字节等价。
         期间 held 不做任何增删 ⇒ 普通资源（若前步持有）跨 move 自动延续。
         段/移动体资源键见 full_capacity_registry；段键 = 轨道名:A-B。
         """
@@ -510,31 +529,46 @@ class SimulationEngine:
         mv_name, to = step.move["mover"], step.move["to"]
         t_start = env.now
 
-        # ① 独占移动体
+        # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）
         collector.on_wait_start(mv_name, beam, step.name, env.now)
         req_m = resources[mv_name].request()
         yield req_m
         collector.on_acquire(mv_name, beam, env.now)
 
-        # ② 顺时针逐边：req 段 → timeout(边长/速度) → release
+        # ② 拿到的这一刻才读实际位置，规划腿：(StepRecord名, 目标位)
+        origin = self._mover_pos[mv_name]
+        pickup = step.move.get("from", origin)
+        legs = []
+        if pickup != origin:
+            legs.append((f"{step.name}@空驶", pickup))  # 空驶腿：当前位置→取件点
+        legs.append((step.name, to))
+
+        # ③ 逐腿逐边：req 段 → timeout(边长/速度) → release
         mv = self.cfg.movers[mv_name]
         speed_h = mv.speed * 3600.0  # 米/小时
-        for a, b, length_m in self._clockwise_edges(mv_name, to):
-            ek = self.cfg.segment_key(mv.track, a, b)
-            collector.on_wait_start(ek, beam, step.name, env.now)
-            rq = resources[ek].request()
-            yield rq
-            collector.on_acquire(ek, beam, env.now)
-            yield env.timeout(length_m / speed_h)
-            t_rel = env.now
-            resources[ek].release(rq)
-            collector.on_release(ek, beam, t_rel)
-            self._mover_pos[mv_name] = b
+        for rec_name, leg_to in legs:
+            t_leg = env.now
+            leg_edges = self._clockwise_edges(mv_name, leg_to)
+            for a, b, length_m in leg_edges:
+                ek = self.cfg.segment_key(mv.track, a, b)
+                collector.on_wait_start(ek, beam, rec_name, env.now)
+                rq = resources[ek].request()
+                yield rq
+                collector.on_acquire(ek, beam, env.now)
+                yield env.timeout(length_m / speed_h)
+                t_rel = env.now
+                resources[ek].release(rq)
+                collector.on_release(ek, beam, t_rel)
+                self._mover_pos[mv_name] = b
+                s = self._mover_stats.setdefault(mv_name, [0, 0.0, 0.0])
+                s[1] += length_m          # 累计米
+                s[2] += length_m / speed_h  # 累计小时
+            if leg_edges:  # 该腿实际走了路才算一趟
+                self._mover_stats[mv_name][0] += 1
+            collector.on_step(beam, rec_name, t_leg, env.now)
 
         # ③ 到位、释放移动体
         self._mover_pos[mv_name] = to
         resources[mv_name].release(req_m)
         collector.on_release(mv_name, beam, env.now)
-        t_end = env.now
-        collector.on_step(beam, step.name, t_start, t_end)
-        return t_start, t_end
+        return t_start, env.now

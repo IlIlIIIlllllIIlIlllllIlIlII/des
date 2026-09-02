@@ -15,8 +15,8 @@
 
 [[demand]]
 beam_type = 'B32'
-qty = 1
-release_time = 0.0   # 第 0 天起可开工
+qty = 3
+release_time = 0.0   # 第 0 天起可开工（多梁并发，展现龙门吊自动空驶回位）
 # due_h = 720.0   # 不填=不考核（缺省即 None）
 # install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
 
