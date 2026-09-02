@@ -6,11 +6,11 @@
 # name：方案名（报表标题里显示；随便起）
 name = 'demo_ring'
 # rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
-rebar_stations = 2
+rebar_stations = 0
 # beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
-beds = 5
+beds = 2
 # form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
-form_sets = 3
+form_sets = 2
 # concrete_placers：混凝土浇筑工位数：同时可浇筑几片梁
 concrete_placers = 1
 # tension_jacks：张拉设备数（初张拉/终张拉合并为一个工序）
@@ -18,15 +18,15 @@ tension_jacks = 1
 # grout_machines：压浆设备数
 grout_machines = 1
 # gantry_cranes：龙门吊/提梁机数（移梁、装车共用）
-gantry_cranes = 1
+gantry_cranes = 0
 # storage_capacity：存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行
-storage_capacity = 12
+storage_capacity = 6
 
 # ---- 行为开关 ----
 # truck_out：true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）
 truck_out = true
 # completion_event：完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成
-completion_event = 'storage'
+completion_event = 'ship'
 # install_start = None   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节
 # install_per_day = None   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节
 
@@ -44,10 +44,22 @@ debug = true
 
 # ---- 可靠性故障（可选）：{资源键: [平均无故障小时, 平均修复小时]} ----
 # 启用后该资源会随机停机，进行中的工序不打断
-# ---- 自定义资源（可选）：内置 8 类之外的资源写这里，无需改代码 ----
-# 例：cure 步占用蒸汽养护棚 → 去掉下面两行的 # 生效，
-#     process.toml 里 cure 的 acquire=['curing_shed']
-# resources.curing_shed = 2
+# ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
+resources.curing_shed = 2
+resources.rebar_crew = 2
+resources.bottom_jig = 1
+resources.top_jig = 1
+
+# ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
+resource_labels.curing_shed = '蒸汽养护棚'
+resource_labels.rebar_crew = '钢筋绑扎班组'
+resource_labels.bottom_jig = '底腹板胎架'
+resource_labels.top_jig = '顶板胎架'
+# ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----
+resource_labels_short.curing_shed = '养护'
+resource_labels_short.rebar_crew = '班组'
+resource_labels_short.bottom_jig = '底腹板'
+resource_labels_short.top_jig = '顶板'
 
 # ============================================================
 # 梁数与架梁计划
@@ -101,29 +113,26 @@ release_time = 0.0   # 第 0 天起可开工
 
 # ---- 梁型 B32 的工序链 ----
 [[routes.B32]]
-name = 'rebar'
-process_time = [4.0, 5.0, 6.0]
-acquire = ['rebar_station']
-hold = ['rebar_station']
-release = []
-release_at = 'end'
+name = 'rebar_parallel'
+process_time = 0
+parallel = ['bind_top', 'bind_bottom']
 
 [[routes.B32]]
-name = 'move_to_bed'
+name = 'crane_to_bed'
 process_time = 0
 move = { mover = 'gantry1', to = 'bed' }
 
 [[routes.B32]]
-name = 'mount'
+name = 'mount_bed'
 process_time = 0.0
 acquire = ['bed']
 hold = ['bed']
-release = ['rebar_station']
+release = []
 release_at = 'end'
 
 [[routes.B32]]
 name = 'formwork'
-process_time = [3.0, 4.0, 5.0]
+process_time = [10.0, 12.0, 14.0]
 acquire = ['form']
 hold = ['form']
 release = []
@@ -131,15 +140,15 @@ release_at = 'end'
 
 [[routes.B32]]
 name = 'pour'
-process_time = 2.0
+process_time = [4.0, 5.0, 6.0]
 acquire = ['concrete_placer']
 hold = []
 release = []
 release_at = 'end'
 
 [[routes.B32]]
-name = 'cure'
-process_time = 12.0
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
 acquire = []
 hold = []
 release = []
@@ -147,10 +156,34 @@ release_at = 'end'
 
 [[routes.B32]]
 name = 'strip'
-process_time = 2.0
+process_time = [6.0, 7.0, 8.0]
 acquire = []
 hold = []
-release = ['bed', 'form']
+release = ['form']
+release_at = 'end'
+
+[[routes.B32]]
+name = 'cure'
+process_time = 72.0
+acquire = ['curing_shed']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
 release_at = 'end'
 
 [[routes.B32]]
@@ -163,29 +196,60 @@ name = 'place_storage'
 process_time = 0.0
 acquire = ['storage']
 hold = ['storage']
-release = []
+release = ['bed']
 release_at = 'end'
 
 [[routes.B32]]
-name = 'load_walk'
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['storage']
+release_at = 'end'
+
+[[routes.B32]]
+name = 'to_truck'
 process_time = 0
 move = { mover = 'gantry1', to = 'truck' }
+
+
+# ============================================================
+# 并行子工序（fork/join）：主路线里 parallel=['a','b'] 的那一步会同时启动
+# 下面每个 [[parallel.梁型.子名]] 子路线；全部子路线完成才合拢进入下一步。
+# 子路线内每行字段含义与普通步相同（acquire/hold/release/release_at/wait_until）。
+# ============================================================
+
+# ---- 梁型 B32 的并行子路线 ----
+[[parallel.B32.bind_top]]
+name = 'bind_top'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['top_jig', 'rebar_crew']
+hold = []
+release = []
+release_at = 'end'
+
+[[parallel.B32.bind_bottom]]
+name = 'bind_bottom'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['bottom_jig', 'rebar_crew']
+hold = []
+release = []
+release_at = 'end'
 
 
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
 [tracks.ring]
 kind = 'ring'
-positions = ['rebar', 'bed', 'grout', 'storage', 'truck']
+positions = ['rebar', 'bed', 'storage', 'truck']
 # 相邻边长度（米）
-edges.'rebar-bed' = 40.0
-edges.'bed-grout' = 30.0
-edges.'grout-storage' = 25.0
-edges.'storage-truck' = 35.0
-edges.'truck-rebar' = 30.0
+edges.'rebar-bed' = 150.0
+edges.'bed-storage' = 200.0
+edges.'storage-truck' = 80.0
+edges.'truck-rebar' = 180.0
 
 
 # ---- 轨道移动体（龙门吊/轨道小车等）----
 [movers.gantry1]
 track = 'ring'
 start = 'rebar'
-speed = 2.0   # 米/秒
+speed = 0.5   # 米/秒

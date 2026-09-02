@@ -121,6 +121,8 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
     L.append("-" * len(header))
     rows = []
     for key in sorted(ref, key=lambda k: -ref[k].utilization):
+        if ref[key].cap < 1:  # 容量为 0 的未用资源不展示
+            continue
         vals = [o.resource_stats[key] for o in sr.rep_outputs]
         util = sum(v.utilization for v in vals) / len(vals)
         peak = max(v.peak_concurrent for v in vals)
