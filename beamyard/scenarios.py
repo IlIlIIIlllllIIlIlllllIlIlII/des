@@ -169,7 +169,8 @@ def run_scenario_grid(
     results: list[ScenarioResult] = []
     for v in values:
         params = base.scenario.override(**{vary_key: v})
-        cfg = RunConfig(scenario=params, routes=base.routes, demand=base.demand)
+        cfg = RunConfig(scenario=params, routes=base.routes, demand=base.demand,
+                        parallel=base.parallel)
         res = run_scenario(cfg, progress=(lambda done, total, _v=v: progress(_v, done, total)) if progress else None)
         results.append(res)
     return results

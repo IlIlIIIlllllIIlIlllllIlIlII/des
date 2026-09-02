@@ -122,18 +122,64 @@ class SimulationEngine:
                         f"route[{typ}].{step.name} 所需资源容量为 0：{bad}")
             self._check_route_acyclic(typ, route)
 
-    def _check_route_acyclic(self, typ: str, route) -> None:
+        # 并行子路线递归校验：不允许嵌套 parallel / wait_until；资源已注册且 cap≥1
+        for typ in self.cfg.routes:
+            for sub_name, sub_route in self.cfg.parallel.get(typ, {}).items():
+                for step in sub_route:
+                    if step.parallel:
+                        raise ModelConfigError(
+                            f"parallel[{typ}.{sub_name}].{step.name}: v1 不允许子路线再嵌 parallel")
+                    if step.wait_until:
+                        raise ModelConfigError(
+                            f"parallel[{typ}.{sub_name}].{step.name}: v1 子路线不允许 wait_until")
+                    for k in (step.acquire + step.hold + step.release):
+                        if k not in caps:
+                            raise ModelConfigError(
+                                f"parallel[{typ}.{sub_name}].{step.name} 引用了未注册资源 "
+                                f"{k!r}，可用：{sorted(caps)}")
+                        if caps[k] < 1:
+                            raise ModelConfigError(
+                                f"parallel[{typ}.{sub_name}].{step.name} 所需资源容量为 0：{k}")
+                self._check_route_acyclic(typ, sub_route,
+                                          require_empty_at_end=True,
+                                          scope=f"parallel[{typ}.{sub_name}]")
+
+    def _check_route_acyclic(
+        self,
+        typ: str,
+        route,
+        *,
+        require_empty_at_end: bool = False,
+        scope: Optional[str] = None,
+    ) -> None:
         """静态检查：任何一次新请求的锁序下标必须大于当前所有已持下标。
 
         与运行时语义一致：release_at="start" 在本步获取前释放；
         release_at="end" 的资源在本步（含其 acquire 阶段）仍被持有，步末才释放。
+        并行步：进入时不得有继承持有，引用的子路线名必须已定义，不得命名 move；
+        子路线结束时须已释放全部资源（require_empty_at_end）。
         """
+        label = scope or f"route[{typ}]"
         held: set[str] = set()
         for step in route:
+            if step.parallel:
+                if held:
+                    raise ModelConfigError(
+                        f"{label}.{step.name}: 并行步出现时仍持有资源 {sorted(held)}；"
+                        f"并行子路线不继承主路线持有，请先 release")
+                missing = [n for n in step.parallel
+                           if n not in self.cfg.parallel.get(typ, {})]
+                if missing:
+                    raise ModelConfigError(
+                        f"{label}.{step.name}: 引用未定义并行子路线 {missing}；"
+                        f"已定义 {sorted(self.cfg.parallel.get(typ, {}))}")
+                if step.name == "move":
+                    raise ModelConfigError(f"{label}.{step.name}: 并行步不能命名为 move")
+                continue
             for k in step.release:
                 if k not in held:
                     raise ModelConfigError(
-                        f"route[{typ}].{step.name}: release {k} 但并未持有")
+                        f"{label}.{step.name}: release {k} 但并未持有")
             released_before = set(step.release) if step.release_at == "start" else set()
             held_at_acquire = held - released_before
             new = [k for k in step.acquire if k not in held_at_acquire]
@@ -141,10 +187,13 @@ class SimulationEngine:
             for k in new:
                 if self._idx[k] < max_held:
                     raise ModelConfigError(
-                        f"route[{typ}].{step.name}: 请求 {k}(锁序{self._idx[k]}) 时 "
+                        f"{label}.{step.name}: 请求 {k}(锁序{self._idx[k]}) 时 "
                         f"仍持有更高锁序资源(最大{max_held})，可能造成循环等待。"
                         f"请调整该步顺序：先 release 高锁序资源再 acquire。")
             held = (held_at_acquire - set(step.release)) | set(step.hold)
+        if require_empty_at_end and held:
+            raise ModelConfigError(
+                f"{label} 结束时应已释放全部资源，仍有 {sorted(held)}")
 
     # ------------------------------------------------------------------
     # 复现执行
@@ -155,7 +204,14 @@ class SimulationEngine:
         for item in self.cfg.demand:
             total = item.release_time
             for s in self.cfg.routes[item.beam_type]:
-                total += _worst_of(s.process_time)
+                if s.parallel:  # 并行块最坏路径 = 各子路线最坏时长之和的最大者
+                    block = 0.0
+                    for sub_name in s.parallel:
+                        sub = self.cfg.parallel[item.beam_type][sub_name]
+                        block = max(block, sum(_worst_of(ss.process_time) for ss in sub))
+                    total += block
+                else:
+                    total += _worst_of(s.process_time)
             if item.install_h is not None:
                 total = max(total, item.install_h)
             worst = max(worst, total)
@@ -244,65 +300,112 @@ class SimulationEngine:
             route = tuple(st for st in route if st.name not in ("load", "wait_install"))
 
         held: dict[str, object] = {}   # 资源键 -> request 句柄
-        idx = self._idx
         produce_time: Optional[float] = None
+        t_end = 0.0
 
         for step in route:
-            t_step_start = env.now
-            # 1) release_at="start"：本步获取前先释放
-            if step.release_at == "start":
-                for k in step.release:
-                    if debug:
-                        assert k in held, f"[{beam}] {step.name}: release {k} 但未持有"
-                    req = held.pop(k)
-                    resources[k].release(req)
-                    collector.on_release(k, beam, env.now)
-
-            # 2) 请求缺失资源（严格全局锁序递增）
-            to_acquire = [k for k in step.acquire if k not in held]
-            max_held_idx = max((idx[k] for k in held), default=-1)
-            to_acquire.sort(key=lambda k: idx[k])
-            for k in to_acquire:
-                if debug:
-                    assert idx[k] > max_held_idx, (
-                        f"[{beam}] {step.name}: 请求锁序 {idx[k]} 的资源 {k}，"
-                        f"但已持有最大锁序 {max_held_idx} —— 无环保证被破坏")
-                collector.on_wait_start(k, beam, step.name, env.now)
-                req = resources[k].request()
-                yield req
-                collector.on_acquire(k, beam, env.now)
-                held[k] = req
-
-            # 3) 工序节拍（wait_until="install"：等待到该梁架梁时刻，install_h 缺省视为 0）
-            if step.wait_until == "install":
-                target = item.install_h if item.install_h is not None else 0.0
-                dur = max(0.0, target - env.now)
-            else:
-                dur = sample_duration(step.process_time, self.rng)
-            yield env.timeout(dur)
-            t_end = env.now
-
-            # 3b) release_at="end"：作业完成后释放（默认，物理自然语义）
-            if step.release_at == "end":
-                for k in step.release:
-                    req = held.pop(k)
-                    resources[k].release(req)
-                    collector.on_release(k, beam, t_end)
-
-            # 4) 本步新获取但未 hold 的资源立即释放
-            for k in to_acquire:
-                if k in step.hold:
-                    continue
-                if k in held:
-                    req = held.pop(k)
-                    resources[k].release(req)
-                    collector.on_release(k, beam, t_end)
-
-            collector.on_step(beam, step.name, t_step_start, t_end)
+            if step.parallel:
+                _t_fork, t_end = yield from self._run_parallel(
+                    env, item, step, resources, collector, held)
+                continue
+            _t_start, t_end = yield from self._exec_step(
+                env, item, step, resources, collector, held)
             if step.name == "move":
                 produce_time = t_end
 
-        ship_time = t_end if "t_end" in locals() else (produce_time or 0.0)
+        ship_time = t_end if route else (produce_time or 0.0)
         if produce_time is None:
             produce_time = ship_time
         collector.on_beam_done(beam, produce_time, ship_time)
+
+    # ------------------------------------------------------------------
+    # 单步执行体（主路线与并行子路线共用；资源状态经 held 进出）
+    # ------------------------------------------------------------------
+    def _exec_step(self, env, item: BeamItem, step, resources, collector, held):
+        """执行一个普通工序步，返回 (t_start, t_end)。与旧 _beam_flow 循环体语义一致。"""
+        beam = item.beam_id
+        debug = self.cfg.scenario.debug
+        idx = self._idx
+        t_start = env.now
+        # 1) release_at="start"：本步获取前先释放
+        if step.release_at == "start":
+            for k in step.release:
+                if debug:
+                    assert k in held, f"[{beam}] {step.name}: release {k} 但未持有"
+                req = held.pop(k)
+                resources[k].release(req)
+                collector.on_release(k, beam, env.now)
+
+        # 2) 请求缺失资源（严格全局锁序递增）
+        to_acquire = [k for k in step.acquire if k not in held]
+        max_held_idx = max((idx[k] for k in held), default=-1)
+        to_acquire.sort(key=lambda k: idx[k])
+        for k in to_acquire:
+            if debug:
+                assert idx[k] > max_held_idx, (
+                    f"[{beam}] {step.name}: 请求锁序 {idx[k]} 的资源 {k}，"
+                    f"但已持有最大锁序 {max_held_idx} —— 无环保证被破坏")
+            collector.on_wait_start(k, beam, step.name, env.now)
+            req = resources[k].request()
+            yield req
+            collector.on_acquire(k, beam, env.now)
+            held[k] = req
+
+        # 3) 工序节拍（wait_until="install"：等待到该梁架梁时刻，install_h 缺省视为 0）
+        if step.wait_until == "install":
+            target = item.install_h if item.install_h is not None else 0.0
+            dur = max(0.0, target - env.now)
+        else:
+            dur = sample_duration(step.process_time, self.rng)
+        yield env.timeout(dur)
+        t_end = env.now
+
+        # 3b) release_at="end"：作业完成后释放（默认，物理自然语义）
+        if step.release_at == "end":
+            for k in step.release:
+                req = held.pop(k)
+                resources[k].release(req)
+                collector.on_release(k, beam, t_end)
+
+        # 4) 本步新获取但未 hold 的资源立即释放
+        for k in to_acquire:
+            if k in step.hold:
+                continue
+            if k in held:
+                req = held.pop(k)
+                resources[k].release(req)
+                collector.on_release(k, beam, t_end)
+
+        collector.on_step(beam, step.name, t_start, t_end)
+        return t_start, t_end
+
+    # ------------------------------------------------------------------
+    # 并行子工序（fork/join）
+    # ------------------------------------------------------------------
+    def _run_sub_route(self, env, item, route, sub_name, resources, collector):
+        """执行一条并行子路线：独立 held（空开始，结束必须为空）。"""
+        held: dict[str, object] = {}
+        for step in route:
+            yield from self._exec_step(env, item, step, resources, collector, held)
+        if held:  # 静态校验已保证；运行期兜底
+            raise ModelConfigError(
+                f"[{item.beam_id}] 并行子工序 {sub_name} 结束仍持有资源 {sorted(held)}")
+        return env.now
+
+    def _run_parallel(self, env, item, step, resources, collector, held):
+        """fork/join：同时启动各子路线进程，全部完成后合拢返回 (t_fork, t_join)。"""
+        beam = item.beam_id
+        if held:  # 静态校验已保证主路线到此 held 为空；运行期兜底
+            raise ModelConfigError(
+                f"[{beam}] {step.name}: 并行步进入时仍持有资源 {sorted(held)}")
+        t_fork = env.now
+        sub_map = self.cfg.parallel[item.beam_type]
+        procs = [
+            env.process(self._run_sub_route(env, item, sub_map[n], n, resources, collector))
+            for n in step.parallel
+        ]
+        # join：任一子进程失败 → simpy 4.1.2 AllOf 自动上抛该异常
+        yield simpy.events.AllOf(env, procs)
+        t_join = env.now
+        # 并行步自身不产生占用、不记 StepRecord（子条形即该阶段的可视表达）
+        return t_fork, t_join

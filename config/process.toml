@@ -31,20 +31,17 @@
 
 # ---- 梁型 B32 的工序链 ----
 [[routes.B32]]
-name = 'rebar'
-process_time = [12, 16, 20]
-acquire = ['rebar_station', 'rebar_crew']    # 胎架 + 工人
-hold = ['rebar_station']                     # 胎架留下（笼子压着）
-release = []                                 # rebar_crew 自动释放（不写 hold 就自动释放）
-release_at = 'end'
+name = 'rebar_parallel'                      # 顶板+底腹板并行绑扎（见文件尾部 [[parallel.B32.*]]）
+process_time = 0
+parallel = ['bind_top', 'bind_bottom']
 
 [[routes.B32]]
-name = 'cage_to_bed'
+name = 'cage_to_bed'                         # 两部分合拢吊装上台（台座在 join 后才被占）
 process_time = [1, 2, 3]
 acquire = ['bed', 'gantry']
 hold = ['bed']
-release = ['rebar_station']                  # 笼子吊走了，胎架才释放
-release_at = 'end'                           # ★ 必须 end：等待台座时胎架不释放（物理真实）
+release = []                                 # 无继承持有可释放（jig/crew 在子路线内已自动释放）
+release_at = 'end'
 
 [[routes.B32]]
 name = 'formwork'
@@ -225,3 +222,24 @@ acquire = ['gantry']
 hold = []
 release = ['storage']
 release_at = 'start'
+
+# ============================================================
+# 并行子工序（fork/join）：B32 的顶板 + 底腹板 分路绑扎
+# 各自占独立胎架、共用钢筋班组；全部完成才合拢进入 cage_to_bed。
+# ============================================================
+
+[[parallel.B32.bind_top]]
+name = 'bind_top'
+process_time = [10, 12, 14]
+acquire = ['top_jig', 'rebar_crew']
+hold = []
+release = []
+release_at = 'end'
+
+[[parallel.B32.bind_bottom]]
+name = 'bind_bottom'
+process_time = [12, 16, 20]
+acquire = ['bottom_jig', 'rebar_crew']
+hold = []
+release = []
+release_at = 'end'

@@ -156,6 +156,51 @@ release = ['rebar_station']
    直接在台座上绑扎 = `rebar` 一步 `acquire=['rebar_station','bed']` 并 `hold=['bed']`；
    有存胎架缓冲、绑完即可绑下一个 = 维持现状（rebar 不加 hold）。
 
+#### 技巧：并行子工序（fork/join）
+
+场景：一片梁的钢筋骨架分**顶板**和**底腹板**两部分，各自占独立胎架、共用钢筋班组，两路**并行
+绑扎**；**两部分都完成后**才合拢放到台座、开始浇筑。单线工序链表达不了并行，用并行步：
+
+```toml
+# process.toml —— 主路线里的并行步（process_time=0，只声明子路线名）
+[[routes.B32]]
+name = 'rebar_parallel'
+process_time = 0
+parallel = ['bind_top', 'bind_bottom']
+
+# 合拢：两路 join 完成后才请求台座
+[[routes.B32]]
+name = 'cage_to_bed'
+acquire = ['bed', 'gantry']
+hold = ['bed']
+
+# 文件尾部定义并行子路线（各自占独立胎架、共用班组）
+[[parallel.B32.bind_top]]
+name = 'bind_top'
+process_time = [10, 12, 14]
+acquire = ['top_jig', 'rebar_crew']
+
+[[parallel.B32.bind_bottom]]
+name = 'bind_bottom'
+process_time = [12, 16, 20]
+acquire = ['bottom_jig', 'rebar_crew']
+```
+
+```toml
+# scenario.toml —— 胎架与班组是自定义资源
+resources.rebar_crew  = 1
+resources.bottom_jig  = 1
+resources.top_jig     = 1
+```
+
+语义要点：
+- **join 门**：台座只在所有子路线都完成后才被请求（上面 `cage_to_bed` 的 `acquire=['bed']`
+  在 join 之后执行）——即"两部分都完成才能上模浇筑"；
+- **班组争用**：子路线共享 `rebar_crew`，`crew=1` 时两路在班组上串行、`crew=2` 时真并行；
+- 子路线各自持独立资源集、结束必须释放干净（校验拦截"结束仍持有"）；子路线内不允许再嵌
+  parallel 或 wait_until（v1）；
+- 资源字段/锁序校验对子路线同样递归生效（写错会 `ModelConfigError`）。
+
 ### 台座占用语义
 
 `bed` 台座在 `formwork` 步获取并跨 浇筑→养护→拆模 持有，`strip`（`release_at="end"`）

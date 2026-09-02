@@ -24,6 +24,7 @@ _STEP_CN = {
     "rebar": "钢筋笼", "cage_to_bed": "吊装上台", "formwork": "模板",
     "pour": "浇筑", "cure": "养护", "strip": "拆模", "tension": "张拉",
     "grout": "压浆", "move": "移梁", "wait_install": "待架梁", "load": "装车",
+    "bind_top": "顶板绑扎", "bind_bottom": "底腹板绑扎",
 }
 
 _RES_CN = {

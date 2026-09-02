@@ -98,9 +98,11 @@ def _apply_cli(cfg: RunConfig, args) -> RunConfig:
     if getattr(args, "demand_csv", None):
         dem = load_demand_csv(args.demand_csv)
         validate_demand(dem, cfg.routes)
-        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem)
+        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem,
+                        parallel=cfg.parallel)
     else:
-        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=cfg.demand)
+        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=cfg.demand,
+                        parallel=cfg.parallel)
     if getattr(args, "out", None):
         Path(args.out).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -129,6 +131,7 @@ def _finalize_cfg(cfg: RunConfig, args) -> RunConfig:
             scenario=cfg.scenario.override(**kwargs),
             routes=cfg.routes,
             demand=cfg.demand,
+            parallel=cfg.parallel,
         )
     if cfg.scenario.replications < 1:
         raise SystemExit("replications 必须 >= 1")

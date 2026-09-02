@@ -75,6 +75,7 @@ class StepDef:
     release: tuple[str, ...] = ()
     release_at: str = "end"    # "end"(默认) | "start"，见模块 docstring
     wait_until: str = ""       # ""(默认) | "install"，见模块 docstring
+    parallel: tuple[str, ...] = ()  # 并行子工序名列表（fork/join，引用 RunConfig.parallel）
 
     def __post_init__(self) -> None:
         if self.release_at not in ("end", "start"):
@@ -83,6 +84,14 @@ class StepDef:
         if self.wait_until not in ("", "install"):
             raise ValueError(f"StepDef['{self.name}'].wait_until 应为 ''|'install'，"
                              f"实际 {self.wait_until!r}")
+        if self.parallel:
+            if self.process_time != 0.0 or self.acquire or self.hold or self.release \
+                    or self.release_at != "end" or self.wait_until:
+                raise ValueError(
+                    f"StepDef['{self.name}']: parallel 步不允许带 process_time/acquire/"
+                    f"hold/release/release_at/wait_until（资源都在子路线里）")
+            if any(not s for s in self.parallel):
+                raise ValueError(f"StepDef['{self.name}']: parallel 元素不能为空串")
         if not set(self.hold).issubset(set(self.acquire)):
             raise ValueError(
                 f"StepDef['{self.name}'].hold={self.hold} 超出其 acquire={self.acquire}；"
@@ -215,6 +224,9 @@ DEFAULT_ROUTES: dict[str, tuple[StepDef, ...]] = {
     "T24": _ROUTE_T24,
 }
 
+# 并行子工序表（内置为空；由 process.toml 的 [[parallel.梁型.子名]] 定义）
+DEFAULT_PARALLEL: dict[str, dict[str, tuple[StepDef, ...]]] = {}
+
 # 所有路线中出现过的工序名集合（analyze 画甘特图用固定顺序）
 STEP_ORDER: tuple[str, ...] = (
     "rebar", "cage_to_bed", "formwork", "pour", "cure", "strip",
@@ -233,6 +245,7 @@ class RunConfig:
     scenario: ScenarioParams
     routes: dict[str, tuple[StepDef, ...]] = field(default_factory=lambda: DEFAULT_ROUTES)
     demand: tuple["BeamItem", ...] = field(default_factory=lambda: DEFAULT_DEMAND)
+    parallel: dict[str, dict[str, tuple[StepDef, ...]]] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     @classmethod
@@ -241,7 +254,8 @@ class RunConfig:
         raw = _load_toml(path)
         return cls(scenario=_parse_scenario(raw),
                    routes=_parse_routes(raw),
-                   demand=_parse_demand(raw))
+                   demand=_parse_demand(raw),
+                   parallel=_parse_parallel(raw))
 
     @classmethod
     def from_toml_split(
@@ -254,7 +268,9 @@ class RunConfig:
         scenario 文件=[scenario]资源/行为；process 文件=[[routes.…]]工序链；
         demand 文件=[[demand]]梁数与架梁计划（可选 [install] 节提供节奏）。"""
         scenario = _parse_scenario(_load_toml(scenario_path)) if scenario_path else ScenarioParams()
-        routes = _parse_routes(_load_toml(process_path)) if process_path else DEFAULT_ROUTES
+        raw_process = _load_toml(process_path) if process_path else {}
+        routes = _parse_routes(raw_process) if process_path else DEFAULT_ROUTES
+        parallel = _parse_parallel(raw_process) if process_path else {}
         demand = _parse_demand(_load_toml(demand_path)) if demand_path else DEFAULT_DEMAND
 
         if demand_path:
@@ -262,7 +278,7 @@ class RunConfig:
             if rhythm:
                 scenario = scenario.override(
                     install_start=rhythm[0], install_per_day=rhythm[1])
-        return cls(scenario=scenario, routes=routes, demand=demand)
+        return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel)
 
     def to_toml(self, path) -> None:
         """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
@@ -271,6 +287,7 @@ class RunConfig:
             *_build_scenario_lines(self.scenario, include_install=True),
             *_build_demand_lines(self.demand),
             *_build_routes_lines(self.routes),
+            *_build_parallel_lines(self.parallel),
         ]
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(blocks))
@@ -292,7 +309,8 @@ class RunConfig:
                ["# 资源数量与行为/统计参数",
                 *_build_scenario_lines(self.scenario, include_install=False)])
         _write("process.toml", ["# 施工工序流程（工序链，可增删/调序步骤）",
-                                *_build_routes_lines(self.routes)])
+                                *_build_routes_lines(self.routes),
+                                *_build_parallel_lines(self.parallel)])
         if self.scenario.install_start is not None:
             # 已有架梁节奏 → 不显示注释示例，直接写活跃 [install] 节
             demand_lines = _build_demand_lines(self.demand, example_install=False)
@@ -349,6 +367,10 @@ def _parse_routes(raw: dict) -> dict:
     for typ, steps in raw["routes"].items():
         route = []
         for st in steps:
+            par = tuple(st.get("parallel", []))
+            if par:  # 并行步：无时长/资源字段，只声明子路线名
+                route.append(StepDef(st["name"], 0.0, parallel=par))
+                continue
             pt = st["process_time"]
             proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
                 if isinstance(pt, list) else float(pt)
@@ -362,6 +384,31 @@ def _parse_routes(raw: dict) -> dict:
             ))
         routes[typ] = tuple(route)
     return routes
+
+
+def _parse_parallel(raw: dict) -> dict:
+    """解析 [[parallel.梁型.子名]] 并行子路线表。"""
+    if not raw.get("parallel"):
+        return {}
+    out: dict = {}
+    for typ, subs in raw["parallel"].items():
+        out[typ] = {}
+        for subname, steps in subs.items():
+            route = []
+            for st in steps:
+                pt = st["process_time"]
+                proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
+                    if isinstance(pt, list) else float(pt)
+                route.append(StepDef(
+                    st["name"], proc,
+                    acquire=tuple(st.get("acquire", [])),
+                    hold=tuple(st.get("hold", [])),
+                    release=tuple(st.get("release", [])),
+                    release_at=st.get("release_at", "end"),
+                    wait_until=st.get("wait_until", ""),
+                ))
+            out[typ][subname] = tuple(route)
+    return out
 
 
 def _parse_demand(raw: dict) -> tuple:
@@ -581,6 +628,11 @@ def _build_routes_lines(routes) -> list[str]:
     for typ, route in routes.items():
         L += ["", f"# ---- 梁型 {typ} 的工序链 ----"]
         for st in route:
+            if st.parallel:
+                L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
+                      "process_time = 0",
+                      f"parallel = {list(st.parallel)!r}", ""]
+                continue
             pt = (
                 f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
                 if isinstance(st.process_time, Triangle) else repr(float(st.process_time))
@@ -591,6 +643,33 @@ def _build_routes_lines(routes) -> list[str]:
             if st.wait_until:
                 L.append(f"wait_until = {st.wait_until!r}")
             L.append("")
+    return L
+
+
+def _build_parallel_lines(parallel) -> list[str]:
+    if not parallel:
+        return []
+    L = ["",
+         "# ============================================================",
+         "# 并行子工序（fork/join）：主路线里 parallel=['a','b'] 的那一步会同时启动",
+         "# 下面每个 [[parallel.梁型.子名]] 子路线；全部子路线完成才合拢进入下一步。",
+         "# 子路线内每行字段含义与普通步相同（acquire/hold/release/release_at/wait_until）。",
+         "# ============================================================"]
+    for typ, subs in parallel.items():
+        L += ["", f"# ---- 梁型 {typ} 的并行子路线 ----"]
+        for subname, route in subs.items():
+            for st in route:
+                pt = (
+                    f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
+                    if isinstance(st.process_time, Triangle) else repr(float(st.process_time))
+                )
+                L += [f"[[parallel.{typ}.{subname}]]", f'name = {st.name!r}',
+                      f"process_time = {pt}",
+                      f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
+                      f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+                if st.wait_until:
+                    L.append(f"wait_until = {st.wait_until!r}")
+                L.append("")
     return L
 
 

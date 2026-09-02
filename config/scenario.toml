@@ -6,10 +6,16 @@
 name = 'base'
 # rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
 rebar_stations = 2
-resources.rebar_crew= 1   #  钢筋绑扎班组
+resources.rebar_crew= 1   #  钢筋绑扎班组（顶板/底腹板两路共用）
+resources.bottom_jig = 1  #  底腹板胎架
+resources.top_jig = 1     #  顶板胎架
 # 自定义资源中文名：报表/图例/行标签用全称；动画方框内用简称（宜短）
 resource_labels.rebar_crew = "钢筋绑扎班组"
 resource_labels_short.rebar_crew = "班组"
+resource_labels.bottom_jig = "底腹板胎架"
+resource_labels_short.bottom_jig = "底腹板"
+resource_labels.top_jig = "顶板胎架"
+resource_labels_short.top_jig = "顶板"
 # beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
 beds = 5
 # form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
