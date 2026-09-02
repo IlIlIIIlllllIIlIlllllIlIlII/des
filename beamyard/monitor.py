@@ -142,16 +142,21 @@ def resource_stats(
     """按资源聚合指标；同时做不变量断言 C2：并发占用峰值（无重叠归并）≤ 容量。"""
     out: dict[str, ResourceStats] = {}
     W = max(horizon, 1.0)
+
+    def _end_eff(o) -> float:
+        # 未闭合的占用区间（仿真结束时仍被持有，如存梁/架上）按延伸到窗口末 W 计算
+        return o.end if o.end is not None else W
+
     for res, cap in capacities.items():
-        # --- 占用区间（已按 on_acquire/on_release 成对） ---
-        occs = [o for o in collector.occ if o.resource == res and o.end is not None]
-        busy = sum(o.end - o.start for o in occs)
+        # --- 占用区间（含开区间：end=None 按延伸到 W） ---
+        occs = [o for o in collector.occ if o.resource == res and o.start < W]
+        busy = sum(_end_eff(o) - o.start for o in occs)
 
         # 扫描线求并发占用峰值，并断言 ≤ 容量
         events: list[tuple[float, int]] = []
         for o in occs:
             events.append((o.start, +1))
-            events.append((o.end, -1))
+            events.append((_end_eff(o), -1))
         events.sort()
         con = max_con = 0
         last = 0.0

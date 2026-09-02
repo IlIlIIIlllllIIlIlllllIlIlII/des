@@ -35,6 +35,15 @@ def test_c2_detects_manufactured_overcapacity():
         resource_stats(col, {"bed": 1}, horizon=100.0)
 
 
+def test_c2_open_interval_counts_toward_horizon():
+    """仿真结束时仍被持有的占用（end=None）应按延伸到窗口末计入利用率。"""
+    col = StatsCollector(record_steps=False)
+    col.occ.append(OccRecord("bed", "B1", 0.0, None))   # 0~仿真结束一直被占
+    stats = resource_stats(col, {"bed": 1}, horizon=10.0)
+    assert stats["bed"].job_count == 1
+    assert stats["bed"].utilization == pytest.approx(1.0)
+
+
 def test_c2_peak_matches_exact_overlap_below_capacity_ok():
     col = StatsCollector(record_steps=False)
     col.occ.append(OccRecord("bed", "B1", 0.0, 10.0))
