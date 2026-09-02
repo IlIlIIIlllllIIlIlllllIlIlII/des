@@ -47,8 +47,8 @@ debug = true
 # ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
 resources.curing_shed = 2
 resources.rebar_crew = 2
-resources.bottom_jig = 1
-resources.top_jig = 1
+resources.bottom_jig = 3
+resources.top_jig = 3
 
 # ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
 resource_labels.curing_shed = '蒸汽养护棚'
@@ -118,9 +118,25 @@ process_time = 0
 parallel = ['bind_top', 'bind_bottom']
 
 [[routes.B32]]
+name = 'hold_jigs'
+process_time = 0.0
+acquire = ['top_jig', 'bottom_jig']
+hold = ['top_jig', 'bottom_jig']
+release = []
+release_at = 'end'
+
+[[routes.B32]]
 name = 'crane_to_bed'
 process_time = 0
 move = { mover = 'gantry1', from = 'rebar', to = 'bed' }
+
+[[routes.B32]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['top_jig', 'bottom_jig']
+release_at = 'end'
 
 [[routes.B32]]
 name = 'mount_bed'
@@ -197,6 +213,14 @@ process_time = 0.0
 acquire = ['storage']
 hold = ['storage']
 release = ['bed']
+release_at = 'end'
+
+[[routes.B32]]
+name = 'storage_wait'
+process_time = [6.0, 8.0, 10.0]
+acquire = []
+hold = []
+release = []
 release_at = 'end'
 
 [[routes.B32]]

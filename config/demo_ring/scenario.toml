@@ -44,8 +44,8 @@ debug = true
 # ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
 resources.curing_shed = 2
 resources.rebar_crew = 2
-resources.bottom_jig = 1
-resources.top_jig = 1
+resources.bottom_jig = 3   # 胎架容量=可同时停留的梁数（3），保证绑完梁可一直呆在胎架
+resources.top_jig = 3
 
 # ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
 resource_labels.curing_shed = '蒸汽养护棚'
