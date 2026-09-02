@@ -332,7 +332,7 @@ def render_layout_animation(
     import matplotlib.pyplot as plt
     from matplotlib.patches import Rectangle
 
-    caps = cfg.scenario.build_resource_capacities()
+    caps = cfg.full_capacity_registry()   # 含移动体/轨道段（走行占位也显示为通道）
     res_keys = [k for k in caps if caps[k] >= 1]      # 工序顺序（锁序）即行序
     assigned = assign_unit_slots(out.occupancy, caps)
     sl = slot_of(assigned)

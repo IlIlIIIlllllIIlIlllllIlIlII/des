@@ -76,6 +76,7 @@ class StepDef:
     release_at: str = "end"    # "end"(默认) | "start"，见模块 docstring
     wait_until: str = ""       # ""(默认) | "install"，见模块 docstring
     parallel: tuple[str, ...] = ()  # 并行子工序名列表（fork/join，引用 RunConfig.parallel）
+    move: dict = field(default_factory=dict)  # {'mover':名, 'to':位置}；非空=纯移动步
 
     def __post_init__(self) -> None:
         if self.release_at not in ("end", "start"):
@@ -92,6 +93,16 @@ class StepDef:
                     f"hold/release/release_at/wait_until（资源都在子路线里）")
             if any(not s for s in self.parallel):
                 raise ValueError(f"StepDef['{self.name}']: parallel 元素不能为空串")
+        if self.move:
+            if self.process_time != 0.0 or self.acquire or self.hold or self.release \
+                    or self.release_at != "end" or self.wait_until or self.parallel:
+                raise ValueError(
+                    f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
+                    f"hold/release/release_at/wait_until/parallel（纯移动步）")
+            if set(self.move) != {"mover", "to"} or not self.move.get("mover") \
+                    or not self.move.get("to"):
+                raise ValueError(
+                    f"StepDef['{self.name}'].move 需含 mover 与 to 两个键，实际 {self.move}")
         if not set(self.hold).issubset(set(self.acquire)):
             raise ValueError(
                 f"StepDef['{self.name}'].hold={self.hold} 超出其 acquire={self.acquire}；"
@@ -101,6 +112,32 @@ class StepDef:
 
 def sample_duration(spec: DurationSpec, rng: random.Random) -> float:
     return spec.sample(rng) if isinstance(spec, Triangle) else float(spec)
+
+
+@dataclass(frozen=True)
+class TrackDef:
+    """轨道（v1 仅环形）：positions 按顺时针列出，末位连回首位，相邻边长给全。"""
+
+    kind: str = "ring"
+    positions: tuple[str, ...] = ()
+    edges: dict[str, float] = field(default_factory=dict)  # "A-B" -> 长度(米)
+
+    def __post_init__(self) -> None:
+        if self.kind != "ring":
+            raise ValueError(f"tracks 仅支持 kind='ring'，实际 {self.kind!r}")
+        if len(self.positions) < 2:
+            raise ValueError(f"ring 轨道至少 2 个位置，实际 {len(self.positions)}")
+        if len(set(self.positions)) != len(self.positions):
+            raise ValueError(f"ring 位置不能重复：{self.positions}")
+
+
+@dataclass(frozen=True)
+class MoverDef:
+    """轨道移动体（龙门吊/轨道小车等）：命名实体，非容量池。"""
+
+    track: str
+    start: str  # 初始位置，必须在 track.positions 内
+    speed: float  # 米/秒，>0
 
 
 # --------------------------------------------------------------------------
@@ -246,6 +283,63 @@ class RunConfig:
     routes: dict[str, tuple[StepDef, ...]] = field(default_factory=lambda: DEFAULT_ROUTES)
     demand: tuple["BeamItem", ...] = field(default_factory=lambda: DEFAULT_DEMAND)
     parallel: dict[str, dict[str, tuple[StepDef, ...]]] = field(default_factory=dict)
+    tracks: dict[str, TrackDef] = field(default_factory=dict)
+    movers: dict[str, MoverDef] = field(default_factory=dict)
+
+    # ------------------------------------------------------------------
+    def ring_forward_edges(self, track: str) -> list:
+        """返回轨道相邻边 [(a, b, 长度米), ...]，含末位→首位；边长缺失/非正即报错。"""
+        td = self.tracks[track]
+        n = len(td.positions)
+        out = []
+        for i in range(n):
+            a, b = td.positions[i], td.positions[(i + 1) % n]
+            key = f"{a}-{b}"
+            if key not in td.edges:
+                raise ValueError(f"轨道 {track} 缺边长度 {key!r}（相邻位置必须给全，含末位→首位）")
+            if float(td.edges[key]) <= 0:
+                raise ValueError(f"轨道 {track}: 边 '{key}' 长度必须 > 0")
+            out.append((a, b, float(td.edges[key])))
+        return out
+
+    def segment_key(self, track: str, a: str, b: str) -> str:
+        return f"{track}:{a}-{b}"
+
+    def used_movers(self) -> list:
+        """静态扫描全部主路线与并行子路线里 step.move 引用的移动体名（保序去重）。"""
+        names: list = []
+        seen: set = set()
+
+        def _scan(route):
+            for st in route:
+                if st.move:
+                    m = st.move["mover"]
+                    if m not in seen:
+                        seen.add(m)
+                        names.append(m)
+
+        for route in self.routes.values():
+            _scan(route)
+        for subs in self.parallel.values():
+            for sub in subs.values():
+                _scan(sub)
+        return names
+
+    def full_capacity_registry(self) -> dict[str, int]:
+        """全量容量注册表：普通资源 → 用到的移动体(cap1) → 其轨道各段(cap1)。
+
+        键序即全局锁序（普通资源在前，移动体次之，段最后）——供资源建立、监控、报表、
+        站位动画通道。段/移动体由此自动进入报表与动画。
+        """
+        caps = self.scenario.build_resource_capacities()
+        for name in self.used_movers():
+            mv = self.movers.get(name)
+            if mv is None:  # 未定义移动体由 _validate_moves 报清晰错误，这里跳过
+                continue
+            caps.setdefault(name, 1)
+            for a, b, _l in self.ring_forward_edges(mv.track):
+                caps.setdefault(self.segment_key(mv.track, a, b), 1)
+        return caps
 
     # ------------------------------------------------------------------
     @classmethod
@@ -255,7 +349,9 @@ class RunConfig:
         return cls(scenario=_parse_scenario(raw),
                    routes=_parse_routes(raw),
                    demand=_parse_demand(raw),
-                   parallel=_parse_parallel(raw))
+                   parallel=_parse_parallel(raw),
+                   tracks=_parse_tracks(raw),
+                   movers=_parse_movers(raw))
 
     @classmethod
     def from_toml_split(
@@ -271,6 +367,8 @@ class RunConfig:
         raw_process = _load_toml(process_path) if process_path else {}
         routes = _parse_routes(raw_process) if process_path else DEFAULT_ROUTES
         parallel = _parse_parallel(raw_process) if process_path else {}
+        tracks = _parse_tracks(raw_process) if process_path else {}
+        movers = _parse_movers(raw_process) if process_path else {}
         demand = _parse_demand(_load_toml(demand_path)) if demand_path else DEFAULT_DEMAND
 
         if demand_path:
@@ -278,7 +376,8 @@ class RunConfig:
             if rhythm:
                 scenario = scenario.override(
                     install_start=rhythm[0], install_per_day=rhythm[1])
-        return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel)
+        return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel,
+                   tracks=tracks, movers=movers)
 
     def to_toml(self, path) -> None:
         """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
@@ -288,6 +387,8 @@ class RunConfig:
             *_build_demand_lines(self.demand),
             *_build_routes_lines(self.routes),
             *_build_parallel_lines(self.parallel),
+            *_build_tracks_lines(self.tracks),
+            *_build_movers_lines(self.movers),
         ]
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(blocks))
@@ -310,7 +411,9 @@ class RunConfig:
                 *_build_scenario_lines(self.scenario, include_install=False)])
         _write("process.toml", ["# 施工工序流程（工序链，可增删/调序步骤）",
                                 *_build_routes_lines(self.routes),
-                                *_build_parallel_lines(self.parallel)])
+                                *_build_parallel_lines(self.parallel),
+                                *_build_tracks_lines(self.tracks),
+                                *_build_movers_lines(self.movers)])
         if self.scenario.install_start is not None:
             # 已有架梁节奏 → 不显示注释示例，直接写活跃 [install] 节
             demand_lines = _build_demand_lines(self.demand, example_install=False)
@@ -371,6 +474,9 @@ def _parse_routes(raw: dict) -> dict:
             if par:  # 并行步：无时长/资源字段，只声明子路线名
                 route.append(StepDef(st["name"], 0.0, parallel=par))
                 continue
+            if st.get("move"):  # 纯移动步
+                route.append(StepDef(st["name"], 0.0, move=dict(st["move"])))
+                continue
             pt = st["process_time"]
             proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
                 if isinstance(pt, list) else float(pt)
@@ -396,6 +502,9 @@ def _parse_parallel(raw: dict) -> dict:
         for subname, steps in subs.items():
             route = []
             for st in steps:
+                if st.get("move"):
+                    route.append(StepDef(st["name"], 0.0, move=dict(st["move"])))
+                    continue
                 pt = st["process_time"]
                 proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
                     if isinstance(pt, list) else float(pt)
@@ -409,6 +518,27 @@ def _parse_parallel(raw: dict) -> dict:
                 ))
             out[typ][subname] = tuple(route)
     return out
+
+
+def _parse_tracks(raw: dict) -> dict:
+    if not raw.get("tracks"):
+        return {}
+    out: dict = {}
+    for name, td in raw["tracks"].items():
+        out[name] = TrackDef(
+            kind=td.get("kind", "ring"),
+            positions=tuple(td.get("positions", [])),
+            edges={str(k): float(v) for k, v in (td.get("edges") or {}).items()},
+        )
+    return out
+
+
+def _parse_movers(raw: dict) -> dict:
+    if not raw.get("movers"):
+        return {}
+    return {name: MoverDef(track=md["track"], start=md["start"],
+                           speed=float(md["speed"]))
+            for name, md in raw["movers"].items()}
 
 
 def _parse_demand(raw: dict) -> tuple:
@@ -633,6 +763,11 @@ def _build_routes_lines(routes) -> list[str]:
                       "process_time = 0",
                       f"parallel = {list(st.parallel)!r}", ""]
                 continue
+            if st.move:
+                L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
+                      "process_time = 0",
+                      f"move = {{ mover = {st.move['mover']!r}, to = {st.move['to']!r} }}", ""]
+                continue
             pt = (
                 f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
                 if isinstance(st.process_time, Triangle) else repr(float(st.process_time))
@@ -659,6 +794,11 @@ def _build_parallel_lines(parallel) -> list[str]:
         L += ["", f"# ---- 梁型 {typ} 的并行子路线 ----"]
         for subname, route in subs.items():
             for st in route:
+                if st.move:
+                    L += [f"[[parallel.{typ}.{subname}]]", f'name = {st.name!r}',
+                          "process_time = 0",
+                          f"move = {{ mover = {st.move['mover']!r}, to = {st.move['to']!r} }}", ""]
+                    continue
                 pt = (
                     f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
                     if isinstance(st.process_time, Triangle) else repr(float(st.process_time))
@@ -670,6 +810,31 @@ def _build_parallel_lines(parallel) -> list[str]:
                 if st.wait_until:
                     L.append(f"wait_until = {st.wait_until!r}")
                 L.append("")
+    return L
+
+
+def _build_tracks_lines(tracks) -> list[str]:
+    if not tracks:
+        return []
+    L = ["",
+         "# ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----"]
+    for name, td in tracks.items():
+        L += [f"[tracks.{name}]", f"kind = {td.kind!r}",
+              f"positions = {list(td.positions)!r}",
+              "# 相邻边长度（米）"]
+        for k, v in td.edges.items():
+            L.append(f'edges.{k!r} = {float(v)}')
+        L.append("")
+    return L
+
+
+def _build_movers_lines(movers) -> list[str]:
+    if not movers:
+        return []
+    L = ["", "# ---- 轨道移动体（龙门吊/轨道小车等）----"]
+    for name, md in movers.items():
+        L += [f"[movers.{name}]", f"track = {md.track!r}",
+              f"start = {md.start!r}", f"speed = {md.speed}   # 米/秒", ""]
     return L
 
 

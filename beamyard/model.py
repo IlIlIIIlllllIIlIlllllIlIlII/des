@@ -90,6 +90,8 @@ class SimulationEngine:
                 cfg.demand, cfg.scenario.install_start, cfg.scenario.install_per_day)
             self.cfg = dataclasses.replace(cfg, demand=demand)
         self.rng = rng if rng is not None else random.Random(self.cfg.scenario.seed)
+        # 移动体初始位置（run_replication 每复现会重新从 start 重置）
+        self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
         self._validate()
 
     # ------------------------------------------------------------------
@@ -101,12 +103,15 @@ class SimulationEngine:
         if (s.install_start is None) != (s.install_per_day is None):
             raise ModelConfigError(
                 "install_start 与 install_per_day 必须同时给出（或都不给）")
-        caps = s.build_resource_capacities()
-        self._caps = caps
-        self._idx = {k: i for i, k in enumerate(caps)}  # 全局锁序
+        self._caps_base = s.build_resource_capacities()  # 普通资源（route 检查/锁序基准）
+        self._caps = self.cfg.full_capacity_registry()   # 全量：普通 + 移动体 + 轨道段
+        self._idx = {k: i for i, k in enumerate(self._caps)}  # 全局锁序
+        self._validate_moves()
 
         if s.completion_event not in ("storage", "ship"):
             raise ModelConfigError(f"completion_event={s.completion_event!r}，应为 storage|ship")
+
+        caps = self._caps_base
 
         for typ, route in self.cfg.routes.items():
             for step in route:
@@ -143,6 +148,50 @@ class SimulationEngine:
                 self._check_route_acyclic(typ, sub_route,
                                           require_empty_at_end=True,
                                           scope=f"parallel[{typ}.{sub_name}]")
+
+    def _validate_moves(self) -> None:
+        """校验 move 步引用与轨道/移动体定义的一致性（主路线与并行子路线统一）。"""
+        base_keys = set(self._caps_base)
+        scan = []
+        for typ, route in self.cfg.routes.items():
+            for st in route:
+                if st.move:
+                    scan.append((f"route[{typ}].{st.name}", st))
+        for typ, subs in self.cfg.parallel.items():
+            for sub_name, sub in subs.items():
+                for st in sub:
+                    if st.move:
+                        scan.append((f"parallel[{typ}.{sub_name}].{st.name}", st))
+
+        for label, st in scan:
+            mv_name, to = st.move["mover"], st.move["to"]
+            if mv_name not in self.cfg.movers:
+                raise ModelConfigError(
+                    f"{label}: 引用未定义移动体 {mv_name!r}；已定义 {sorted(self.cfg.movers)}")
+            if mv_name in base_keys:
+                raise ModelConfigError(
+                    f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
+            mv = self.cfg.movers[mv_name]
+            td = self.cfg.tracks.get(mv.track)
+            if td is None:
+                raise ModelConfigError(f"{label}: 移动体 {mv_name} 引用了未定义轨道 {mv.track!r}")
+            # 边长完整性/正性（ring_forward_edges 内部抛错）
+            self.cfg.ring_forward_edges(mv.track)
+            positions = td.positions
+            if mv.start not in positions:
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name}.start={mv.start!r} 不在轨道 "
+                    f"{mv.track}.positions 内 {list(positions)}")
+            if mv.speed <= 0:
+                raise ModelConfigError(f"{label}: 移动体 {mv_name} speed 必须 > 0，实际 {mv.speed}")
+            if to not in positions:
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to!r}；"
+                    f"位置：{list(positions)}")
+            for a, b, _l in self.cfg.ring_forward_edges(mv.track):
+                seg = self.cfg.segment_key(mv.track, a, b)
+                if seg in base_keys:
+                    raise ModelConfigError(f"{label}: 段键 {seg!r} 与资源键冲突")
 
     def _check_route_acyclic(
         self,
@@ -198,8 +247,14 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # 复现执行
     # ------------------------------------------------------------------
+    def _track_worst_move(self, mover: str) -> float:
+        """move 步最坏时长 = 整环周长 / 速度（一次 move 至多绕一圈）。"""
+        mv = self.cfg.movers[mover]
+        total_m = sum(l for _a, _b, l in self.cfg.ring_forward_edges(mv.track))
+        return total_m / (mv.speed * 3600.0)
+
     def _guard_h(self) -> float:
-        """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待）× 5 + 余量。"""
+        """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待/走行）× 5 + 余量。"""
         worst = 0.0
         for item in self.cfg.demand:
             total = item.release_time
@@ -208,8 +263,15 @@ class SimulationEngine:
                     block = 0.0
                     for sub_name in s.parallel:
                         sub = self.cfg.parallel[item.beam_type][sub_name]
-                        block = max(block, sum(_worst_of(ss.process_time) for ss in sub))
+                        for ss in sub:
+                            block = max(
+                                block,
+                                (self._track_worst_move(ss.move["mover"])
+                                 if ss.move else _worst_of(ss.process_time)),
+                            )
                     total += block
+                elif s.move:
+                    total += self._track_worst_move(s.move["mover"])
                 else:
                     total += _worst_of(s.process_time)
             if item.install_h is not None:
@@ -226,6 +288,8 @@ class SimulationEngine:
         detail = s.collect_detail if collect_detail is None else collect_detail
 
         env = simpy.Environment()
+        # 移动体位置：跨梁共享、每复现重置（C4 确定性兼容）
+        self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
         caps = self._caps
         resources: dict[str, simpy.Resource] = {}
         for key, cap in caps.items():
@@ -307,9 +371,12 @@ class SimulationEngine:
             if step.parallel:
                 _t_fork, t_end = yield from self._run_parallel(
                     env, item, step, resources, collector, held)
-                continue
-            _t_start, t_end = yield from self._exec_step(
-                env, item, step, resources, collector, held)
+            elif step.move:
+                _t_start, t_end = yield from self._exec_move(
+                    env, item, step, resources, collector, held)
+            else:
+                _t_start, t_end = yield from self._exec_step(
+                    env, item, step, resources, collector, held)
             if step.name == "move":
                 produce_time = t_end
 
@@ -386,7 +453,10 @@ class SimulationEngine:
         """执行一条并行子路线：独立 held（空开始，结束必须为空）。"""
         held: dict[str, object] = {}
         for step in route:
-            yield from self._exec_step(env, item, step, resources, collector, held)
+            if step.move:
+                yield from self._exec_move(env, item, step, resources, collector, held)
+            else:
+                yield from self._exec_step(env, item, step, resources, collector, held)
         if held:  # 静态校验已保证；运行期兜底
             raise ModelConfigError(
                 f"[{item.beam_id}] 并行子工序 {sub_name} 结束仍持有资源 {sorted(held)}")
@@ -409,3 +479,62 @@ class SimulationEngine:
         t_join = env.now
         # 并行步自身不产生占用、不记 StepRecord（子条形即该阶段的可视表达）
         return t_fork, t_join
+
+    # ------------------------------------------------------------------
+    # 轨道移动（move 步）
+    # ------------------------------------------------------------------
+    def _clockwise_edges(self, mover: str, to: str) -> list:
+        """固定顺时针单圈内：从移动体当前位沿 positions 前向走到 to。start==to 返回 []。"""
+        mv = self.cfg.movers[mover]
+        td = self.cfg.tracks[mv.track]
+        positions = td.positions
+        cur = self._mover_pos[mover]
+        i, j = positions.index(cur), positions.index(to)
+        if i == j:
+            return []
+        out, n = [], len(positions)
+        while i != j:
+            b = positions[(i + 1) % n]
+            key = f"{positions[i]}-{b}"
+            out.append((positions[i], b, float(td.edges[key])))
+            i = (i + 1) % n
+        return out
+
+    def _exec_move(self, env, item, step, resources, collector, held):
+        """纯移动步：独占移动体 → 顺时针逐边占段走行 → 到位。
+
+        期间 held 不做任何增删 ⇒ 普通资源（若前步持有）跨 move 自动延续。
+        段/移动体资源键见 full_capacity_registry；段键 = 轨道名:A-B。
+        """
+        beam = item.beam_id
+        mv_name, to = step.move["mover"], step.move["to"]
+        t_start = env.now
+
+        # ① 独占移动体
+        collector.on_wait_start(mv_name, beam, step.name, env.now)
+        req_m = resources[mv_name].request()
+        yield req_m
+        collector.on_acquire(mv_name, beam, env.now)
+
+        # ② 顺时针逐边：req 段 → timeout(边长/速度) → release
+        mv = self.cfg.movers[mv_name]
+        speed_h = mv.speed * 3600.0  # 米/小时
+        for a, b, length_m in self._clockwise_edges(mv_name, to):
+            ek = self.cfg.segment_key(mv.track, a, b)
+            collector.on_wait_start(ek, beam, step.name, env.now)
+            rq = resources[ek].request()
+            yield rq
+            collector.on_acquire(ek, beam, env.now)
+            yield env.timeout(length_m / speed_h)
+            t_rel = env.now
+            resources[ek].release(rq)
+            collector.on_release(ek, beam, t_rel)
+            self._mover_pos[mv_name] = b
+
+        # ③ 到位、释放移动体
+        self._mover_pos[mv_name] = to
+        resources[mv_name].release(req_m)
+        collector.on_release(mv_name, beam, env.now)
+        t_end = env.now
+        collector.on_step(beam, step.name, t_start, t_end)
+        return t_start, t_end

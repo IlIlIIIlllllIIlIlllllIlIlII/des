@@ -99,10 +99,10 @@ def _apply_cli(cfg: RunConfig, args) -> RunConfig:
         dem = load_demand_csv(args.demand_csv)
         validate_demand(dem, cfg.routes)
         cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem,
-                        parallel=cfg.parallel)
+                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers)
     else:
         cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=cfg.demand,
-                        parallel=cfg.parallel)
+                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers)
     if getattr(args, "out", None):
         Path(args.out).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -132,6 +132,8 @@ def _finalize_cfg(cfg: RunConfig, args) -> RunConfig:
             routes=cfg.routes,
             demand=cfg.demand,
             parallel=cfg.parallel,
+            tracks=cfg.tracks,
+            movers=cfg.movers,
         )
     if cfg.scenario.replications < 1:
         raise SystemExit("replications 必须 >= 1")
@@ -173,7 +175,7 @@ def cmd_run(args) -> int:
         from .analyze import plot_utilization_curve
         path = Path(out) / "utilization_curve.png"
         plot_utilization_curve(res.rep_outputs[0], str(path),
-                               caps=cfg.scenario.build_resource_capacities(),
+                               caps=cfg.full_capacity_registry(),
                                labels=cfg.scenario.resource_labels)
         print(f"▶ 利用率-时间曲线 → {path}")
     if getattr(args, "gantt", False):

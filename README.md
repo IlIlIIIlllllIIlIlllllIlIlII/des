@@ -201,6 +201,44 @@ resources.top_jig     = 1
   parallel 或 wait_until（v1）；
 - 资源字段/锁序校验对子路线同样递归生效（写错会 `ModelConfigError`）。
 
+#### 技巧：轨道移动物体（环形轨道走行 / move 步）
+
+环形梁场里台座沿环轨流转、龙门吊在环轨上行走：涉及**轨道分段占用**与**移动定位**
+（行程=距离/速度）。引擎支持通用"轨道移动物体"原语：
+
+```toml
+# process.toml —— 轨道（v1 仅环形；positions 顺时针，末位连回首位的边长要给全）
+[tracks.ring]
+kind = "ring"
+positions = ["rebar", "bed", "grout", "storage", "truck"]
+edges."rebar-bed" = 40.0      # 相邻边长度（米），"storage-truck"、"truck-rebar" 也要给
+
+# 移动体（命名实体，非容量池）
+[movers.gantry1]
+track = "ring"
+start = "rebar"               # 初始位置
+speed = 2.0                   # 米/秒
+
+# 工序里的纯移动步：process_time=0，只写 move
+[[routes.B32]]
+name = 'move'                 # 移梁入存梁区建议名 'move'（产成口径约定）
+process_time = 0
+move = { mover = 'gantry1', to = 'storage' }
+```
+
+语义要点：
+- **走行 = 独占移动体 + 顺时针逐边占段**（`ring:A-B` 每段容量 1），行程时间 = Σ边长/速度；
+- **防碰撞**：段容量 1 被并发占用即抛错（复用 C2 峰值断言）；
+- **定位**：移动体位置跨梁持久（梁2 的 move 从梁1 的落点出发），每复现重置；
+- **同向车队无死锁**：持一段只走行不等待、全顺时针 → wait-for 图无环；v1 禁止反向/掉头；
+- move 步不触碰普通资源 → 前步 hold 的台座/胎架跨 move 自动延续（吊装途中仍占）；
+- 段/移动体自动出现在报表、利用率曲线、站位动画（`resource_labels."ring:rebar-bed"="环轨·钢筋段"` 配中文）。
+
+v1 边界：move 只建模"移动体载梁从当前位置到目标位"；**空车返回/空载重定位不属于任何梁的步**
+（多梁连续抓取需配置保证位置自洽）；"台座沿环轨流转"需"移动体跨步停放"扩展（已留接口）。
+演示：`python -m beamyard.main run --scenario config/demo_ring/scenario.toml --process
+config/demo_ring/process.toml --demand-file config/demo_ring/demand.toml --all --out results/demo_ring/`
+
 ### 台座占用语义
 
 `bed` 台座在 `formwork` 步获取并跨 浇筑→养护→拆模 持有，`strip`（`release_at="end"`）
