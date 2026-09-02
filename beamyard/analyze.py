@@ -33,6 +33,13 @@ _RES_CN = {
 }
 
 
+def _res_cn(res: str, labels=None) -> str:
+    """资源显示名：优先用配置里 resource_labels 的中文名，其次内置表，最后回退键名。"""
+    if labels and res in labels:
+        return labels[res]
+    return _RES_CN.get(res, res)
+
+
 # --------------------------------------------------------------------------
 # 文本报表
 # --------------------------------------------------------------------------
@@ -41,7 +48,7 @@ def _fmt_hours(x: float) -> str:
     return f"{x:,.1f}" if x >= 1000 else f"{x:.1f}"
 
 
-def bottleneck_top(rs: dict, top: int = 3) -> list[str]:
+def bottleneck_top(rs: dict, top: int = 3, labels=None) -> list[str]:
     stats = sorted(
         rs.values(),
         key=lambda s: (-s.utilization, -s.avg_wait, -s.queue_avg),
@@ -56,7 +63,7 @@ def bottleneck_top(rs: dict, top: int = 3) -> list[str]:
             phenom = "有排队"
         else:
             phenom = "空闲"
-        tips.append(f"{_RES_CN.get(s.resource, s.resource)}[{s.resource}]"
+        tips.append(f"{_res_cn(s.resource, labels)}[{s.resource}]"
                     f"(利用率{s.utilization:.0%}，均等{s.avg_wait:.1f}h，"
                     f"均队长{s.queue_avg:.2f})={phenom}")
     return tips
@@ -79,6 +86,8 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
              f"|  需求梁数={len(cfg.demand)}")
     if s.install_start is not None:
         L.append(f"架梁计划：{s.install_per_day:g} 片/天，自 {s.install_start:g}h 起放行")
+
+    labels = cfg.scenario.resource_labels  # 自定义资源中文名
 
     # ----- 完工时间聚合 -----
     L.append("")
@@ -120,14 +129,14 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
         wmax = max(v.max_wait for v in vals)
         p95 = sum(v.p95_wait for v in vals) / len(vals)
         jobs = vals[0].job_count
-        rows.append((_RES_CN.get(key, key), ref[key].cap, util, peak, qavg, qmax,
+        rows.append((_res_cn(key, labels), ref[key].cap, util, peak, qavg, qmax,
                      wavg, wmax, p95, jobs, key))
     for name, cap, util, peak, qavg, qmax, wavg, wmax, p95, jobs, key in rows:
         L.append(f"{name:<12}{cap:>6}{util:>8.0%}{peak:>5}{qavg:>8.2f}/{qmax:<3}"
                  f"{wavg:>9.2f}/{wmax:<7.1f}{p95:>8.2f}{jobs:>7d}")
     L.append("")
     L.append("-- 瓶颈 Top3（利用率降序，同利用率按平均等待）--")
-    for tip in bottleneck_top(ref):
+    for tip in bottleneck_top(ref, labels=labels):
         L.append("  " + tip)
 
     # ----- 梁级明细 -----
@@ -201,7 +210,7 @@ def _setup_plt() -> None:
         plt.rcParams["font.sans-serif"] = ["Arial"]
 
 
-def plot_utilization(results: Sequence[ScenarioResult], path: str) -> str:
+def plot_utilization(results: Sequence[ScenarioResult], path: str, labels=None) -> str:
     """各方案 × 各资源的平均利用率（跨复现均值 + 区间）。"""
     _setup_plt()
     import matplotlib.pyplot as plt
@@ -222,7 +231,7 @@ def plot_utilization(results: Sequence[ScenarioResult], path: str) -> str:
                yerr=[np.array(means) - np.array(lows), np.array(highs) - np.array(means)],
                capsize=3)
     ax.set_xticks(x + width * (len(results) - 1) / 2)
-    ax.set_xticklabels([_RES_CN.get(k, k) for k in keys], rotation=20, ha="right")
+    ax.set_xticklabels([_res_cn(k, labels) for k in keys], rotation=20, ha="right")
     ax.set_ylabel("利用率")
     ax.set_ylim(0, 1.05)
     ax.axhline(1.0, color="gray", ls="--", lw=0.8)
@@ -241,6 +250,7 @@ def plot_utilization_curve(
     n_points: int = 240,
     dpi: int = 130,
     mode: str = "grid",
+    labels=None,
 ) -> str:
     """各资源利用率随时间的变化曲线（首个复现）。
 
@@ -275,7 +285,7 @@ def plot_utilization_curve(
         fig, ax = plt.subplots(figsize=(11, 6))
         for i, res in enumerate(res_keys):
             ax.plot(ts, _series(res, caps[res]), lw=1.6, color=colors[i % 20],
-                    label=f"{_RES_CN.get(res, res)} ({caps[res]})")
+                    label=f"{_res_cn(res, labels)} ({caps[res]})")
             ax.axhline(out.resource_stats[res].utilization, color=colors[i % 20],
                        ls=":", lw=0.8, alpha=0.5)
         ax.set_ylim(0, 1.05)
@@ -303,7 +313,7 @@ def plot_utilization_curve(
         ax.plot(ts, _series(res, cap), color=colors[i % 20], lw=1.5)
         avg = out.resource_stats[res].utilization
         ax.axhline(avg, color="gray", ls=":", lw=0.9)
-        ax.set_title(f"{_RES_CN.get(res, res)} · 容量{cap}\n平均{avg:.0%}", fontsize=9)
+        ax.set_title(f"{_res_cn(res, labels)} · 容量{cap}\n平均{avg:.0%}", fontsize=9)
     for j in range(len(res_keys), rows * cols):  # 隐藏空白子图
         axes.ravel()[j].set_visible(False)
     for ax in axes.ravel()[:-cols]:  # 非最下行隐藏 x 刻度

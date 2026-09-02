@@ -99,6 +99,30 @@ def test_custom_resource_via_resources_dotted_key(tmp_path):
     assert out.resource_stats["curing_shed"].cap == 1
 
 
+def test_resource_labels_display_in_report(tmp_path):
+    """resource_labels 解析生效：报表里自定义资源显示中文名而非英文键。"""
+    from beamyard.analyze import text_report
+    from beamyard.scenarios import run_scenario
+
+    path = tmp_path / "l.toml"
+    path.write_text(
+        "[scenario]\nresources.rebar_crew = 1\n"
+        "resource_labels.rebar_crew = '钢筋绑扎班组'\n"
+        "resource_labels_short.rebar_crew = '班组'\n"
+        "[[routes.B32]]\nname='rebar'\nprocess_time=1.0\n"
+        "acquire=['rebar_station','rebar_crew']\n"
+        "[[demand]]\nbeam_type='B32'\nqty=1\n",
+        encoding="utf-8",
+    )
+    cfg = RunConfig.from_toml(path)
+    assert cfg.scenario.resource_labels == {"rebar_crew": "钢筋绑扎班组"}
+    assert cfg.scenario.resource_labels_short == {"rebar_crew": "班组"}
+    res = run_scenario(cfg)
+    assert "rebar_crew" in res.rep_outputs[0].resource_stats
+    rep = text_report(res, cfg)
+    assert "钢筋绑扎班组" in rep
+
+
 def test_unknown_scenario_field_raises_helpful_error(tmp_path):
     """未知字段不再静默丢弃：报错并提示自定义资源的正确写法。"""
     path = tmp_path / "bad.toml"

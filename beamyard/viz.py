@@ -229,6 +229,8 @@ def render_animation(
     txt_t = fig.text(0.01, 0.985, "", fontsize=11)
     txt_status = fig.text(0.99, 0.985, "", fontsize=10, ha="right")
 
+    labels = cfg.scenario.resource_labels  # 自定义资源中文名
+
     def _update(t: float):
         st = frame_state(steps, occ, waits, bt, t, order, max_beams)
 
@@ -261,7 +263,7 @@ def render_animation(
         curs_bot.set_xdata([t, t])
         txt_t.set_text(f"时刻 {t:.0f}h ≈ 第 {t / 24:.1f} 天")
         msg = f"产成 {st['produced']}/{len(order)} · 装车 {st['shipped']}/{len(order)}"
-        q = "  ·  ".join(f"{_RES_CN.get(r, r)}排{n}"
+        q = "  ·  ".join(f"{labels.get(r, _RES_CN.get(r, r))}排{n}"
                          for r, n in sorted(st["queues"].items()) if n)
         if q:
             msg += "  ·  " + q
@@ -351,6 +353,16 @@ def render_layout_animation(
                 box_pos[(res, slot)] = (r, c)
     n_rows = len(rows)
 
+    # 自定义资源中文名：全称（行标签/状态）与简称（方框内）
+    labels = cfg.scenario.resource_labels
+    short_labels = cfg.scenario.resource_labels_short
+
+    def _res_cn(res: str) -> str:
+        return labels.get(res) or _RES_CN.get(res, res)
+
+    def _unit_cn(res: str) -> str:
+        return short_labels.get(res) or _UNIT_CN.get(res, res)
+
     fig_w = _LABEL_W + _MAX_BOXES_PER_ROW * (_BOX_W + _GAP) + 0.4
     fig_h = 0.8 + n_rows * _ROW_H + 0.3
     fig, ax = plt.subplots(figsize=(fig_w, fig_h))
@@ -366,7 +378,7 @@ def render_layout_animation(
         y = r + (_ROW_H - _BOX_H) / 2
         rect = Rectangle((x, y), _BOX_W, _BOX_H,
                          facecolor="lightgray", edgecolor="#666", lw=0.6)
-        txt = ax.text(x + _BOX_W / 2, y + _BOX_H / 2, f"{_UNIT_CN.get(res, res)}{slot}",
+        txt = ax.text(x + _BOX_W / 2, y + _BOX_H / 2, f"{_unit_cn(res)}{slot}",
                       ha="center", va="center", fontsize=8)
         ax.add_patch(rect)
         boxes[(res, slot)] = (rect, txt)
@@ -374,7 +386,7 @@ def render_layout_animation(
     row_label: dict = {}
     wait_bg: dict = {}
     for r, (res, _slots) in enumerate(rows):
-        row_label[r] = ax.text(0.02, r + _ROW_H / 2, _RES_CN.get(res, res),
+        row_label[r] = ax.text(0.02, r + _ROW_H / 2, _res_cn(res),
                                fontsize=9, va="center")
         bg = Rectangle((0, r + 0.02), fig_w, _ROW_H - 0.04,
                        facecolor="#ffd27f", alpha=0.45, zorder=0, visible=False)
@@ -394,7 +406,7 @@ def render_layout_animation(
         # ① 全量重置为空框
         for (res, slot), (rect, txt) in boxes.items():
             rect.set_facecolor("lightgray")
-            txt.set_text(f"{_UNIT_CN.get(res, res)}{slot}")
+            txt.set_text(f"{_unit_cn(res)}{slot}")
             txt.set_color("black")
         # ② 置占用框（每片梁独立色 + 单位号 梁号）
         for res, entries in occ_active.items():
@@ -408,7 +420,7 @@ def render_layout_animation(
                 rect, txt = pair
                 color, text_color = beam_color(beam)
                 rect.set_facecolor(color)
-                txt.set_text(f"{_UNIT_CN.get(res, res)}{slot} {beam}")
+                txt.set_text(f"{_unit_cn(res)}{slot} {beam}")
                 txt.set_color(text_color)
         # ③ 有排队的资源行亮琥珀底
         for res in wait_bg:
@@ -416,7 +428,7 @@ def render_layout_animation(
         # ④ 状态文本
         txt_t.set_text(f"时刻 {t:.0f}h ≈ 第 {t / 24:.1f} 天")
         msg = f"产成 {st['produced']}/{total} · 装车 {st['shipped']}/{total}"
-        q = "  ·  ".join(f"{_RES_CN.get(r, r)}排{n}"
+        q = "  ·  ".join(f"{labels.get(r, _RES_CN.get(r, r))}排{n}"
                          for r, n in sorted(st["queues"].items()) if n)
         if q:
             msg += "  ·  " + q

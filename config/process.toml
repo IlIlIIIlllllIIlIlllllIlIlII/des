@@ -33,9 +33,9 @@
 [[routes.B32]]
 name = 'rebar'
 process_time = [12, 16, 20]
-acquire = ['rebar_station']
-hold = ['rebar_station']
-release = []
+acquire = ['rebar_station', 'rebar_crew']    # 胎架 + 工人
+hold = ['rebar_station']                     # 胎架留下（笼子压着）
+release = []                                 # rebar_crew 自动释放（不写 hold 就自动释放）
 release_at = 'end'
 
 [[routes.B32]]
@@ -43,8 +43,8 @@ name = 'cage_to_bed'
 process_time = [1, 2, 3]
 acquire = ['bed', 'gantry']
 hold = ['bed']
-release = ['rebar_station']
-release_at = 'end'
+release = ['rebar_station']                  # 笼子吊走了，胎架才释放
+release_at = 'end'                           # ★ 必须 end：等待台座时胎架不释放（物理真实）
 
 [[routes.B32]]
 name = 'formwork'

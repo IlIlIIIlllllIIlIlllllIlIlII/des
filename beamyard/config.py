@@ -145,6 +145,11 @@ class ScenarioParams:
     # 内置 8 类之外的资源（如蒸汽养护棚 curing_shed）写在这里，无需改代码。
     extra_resources: dict[str, int] = field(default_factory=dict)
 
+    # --- 自定义资源显示名（可选）：{资源键: 中文全称} 报表/图例/行标签用 ---
+    resource_labels: dict[str, str] = field(default_factory=dict)
+    # --- 自定义资源简称（可选）：{资源键: 短名} 工序站位动画方框内用（宜短） ---
+    resource_labels_short: dict[str, str] = field(default_factory=dict)
+
     # ------------------------------------------------------------------
     def as_dict(self) -> dict:
         return asdict(self)
@@ -314,8 +319,14 @@ def _parse_scenario(raw: dict) -> ScenarioParams:
     reliability = {k: (float(v[0]), float(v[1])) for k, v in rel_in.items()}
     extra = s.pop("resources", None) or {}
     extra_resources = {k: int(v) for k, v in extra.items()}
+    labels = s.pop("resource_labels", None) or {}
+    resource_labels = {str(k): str(v) for k, v in labels.items()}
+    short = s.pop("resource_labels_short", None) or {}
+    resource_labels_short = {str(k): str(v) for k, v in short.items()}
 
-    valid = set(ScenarioParams.__dataclass_fields__) - {"reliability", "extra_resources"}
+    valid = (set(ScenarioParams.__dataclass_fields__)
+             - {"reliability", "extra_resources",
+                "resource_labels", "resource_labels_short"})
     unknown = set(s) - valid
     if unknown:
         raise ValueError(
@@ -326,7 +337,9 @@ def _parse_scenario(raw: dict) -> ScenarioParams:
             f"（键名 = process.toml 工序里 acquire/hold/release 使用的资源代号）"
         )
     return ScenarioParams(**{**s, "reliability": reliability,
-                             "extra_resources": extra_resources})
+                             "extra_resources": extra_resources,
+                             "resource_labels": resource_labels,
+                             "resource_labels_short": resource_labels_short})
 
 
 def _parse_routes(raw: dict) -> dict:
@@ -443,6 +456,16 @@ def _build_scenario_lines(s: ScenarioParams, include_install: bool) -> list[str]
                 L.append("# 例：cure 步占用蒸汽养护棚 → 去掉下面两行的 # 生效，")
                 L.append("#     process.toml 里 cure 的 acquire=['curing_shed']")
                 L.append("# resources.curing_shed = 2")
+            continue
+        if k in ("resource_labels", "resource_labels_short"):
+            if k == "resource_labels" and s.resource_labels:
+                L.append("\n# ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----")
+                for rk, rv in s.resource_labels.items():
+                    L.append(f"resource_labels.{rk} = {rv!r}")
+            if k == "resource_labels_short" and s.resource_labels_short:
+                L.append("# ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----")
+                for rk, rv in s.resource_labels_short.items():
+                    L.append(f"resource_labels_short.{rk} = {rv!r}")
             continue
         if k in ("install_start", "install_per_day"):
             if include_install:

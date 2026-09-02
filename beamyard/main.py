@@ -164,13 +164,14 @@ def cmd_run(args) -> int:
     print(f"▶ 报表 → {report_path}")
     if getattr(args, "plot", False):
         path = Path(out) / "utilization.png"
-        plot_utilization([res], str(path))
+        plot_utilization([res], str(path), labels=cfg.scenario.resource_labels)
         print(f"▶ 利用率图 → {path}")
     if getattr(args, "util_curve", False):
         from .analyze import plot_utilization_curve
         path = Path(out) / "utilization_curve.png"
         plot_utilization_curve(res.rep_outputs[0], str(path),
-                               caps=cfg.scenario.build_resource_capacities())
+                               caps=cfg.scenario.build_resource_capacities(),
+                               labels=cfg.scenario.resource_labels)
         print(f"▶ 利用率-时间曲线 → {path}")
     if getattr(args, "gantt", False):
         if not res.rep_outputs[0].steps:

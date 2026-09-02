@@ -113,12 +113,15 @@ StepDef("cure", 48),                           # 后养护：纯延时，不占�
 
 ```toml
 [scenario]
-resources.curing_shed = 2   # 自定义资源：蒸汽养护棚，同时可养护 2 片梁
+resources.curing_shed = 2        # 自定义资源：蒸汽养护棚，同时可养护 2 片梁
+resource_labels.curing_shed = "蒸汽养护棚"      # 中文全称（报表/图例/行标签）
+resource_labels_short.curing_shed = "养护"      # 中文简称（站位动画方框内，宜短）
 ```
 
 然后 `process.toml` 的 `cure` 步即可 `acquire=['curing_shed']`。内置 8 类之外的资源都这么加；
-`resources.键名` 也可以覆盖内置数量（如 `resources.bed = 6`）。物理顺序的合理性由配置者负责，
-模型只保证机械一致性。
+`resources.键名` 也可以覆盖内置数量（如 `resources.bed = 6`）。
+`resource_labels`（全称）/`resource_labels_short`（方框简称）为可选——不配就显示英文键名。
+物理顺序的合理性由配置者负责，模型只保证机械一致性。
 
 #### 技巧：如何表达"占住工位直到另一资源可用"（两步持有）
 
