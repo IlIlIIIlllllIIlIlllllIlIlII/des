@@ -161,6 +161,7 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
     pick = 1 if s.completion_event == "ship" else 0
     due_map = {d.beam_id: d.due_h for d in cfg.demand}
     install_map = {d.beam_id: d.install_h for d in cfg.demand}
+    release_map = {d.beam_id: d.release_time for d in cfg.demand}  # 进攻场/流水基准
     L.append(f"{'梁号':<12}{'梁型':<6}{'进场(h)':>9}{'产成(h)':>10}{'装车(h)':>10}"
              f"{'流水(天)':>10}{'due(h)':>9}{'架梁(h)':>10}{'状态':>8}")
     n_late_inst = 0
@@ -185,8 +186,9 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
         else:
             status = "—"
         col_inst = "" if inst is None else f"{inst:.1f}"
-        L.append(f"{bid:<12}{bid.split('-')[0]:<6}{0:>9}{pt:>10.1f}{sh:>10.1f}"
-                 f"{(sh - 0)/24:>10.2f}{(str(due) if due is not None else ''):>9}"
+        rel = release_map.get(bid, 0.0)
+        L.append(f"{bid:<12}{bid.split('-')[0]:<6}{rel:>9.1f}{pt:>10.1f}{sh:>10.1f}"
+                 f"{(sh - rel)/24:>10.2f}{(str(due) if due is not None else ''):>9}"
                  f"{col_inst:>10}{status:>8}")
     if n_late_inst:
         L.append(f"  ⚠ {n_late_inst} 片梁产成晚于架梁时刻（需加快生产或调整架梁节奏）")

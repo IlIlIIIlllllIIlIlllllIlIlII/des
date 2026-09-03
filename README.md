@@ -264,6 +264,10 @@ config/demo_ring/process.toml --demand-file config/demo_ring/demand.toml --all -
 `ScenarioParams.reliability` 配置 `{资源键: (MTBF小时, MTTR小时)}`，进行中作业不被打断
 （偏乐观，量级小时内可接受）。
 
+`dispatch='edd'` 下确定性同样成立：优先级只用梁的静态 `install_h`/`due_h`、平局由需求文件序
+显式打破、全链路 priority 类型统一为 `(float, int)` tuple（含设备故障的请求），不依赖 `env.now`
+或随机数（见 tests/test_dispatch.py）。
+
 ### 完工口径与统计窗口
 
 `completion_event = "storage"`（移梁完成，默认）/ `"ship"`（装车完成）决定 makespan，也用于
@@ -308,6 +312,67 @@ python -m beamyard.main sweep -k storage_capacity -v 3 6 9 12 15 20 \
 ```
 
 资源表新增"峰占"列（并发占用峰值）辅助判断：容量 < 峰值即会卡产能。
+
+## 在线派工（动态调度）：按架梁计划决定"下一片做哪片"
+
+默认所有资源队列是**先到先得（fcfs）**：谁先到达工序点谁先占资源（产成顺序≈需求文件顺序，
+架梁 deadline 不影响生产优先级）。要"根据**当前资源占用 + 架梁计划（install_h）**动态决策生产哪片梁"
+（例如多梁型交替架梁时让 deadline 最紧的梁先占台座/龙门吊），把 scenario.toml 的派工规则改为 `edd`：
+
+```toml
+# scenario.toml 的 [scenario] 节
+dispatch = 'edd'    # 'fcfs' 先到先做（默认，兼容旧行为） | 'edd' 按架梁紧急度在线派工
+```
+
+`edd`（earliest-due-date / 最短紧急优先）语义：
+- **只重排、不抢占**：进行中的作业不被打断；每个资源队列空出时，在**排队中**挑
+  架梁 deadline（`install_h`）最早、其次 `due_h` 的梁做；两者都没有的梁垫底；
+- 优先级 = 梁的静态属性（`install_h → due_h → inf`），平局按需求文件序打破 ——
+  不依赖 `env.now`/随机数，与 fcfs 一样**同 seed 完全可复现**；
+- 台座/龙门吊/移梁轨道段等**所有资源**的排队都走同一条紧急度（同一片梁全链路偏向），
+  但收益在"排队处的顺序"：资源恰空时先到者仍直接获得（不重排在岗者）。
+
+配合**多梁型交错架梁**（demand.toml 按实际架梁顺序交替写 `[[demand]]` 块 + `[install]` 节奏
+自动给它们按书写顺序排 `install_h` → 放行时刻 B32、T24 交替），生产由 `dispatch='edd'`
+动态跟随：demo 中 B32（长周期、install_h 早）产成普遍提前、30 片全按期、总工期略降。
+
+```bash
+# 对比同一配置下两种派工
+python -m beamyard.main run --config config/base.toml -r 1   # fcfs（默认）
+# 把 base.toml 里的 dispatch 改成 'edd' 再跑一行即可对比
+```
+
+> 边界：edd 是**每资源队列的在线贪心**启发式，不做全局最优；要把"产能"与"架梁计划"强对齐，
+> 还需"倒排投产"（由 install_h 倒推 release_time 的静态基准）等配套手段。
+
+## 倒排投产计划（由架梁计划反推投产时刻）
+
+在线派工（edd）决定**排队时谁先**；这里决定**每片梁何时开始生产（release_time）**——
+目标：梁在 `install_h` 前刚好处完进存梁区，既不压爆存梁区（过早产成的 WIP），也不晚架。
+
+```bash
+# 自动加载 config/ 配置 → 生成倒排 demand 文件 + 自动验证晚架率
+python -m beamyard.main backfill-plan --factor 1.0 --out results/backfilled/demand.toml
+# 用倒排需求跑仿真（报表「进场(h)」列会显示后移的投产时刻）
+python -m beamyard.main run \
+    --scenario config/scenario.toml --process config/process.toml \
+    --demand-file results/backfilled/demand.toml --gantt
+```
+
+口径：
+- `release_time = max(现有, max(0, install_h − lead))`，`lead = 基线实测产成耗时(含排队) × factor`；
+- **基线**：先跑 1 次"release 全 0、满负荷同期进场"的仿真，取每片梁实测产成耗时（已含资源排队）；
+- **迭代修正**（`--iters`，默认 3 轮）：错峰投放会重排资源竞争——晚放行的急件可能被早放行的
+  缓件堵住。每轮把迟到梁的 release 提前一个超期量（只许更早、有下界 0 → 单调收敛），
+  直到不再晚架（默认配置 → 架梁满足率 100%）；
+- 报表「进场(h)」与「流水(天)」按真实的 release_time 计算（原先是恒 0、恒从 0 起流）。
+
+注意：
+- 倒排与 `dispatch='edd'` 是理想搭档：edd 让"晚放行但早架梁"的急件在资源队列里仍能抢先，
+  倒排需要的提前量补偿最少；纯 fcfs 下倒排会主动向"早投放"收敛来保架梁满足率；
+- 基线是满负荷下的实测估计，工艺/资源变化大时请重跑校准；
+- `due_h` 与架梁计划是两个正交考核：倒排对齐架梁而推迟投产时，若 `due_h` 比架梁周期短，
+  按期率（due 口径）会下降 —— 属预期，按你的考核口径取舍。
 
 ## 动态可视化：过程动画（GIF）
 
@@ -410,5 +475,6 @@ python -m beamyard.main run --config config/demo_ring/base.toml -r 1 \
 - **C2** 正常配置下资源并发占用峰值 ≤ 容量（聚合时自动断言，违规抛 `OverCapacityError`）；
 - **C5** 极端压力配置（1 台座 / 1 存梁位 / 1 龙门吊 / 不装车）触发 watchdog 而非挂死。
 
-完整 pytest 套件（C3 甘特图目测、C4 确定性、C6 单调性、C7 聚合健全性、C8 利用率自查）见本仓库
-`tests/`（当前为待补状态）。
+完整 pytest 套件（C3 甘特图目测、C4 确定性、C6 单调性、C7 聚合健全性、C8 利用率自查、
+`tests/test_dispatch.py` 派工规则：fcfs 兼容/edd 紧急优先·平局·确定性/edd+可靠性/TOML 往返）见本仓库
+`tests/`。

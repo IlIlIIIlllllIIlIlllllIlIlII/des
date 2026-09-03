@@ -24,6 +24,7 @@ __all__ = [
     "expand_demand",
     "demand_random",
     "attach_install_plan",
+    "backfill_release_times",
     "load_demand_csv",
     "save_demand_csv",
     "validate_demand",
@@ -130,6 +131,35 @@ def attach_install_plan(
             t += gap
         else:
             out.append(it)
+    return tuple(out)
+
+
+def backfill_release_times(
+    items: tuple[BeamItem, ...],
+    spans: dict[str, float],
+    factor: float = 1.0,
+) -> tuple[BeamItem, ...]:
+    """倒排投产：由架梁时刻反推每片梁的投产时刻。
+
+    release_time = max(现有 release_time, max(0, install_h − spans[beam_id] × factor))。
+    spans = {beam_id: 基线产成耗时(小时，含资源排队)}，来自一次基线仿真（release 全 0：
+    满负荷"同期进场"的最强竞争画面）→ span 是产成的保守上界，倒排后梁只会更早产成
+    （安全方向）；如需收紧/放宽用 factor 调。
+
+    注意用 is not None 判断（install_h=0.0 合法）；install_h 为 None 的梁原样保留。
+    现有 release_time（比如人为分批进场约束）只被往后推、不会被拉早（取 max）。
+    """
+    if factor <= 0:
+        raise ValueError(f"backfill_release_times: factor={factor} 必须 > 0")
+    out: list[BeamItem] = []
+    for it in items:
+        if it.install_h is None:
+            out.append(it)
+            continue
+        lead = spans.get(it.beam_id, 0.0) * factor
+        r = max(0.0, it.install_h - lead)
+        out.append(_dc_replace(
+            it, release_time=round(max(it.release_time or 0.0, r), 2)))
     return tuple(out)
 
 

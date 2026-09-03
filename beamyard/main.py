@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .config import RunConfig, ScenarioParams, default_demand
 from .data import load_demand_csv, validate_demand
-from .scenarios import recommend, run_scenario, run_scenario_grid, save_results
+from .scenarios import backfill_demand, recommend, run_scenario, run_scenario_grid, save_results
 
 _CAPACITY_FIELDS = (
     "rebar_stations", "beds", "form_sets", "concrete_placers",
@@ -288,6 +288,60 @@ def cmd_init(args) -> int:
 
 
 # --------------------------------------------------------------------------
+# backfill-plan：由架梁计划倒推投产计划（release_time）
+# --------------------------------------------------------------------------
+
+def cmd_backfill(args) -> int:
+    cfg = _load_base(args)
+    if getattr(args, "demand_csv", None):
+        dem = load_demand_csv(args.demand_csv)
+        validate_demand(dem, cfg.routes)
+        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem,
+                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers)
+    factor = args.factor or 1.0
+    iters = getattr(args, "iters", None) or 3
+    print(f"▶ 倒排投产计划（基线=release全0满负荷实测×factor={factor}，迭代修正={iters}轮），"
+          f"梁数={len(cfg.demand)} ...", file=sys.stderr)
+    new_demand = backfill_demand(cfg, factor=factor, iters=iters)
+
+    raw = args.out or "results/demand_backfilled.toml"
+    out_path = Path(raw)
+    if out_path.suffix != ".toml":          # --out 给了目录 → 拼默认文件名
+        out_path = out_path / "demand_backfilled.toml"
+    from .config import _build_demand_lines
+    text = "\n".join([
+        "# ============================================================",
+        "# 倒排投产计划（backfill-plan 生成）：由架梁计划反推每片梁的投产时刻 release_time",
+        "#   口径 release = max(0, install_h − 基线实测产成耗时(含排队)×factor)",
+        "#   → 产成≈install_h，存梁缓冲最小化；晚架见命令输出验证",
+        "# ============================================================",
+        *_build_demand_lines(new_demand),
+    ])
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(text, encoding="utf-8")
+    print(f"▶ 倒排需求 → {out_path}")
+
+    # 自动验证：用倒排需求跑 1 次，报晚架率/满足率
+    import dataclasses
+    vcfg = dataclasses.replace(cfg, demand=new_demand,
+                               scenario=cfg.scenario.override(replications=1))
+    res = run_scenario(vcfg, progress=None)
+    s = res.stats
+    tail = ""
+    if getattr(s, "meet_install_pct", None) is not None:
+        tail += f"，架梁满足率={s.meet_install_pct:.0%}"
+    if getattr(s, "meet_due_pct", None) is not None:
+        tail += f"，按期率={s.meet_due_pct:.0%}"
+    print(f"▶ 验证（1 次复现）：makespan={s.mean / 24:.2f} 天，p90={s.p90 / 24:.2f} 天{tail}")
+    print("\n使用（同一套 scenario/process，换倒排 demand）：")
+    print("   python -m beamyard.main run \\")
+    print("       --scenario config/scenario.toml \\")
+    print("       --process  config/process.toml \\")
+    print(f"       --demand-file {out_path} --gantt")
+    return 0
+
+
+# --------------------------------------------------------------------------
 # selfcheck（无 pytest 的快速自检：C1 手工对照 / C2 容量不变量 / C5 watchdog）
 # --------------------------------------------------------------------------
 
@@ -437,6 +491,21 @@ def build_parser() -> argparse.ArgumentParser:
     ic.add_argument("path", nargs="?", default="config",
                     help="输出目录（默认 ./config）")
     ic.set_defaults(func=cmd_init)
+
+    bf = sub.add_parser("backfill-plan",
+                        help="由架梁计划倒推投产计划（生成倒排 demand.toml + 自动验证晚架率）")
+    bf.add_argument("--config")
+    bf.add_argument("--scenario", dest="scenario_path")
+    bf.add_argument("--process", dest="process_path")
+    bf.add_argument("--demand-file", dest="demand_file")
+    bf.add_argument("--demand-csv", dest="demand_csv")
+    bf.add_argument("--factor", type=float, default=1.0,
+                    help="提前量安全系数：基线产成耗时×factor 作为 lead（默认 1.0，越大投产越早）")
+    bf.add_argument("--iters", type=int, default=3,
+                    help="迟到修正迭代轮数（默认 3；FCPS 下 3 轮可收敛，越大越稳但更慢）")
+    bf.add_argument("--out", default="results/demand_backfilled.toml",
+                    help="输出 demand.toml 路径或目录（默认 results/demand_backfilled.toml）")
+    bf.set_defaults(func=cmd_backfill)
 
     sc = sub.add_parser("selfcheck", help="无 pytest 的快速自检（C1/C2/C5）")
     sc.set_defaults(func=cmd_selfcheck)

@@ -21,6 +21,7 @@ __all__ = [
     "ScenarioResult",
     "run_scenario",
     "run_scenario_grid",
+    "backfill_demand",
     "completion_stats",
     "recommend",
     "save_results",
@@ -157,6 +158,59 @@ def run_scenario(
         meet_install_pct=(ok_install / n if has_install else None),
     )
     return ScenarioResult(scenario=cfg.scenario, rep_outputs=tuple(outputs), stats=stats)
+
+
+def backfill_demand(
+    cfg: RunConfig,
+    factor: float = 1.0,
+    iters: int = 3,
+    margin: float = 0.2,
+) -> tuple:
+    """倒排投产计划：由架梁计划反推每片梁的 release_time（含排队校准 + 迭代修正）。
+
+    流程：
+      1) 基线：用当前 dispatch 跑 1 次"release 全 0"满负荷仿真 → 各梁实测产成耗时 span
+         （含资源排队）；倒排 release = max(现有, max(0, install_h − span×factor))；
+      2) 迭代修正：错峰投放会重排资源竞争（晚放行的急件可能被早放行的缓件堵住），
+         每轮跑当前计划，把迟到梁的 release 提前 超期量×(1+margin) 小时——release
+         只许更早、有下界 0 → 单调收敛到不再晚架（默认 3 轮即收敛；margin 是加速超调）。
+    返回倒排后的 demand（install_h 已补齐、release_time 已设置）。基线同 seed 可复现。
+    提示：与 dispatch='edd'（资源按紧急度派工）搭配，急件可少依赖这种提前量补偿。
+    """
+    from .data import attach_install_plan, backfill_release_times
+
+    zero = dataclasses.replace(
+        cfg, scenario=cfg.scenario.override(replications=1, collect_detail=False),
+        demand=tuple(dataclasses.replace(b, release_time=0.0) for b in cfg.demand))
+    base = run_scenario(zero)
+    spans = {bid: pt for bid, pt, _ship in base.rep_outputs[0].beam_times}
+    dem = attach_install_plan(
+        cfg.demand, cfg.scenario.install_start, cfg.scenario.install_per_day)
+    plan = backfill_release_times(dem, spans, factor)
+    if iters <= 0:
+        return plan
+
+    # 迭代修正（pass 数 = iters）：迟到的梁把 release 往前挪一个超期量（含 margin 超调）
+    for _ in range(iters):
+        vcfg = dataclasses.replace(
+            cfg, demand=plan,
+            scenario=cfg.scenario.override(replications=1, collect_detail=False))
+        res = run_scenario(vcfg)
+        produce = {b: pt for b, pt, _ship in res.rep_outputs[0].beam_times}
+        changed = False
+        newdem = []
+        for d in plan:
+            if d.install_h is not None:
+                over = produce[d.beam_id] - d.install_h
+                if over > 1e-9:                       # 迟到 → release 提前 over×(1+margin)
+                    d = dataclasses.replace(
+                        d, release_time=round(max(0.0, d.release_time - over * (1.0 + margin)), 2))
+                    changed = True
+            newdem.append(d)
+        plan = tuple(newdem)
+        if not changed:
+            break
+    return plan
 
 
 def run_scenario_grid(
