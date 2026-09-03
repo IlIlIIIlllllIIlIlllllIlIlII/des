@@ -26,6 +26,9 @@ storage_capacity = 6
 truck_out = true
 # completion_event：完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成
 completion_event = 'ship'
+# dispatch：资源派工规则 —— 'fcfs' 先到先做（默认，兼容旧行为）；
+#           'edd' 按架梁紧急度在线派工（install_h 越早越优先，无 install_h 用 due_h）
+dispatch = 'edd'
 
 # ---- 统计参数 ----
 # horizon：统计窗口(小时)；None(留空)=按本次完工时间

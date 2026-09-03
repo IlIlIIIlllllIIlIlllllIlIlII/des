@@ -192,6 +192,8 @@ class ScenarioParams:
     # --- 行为开关 ---
     truck_out: bool = True               # True=装车运出；False=skip load+wait_install 步（梁留存梁区）
     completion_event: str = "storage"    # makespan 口径："storage"(移梁完成) | "ship"(装车完成)
+    dispatch: str = "fcfs"               # 资源排队派工规则："fcfs"=先到先做（默认，兼容旧行为）
+                                         #   "edd"=按架梁紧急度动态派工（最早 install_h 优先，其次 due_h）
 
     # --- 架梁计划（可选）：给未指定 install_h 的梁自动补架梁/放行时刻 ---
     install_start: Optional[float] = None    # 架梁开始时刻(小时)；与 install_per_day 成对使用
@@ -631,6 +633,7 @@ _SCENARIO_COMMENTS: dict[str, str] = {
     "storage_capacity": "存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行",
     "truck_out": "true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）",
     "completion_event": "完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成",
+    "dispatch": "资源派工规则：'fcfs'=先到先做（默认，兼容旧行为）；'edd'=按架梁紧急度在线派工，install_h 越早越优先（无 install_h 用 due_h）",
     "horizon": "统计窗口(小时)；None(留空)=按本次完工时间",
     "seed": "随机种子：固定后结果逐次可复现（不同作业用不同值）",
     "replications": "随机复现次数：求结论用 20~30，预览 3~5",

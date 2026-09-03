@@ -29,9 +29,14 @@ __all__ = [
     "ModelConfigError",
     "ModelTimeoutError",
     "ReliableResource",
+    "ReliablePriorityResource",
     "SimulationEngine",
     "ReplicationOutput",
 ]
+
+# edd 派工下故障请求的优先级：比任何梁的 (urg, seq) 都靠后 → 故障只在
+# 现场空闲或已无梁等待时受理，永不抢梁的槽。类型与梁请求保持同构 (float, int)。
+_FAIL_PRIORITY = (float("inf"), 10**9)
 
 
 class ModelConfigError(ValueError):
@@ -42,27 +47,42 @@ class ModelTimeoutError(RuntimeError):
     """watchdog 触发：疑似死锁或队列无穷增长。"""
 
 
-class ReliableResource(simpy.Resource):
-    """非抢占式故障资源：故障时占掉 1 个容量单位，修复后释放。
+class _ReliableMixin:
+    """可故障资源的公共逻辑（mixin，经 MRO 落到 simpy.Resource / PriorityResource）。
 
+    故障请求的优先级由 fail_priority 控制：
+      - None（默认，fcfs 分支）：用裸 request()，与旧 ReliableResource 逐位一致；
+      - 非 None（edd 分支）：请求带该优先级。类型必须与梁的请求同构
+        （全链路统一 (float, int) tuple），否则 SortedQueue.sort 会抛 TypeError。
     进行中的作业不被打断（相比真实停机偏乐观，量级小时级可接受；
     需要精确可改用 simpy.PreemptiveResource）。
     """
 
-    def __init__(self, env, capacity, mtbf: float, mttr: float, rng: random.Random):
+    def __init__(self, env, capacity, mtbf: float, mttr: float, rng: random.Random,
+                 fail_priority=None):
         super().__init__(env, capacity)
         self._rng = rng
         self._mtbf = mtbf
         self._mttr = mttr
+        self._fail_priority = fail_priority
         self._fail_proc = env.process(self._failure_loop())
 
     def _failure_loop(self):
         while True:
             yield self._env.timeout(self._rng.expovariate(1.0 / self._mtbf))
-            job = self.request()
+            job = (self.request(priority=self._fail_priority)
+                   if self._fail_priority is not None else self.request())
             yield job  # 等一台"占用"空出来等效于等故障被受理
             yield self._env.timeout(self._rng.expovariate(1.0 / self._mttr))
             self.release(job)
+
+
+class ReliableResource(_ReliableMixin, simpy.Resource):
+    """非抢占式故障资源（先到先得派工）。"""
+
+
+class ReliablePriorityResource(_ReliableMixin, simpy.PriorityResource):
+    """非抢占式故障资源 + 按优先级派工（dispatch='edd' 时使用）。"""
 
 
 @dataclass(frozen=True)
@@ -109,6 +129,10 @@ class SimulationEngine:
         self._caps_base = s.build_resource_capacities()  # 普通资源（route 检查/锁序基准）
         self._caps = self.cfg.full_capacity_registry()   # 全量：普通 + 移动体 + 轨道段
         self._idx = {k: i for i, k in enumerate(self._caps)}  # 全局锁序
+        if s.dispatch not in ("fcfs", "edd"):
+            raise ModelConfigError(f"dispatch={s.dispatch!r}，应为 'fcfs'|'edd'")
+        self._edd = (s.dispatch == "edd")   # edd：按架梁紧急度派工
+        self._seq = {it.beam_id: i for i, it in enumerate(self.cfg.demand)}  # 需求序，打破平局
         self._validate_moves()
 
         if s.completion_event not in ("storage", "ship"):
@@ -310,10 +334,15 @@ class SimulationEngine:
             if cap < 1:
                 continue
             rel = s.reliability.get(key)
-            resources[key] = (
-                ReliableResource(env, cap, *rel, self.rng) if rel
-                else simpy.Resource(env, cap)
-            )
+            if rel:
+                resources[key] = (
+                    ReliablePriorityResource(env, cap, *rel, self.rng,
+                                             fail_priority=_FAIL_PRIORITY)
+                    if self._edd else ReliableResource(env, cap, *rel, self.rng)
+                )
+            else:
+                resources[key] = (simpy.PriorityResource(env, cap) if self._edd
+                                  else simpy.Resource(env, cap))
 
         collector = StatsCollector(record_steps=detail)
         procs = []
@@ -364,6 +393,35 @@ class SimulationEngine:
             mover_stats={m: (int(v[0]), round(v[1], 3), round(v[2], 3))
                          for m, v in self._mover_stats.items()},
         )
+
+    # ------------------------------------------------------------------
+    # 派工：edd = 按架梁紧急度在线排序（仅排队层重排，不抢占）
+    # ------------------------------------------------------------------
+    def _urg_of(self, item: BeamItem) -> float:
+        """紧急度值：install_h 最早 → 最优先；无 install_h 用 due_h；都没有 → 垫底。
+
+        注意必须用 is not None 判断：install_h=0.0 是合法值（立即架梁），
+        不能被 falsy 判断吞掉。
+        """
+        if item.install_h is not None:
+            return float(item.install_h)
+        if item.due_h is not None:
+            return float(item.due_h)
+        return float("inf")
+
+    def _priority_of(self, item: BeamItem):
+        """edd 请求优先级：全链路统一为 (float, int) tuple（越小的元组越先服务）。
+
+        第二元 = 需求文件序，显式打破紧急度平局，使裁决全资源一致且可断言。
+        """
+        return (self._urg_of(item), self._seq[item.beam_id])
+
+    def _req(self, resources, key: str, item: BeamItem):
+        """按派工规则请求资源（edd 带 priority，fcfs 裸 request，行为与旧版一致）。"""
+        res = resources[key]
+        if self._edd:
+            return res.request(priority=self._priority_of(item))
+        return res.request()
 
     # ------------------------------------------------------------------
     # 单梁进程
@@ -438,7 +496,7 @@ class SimulationEngine:
                     f"[{beam}] {step.name}: 请求锁序 {idx[k]} 的资源 {k}，"
                     f"但已持有最大锁序 {max_held_idx} —— 无环保证被破坏")
             collector.on_wait_start(k, beam, step.name, env.now)
-            req = resources[k].request()
+            req = self._req(resources, k, item)
             yield req
             collector.on_acquire(k, beam, env.now)
             held[k] = req
@@ -540,7 +598,7 @@ class SimulationEngine:
 
         # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）
         collector.on_wait_start(mv_name, beam, step.name, env.now)
-        req_m = resources[mv_name].request()
+        req_m = self._req(resources, mv_name, item)
         yield req_m
         collector.on_acquire(mv_name, beam, env.now)
 
@@ -561,7 +619,7 @@ class SimulationEngine:
             for a, b, length_m in leg_edges:
                 ek = self.cfg.segment_key(mv.track, a, b)
                 collector.on_wait_start(ek, beam, rec_name, env.now)
-                rq = resources[ek].request()
+                rq = self._req(resources, ek, item)
                 yield rq
                 collector.on_acquire(ek, beam, env.now)
                 yield env.timeout(length_m / speed_h)
