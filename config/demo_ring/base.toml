@@ -126,6 +126,15 @@ release = []
 release_at = 'end'
 
 [[routes.B32]]
+name = 'wait_bed_free'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_free = 'bed'
+
+[[routes.B32]]
 name = 'crane_to_bed'
 process_time = 0
 move = { mover = 'gantry1', from = 'rebar', to = 'bed' }
@@ -252,7 +261,6 @@ acquire = ['top_jig', 'rebar_crew']
 hold = []
 release = []
 release_at = 'end'
-
 [[parallel.B32.bind_bottom]]
 name = 'bind_bottom'
 process_time = [12.0, 16.0, 20.0]
@@ -260,7 +268,6 @@ acquire = ['bottom_jig', 'rebar_crew']
 hold = []
 release = []
 release_at = 'end'
-
 
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
 [tracks.ring]

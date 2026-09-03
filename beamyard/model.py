@@ -410,6 +410,15 @@ class SimulationEngine:
         debug = self.cfg.scenario.debug
         idx = self._idx
         t_start = env.now
+        # 0) wait_free：等待目标资源空闲（不占用，探针 request 拿到即释放；不记监控）
+        if step.wait_free:
+            tgt = resources[step.wait_free]
+            while tgt.count >= tgt.capacity:
+                probe = tgt.request()
+                yield probe
+                tgt.release(probe)  # 拿到即释放：只是探测"此刻空闲"，不算占用
+            collector.on_step(beam, step.name, t_start, env.now)
+            return t_start, env.now
         # 1) release_at="start"：本步获取前先释放
         if step.release_at == "start":
             for k in step.release:

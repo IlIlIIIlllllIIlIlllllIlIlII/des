@@ -36,10 +36,19 @@ process_time = 0
 parallel = ['bind_top', 'bind_bottom']
 
 [[routes.B32]]
-name = 'hold_jigs'                           # 合拢后梁继续留在胎架上（绑完不消失，
-process_time = 0.0                           # 直到台座能放下才吊装；子路线不能跨 join 持有，故在主路线接住）
+name = 'hold_jigs'                           # 合拢后梁继续留在胎架上（子路线不能跨 join 持有，故主路线接住）
+process_time = 0.0
 acquire = ['top_jig', 'bottom_jig']
 hold = ['top_jig', 'bottom_jig']
+release = []
+release_at = 'end'
+
+[[routes.B32]]
+name = 'wait_bed_free'                       # 骨架一直在胎架等到台座空出才吊装（不占床，只是探测空闲）
+process_time = 0.0
+wait_free = 'bed'
+acquire = []
+hold = []
 release = []
 release_at = 'end'
 
@@ -57,7 +66,7 @@ release = ['top_jig', 'bottom_jig']
 release_at = 'end'
 
 [[routes.B32]]
-name = 'mount_bed'
+name = 'mount_bed'                           # 台座已空（wait_bed_free 保证），立即落位
 process_time = 0.0
 acquire = ['bed']
 hold = ['bed']

@@ -75,6 +75,7 @@ class StepDef:
     release: tuple[str, ...] = ()
     release_at: str = "end"    # "end"(默认) | "start"，见模块 docstring
     wait_until: str = ""       # ""(默认) | "install"，见模块 docstring
+    wait_free: str = ""        # ""(默认) | 资源键：等待该资源空闲（不占用），期间已持有保持
     parallel: tuple[str, ...] = ()  # 并行子工序名列表（fork/join，引用 RunConfig.parallel）
     move: dict = field(default_factory=dict)  # {'mover':名, 'to':位置}；非空=纯移动步
 
@@ -93,12 +94,20 @@ class StepDef:
                     f"hold/release/release_at/wait_until（资源都在子路线里）")
             if any(not s for s in self.parallel):
                 raise ValueError(f"StepDef['{self.name}']: parallel 元素不能为空串")
+        if self.wait_free:
+            if (not isinstance(self.wait_free, str)) or not self.wait_free.strip():
+                raise ValueError(f"StepDef['{self.name}'].wait_free 必须是非空资源键")
+            if self.process_time != 0.0 or self.acquire or self.hold or self.release \
+                    or self.release_at != "end" or self.wait_until or self.parallel or self.move:
+                raise ValueError(
+                    f"StepDef['{self.name}']: wait_free 步不允许带 process_time/acquire/"
+                    f"hold/release/release_at/wait_until/parallel/move（只等待资源空闲）")
         if self.move:
             if self.process_time != 0.0 or self.acquire or self.hold or self.release \
-                    or self.release_at != "end" or self.wait_until or self.parallel:
+                    or self.release_at != "end" or self.wait_until or self.parallel or self.wait_free:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
-                    f"hold/release/release_at/wait_until/parallel（纯移动步）")
+                    f"hold/release/release_at/wait_until/parallel/wait_free（纯移动步）")
             allowed = {"mover", "to", "from"}
             missing = {"mover", "to"} - set(self.move)
             unknown = set(self.move) - allowed
@@ -498,6 +507,7 @@ def _parse_routes(raw: dict) -> dict:
                 release=tuple(st.get("release", [])),
                 release_at=st.get("release_at", "end"),
                 wait_until=st.get("wait_until", ""),
+                    wait_free=st.get("wait_free", ""),
             ))
         routes[typ] = tuple(route)
     return routes
@@ -526,6 +536,7 @@ def _parse_parallel(raw: dict) -> dict:
                     release=tuple(st.get("release", [])),
                     release_at=st.get("release_at", "end"),
                     wait_until=st.get("wait_until", ""),
+                    wait_free=st.get("wait_free", ""),
                 ))
             out[typ][subname] = tuple(route)
     return out
@@ -792,6 +803,8 @@ def _build_routes_lines(routes) -> list[str]:
                   f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
             if st.wait_until:
                 L.append(f"wait_until = {st.wait_until!r}")
+            if st.wait_free:
+                L.append(f"wait_free = {st.wait_free!r}")
             L.append("")
     return L
 
@@ -828,6 +841,8 @@ def _build_parallel_lines(parallel) -> list[str]:
                       f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
                 if st.wait_until:
                     L.append(f"wait_until = {st.wait_until!r}")
+            if st.wait_free:
+                L.append(f"wait_free = {st.wait_free!r}")
                 L.append("")
     return L
 
