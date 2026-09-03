@@ -134,12 +134,13 @@ release = ['bed']
 release_at = 'end'
 
 [[routes.B32]]
-name = 'storage_wait'                        # 梁在存梁区停放缓冲（等装车/架梁）
-process_time = [6.0, 8.0, 10.0]
+name = 'wait_install'                        # 梁在存梁区等待放行时刻(install_h)才装车；storage 一直持有
+process_time = 0.0
 acquire = []
 hold = []
 release = []
 release_at = 'end'
+wait_until = 'install'
 
 [[routes.B32]]
 name = 'leave_storage'

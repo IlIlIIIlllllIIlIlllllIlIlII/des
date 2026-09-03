@@ -17,6 +17,7 @@
 beam_type = 'B32'
 qty = 3
 release_time = 0.0   # 第 0 天起可开工（多梁并发，展现龙门吊自动空驶回位）
+install_h = 960.0    # 第 40 天（960h）才开始放行装车（此前梁一直停在存梁区）
 # due_h = 720.0   # 不填=不考核（缺省即 None）
 # install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
 

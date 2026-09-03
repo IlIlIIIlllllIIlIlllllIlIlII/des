@@ -80,7 +80,7 @@ beam_type = 'B32'
 qty = 3
 release_time = 0.0   # 第 0 天起可开工
 # due_h = 720.0   # 不填=不考核（缺省即 None）
-# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+install_h = 960.0   # 第 40 天架梁
 
 # ============================================================
 # 施工工序流程：每片梁按【从上到下的顺序】把下面每个 [[routes.梁型]] 块走一遍
@@ -216,12 +216,13 @@ release = ['bed']
 release_at = 'end'
 
 [[routes.B32]]
-name = 'storage_wait'
-process_time = [6.0, 8.0, 10.0]
+name = 'wait_install'
+process_time = 0.0
 acquire = []
 hold = []
 release = []
 release_at = 'end'
+wait_until = 'install'
 
 [[routes.B32]]
 name = 'leave_storage'
