@@ -209,6 +209,10 @@ def cmd_run(args) -> int:
     if getattr(args, "export_json", None):
         save_results([res], args.export_json)
         print(f"▶ 结果 JSON → {args.export_json}")
+    if getattr(args, "export_trace", None):
+        from .trace import export_trace
+        export_trace(cfg, res.rep_outputs[0], args.export_trace)
+        print(f"▶ 过程事件日志 → {args.export_trace}")
     return 0
 
 
@@ -406,6 +410,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--gif-max-beams", dest="gif_max_beams", type=int, default=60)
     r.add_argument("--max-gantt-beams", dest="max_gantt_beams", type=int, default=60)
     r.add_argument("--export-json", help="导出结果 JSON 路径")
+    r.add_argument("--export-trace", dest="export_trace",
+                   help="导出过程事件日志 JSON（供游戏引擎渲染，首个复现）")
     r.add_argument("--out", help="输出目录")
     r.set_defaults(truck_out=None, replications=None, seed=None, horizon=None, no_detail=False, completion=None)
     r.set_defaults(func=cmd_run)

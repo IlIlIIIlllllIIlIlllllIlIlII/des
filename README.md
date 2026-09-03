@@ -354,6 +354,44 @@ python -m beamyard.main run --util-curve --out results/
 `--install-start 240 --install-per-day 1 --animate --gif-frames 300`
 （会看到存梁框逐帧填满、再随架梁放行逐框腾空）。
 
+## 过程事件日志（供游戏引擎渲染）
+
+要让 Unity/Unreal/WebGL 等**游戏引擎渲染整个施工过程**，导出结构化事件流：
+
+```bash
+python -m beamyard.main run --config config/demo_ring/base.toml -r 1 \
+    --export-trace results/demo_ring/trace.json --out results/demo_ring/
+```
+
+`trace.json` 结构：
+
+```json
+{
+  "meta": {
+    "horizon_h": 960.0, "version": 1, "time_unit": "hour", "seed": 42,
+    "beams":    [{"id":"B32-001","type":"B32","install_h":960.0}, ...],
+    "resources":{"bed":{"cap":2,"label":"制梁台座"}, "gantry1":{"cap":1,...}, ...},
+    "tracks":   {"ring":{"kind":"ring","positions":["rebar","bed",...],"edges":{"rebar-bed":150,...}}},
+    "movers":   {"gantry1":{"track":"ring","start":"rebar","speed_mps":0.5}},
+    "mover_stats":{"gantry1":{"moves":13,"meters":2870,"hours":1.6}}
+  },
+  "events": [
+    {"t":0,   "type":"beam_step_start","beam":"B32-001","step":"bind_top"},
+    {"t":0,   "type":"occ_acquire","resource":"rebar_crew","beam":"B32-001"},
+    {"t":960.0,"type":"beam_shipped","beam":"B32-001"},
+    ...   // 按 t 升序
+  ]
+}
+```
+
+事件类型：`beam_step_start/end`（梁进出工序，含 `move@空驶` 空驶腿）、`occ_acquire/release`
+（资源被占用/释放，含轨道段 `ring:A-B`）、`wait_queued/served`（排队）、`beam_produced/shipped`
+（产成/装车）。
+
+**给游戏引擎的建议**：用 `meta` 建场景（资源按 `cap` 布摊、龙门吊按 `tracks/movers` 摆位），
+沿时间轴回放 `events`——`occ_acquire/release` 驱动资源/龙门吊轨道段占用，`beam_step` 驱动
+工序进度条，`occ` 事件的 `ring:A-B` 段可让龙门吊沿轨道几何插值移动轨迹。
+
 ## 输出指标
 
 - 每资源：利用率、作业数、平均/最大/p95 等待、时间平均队长、峰值队长；

@@ -1,0 +1,105 @@
+"""过程事件日志导出（供游戏引擎渲染整个施工过程）。
+
+把一次复现（首个复现 rep0）序列化为按时间排序的事件流 JSON：
+游戏引擎按 meta 建场景、沿时间轴回放 events，用 occ 事件驱动资源/龙门吊
+轨道段占用，用 beam_step 事件驱动工序进度，即可还原整个施工过程。
+
+时间单位统一为小时（与仿真一致）。详见 README「过程事件日志」小节。
+"""
+from __future__ import annotations
+
+import json
+from typing import Optional
+
+from .analyze import _res_cn
+from .config import RunConfig
+from .model import ReplicationOutput
+
+__all__ = ["export_trace", "build_trace"]
+
+# 同刻事件稳定次序（排序用）
+_EVENT_ORDER = {
+    "beam_step_start": 1, "occ_acquire": 2, "wait_queued": 3,
+    "wait_served": 4, "occ_release": 5, "beam_step_end": 6,
+    "beam_produced": 7, "beam_shipped": 8,
+}
+
+
+def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
+    s = cfg.scenario
+    caps = cfg.full_capacity_registry()
+    labels = s.resource_labels
+    return {
+        "version": 1,
+        "scenario": s.name,
+        "time_unit": "hour",
+        "horizon_h": round(out.makespan_h, 4),
+        "seed": s.seed,
+        "completion_event": s.completion_event,
+        "beams": [
+            {"id": d.beam_id, "type": d.beam_type,
+             "release_time_h": d.release_time,
+             "due_h": d.due_h, "install_h": d.install_h}
+            for d in cfg.demand
+        ],
+        "resources": {
+            key: {"cap": cap, "label": _res_cn(key, labels)}
+            for key, cap in caps.items() if cap >= 1
+        },
+        "tracks": {
+            name: {"kind": td.kind, "positions": list(td.positions),
+                   "edges": {k: v for k, v in td.edges.items()}}
+            for name, td in cfg.tracks.items()
+        },
+        "movers": {
+            name: {"track": mv.track, "start": mv.start, "speed_mps": mv.speed}
+            for name, mv in cfg.movers.items()
+        },
+        "mover_stats": {
+            m: {"moves": v[0], "meters": v[1], "hours": round(v[2], 3)}
+            for m, v in out.mover_stats.items()
+        },
+    }
+
+
+def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
+    ev: list = []
+
+    def add(t, type_, **kw):
+        kw["t"] = round(t, 6)
+        kw["type"] = type_
+        ev.append(kw)
+
+    # 梁工序步：进入=step.start（含等待），离开=step.end
+    for r in out.steps:
+        add(r.start, "beam_step_start", beam=r.beam_id, step=r.step)
+        add(r.end, "beam_step_end", beam=r.beam_id, step=r.step)
+    # 资源占用（含移动体、轨道段）
+    for o in out.occupancy:
+        add(o.start, "occ_acquire", resource=o.resource, beam=o.beam_id)
+        end = o.end if o.end is not None else out.makespan_h
+        add(end, "occ_release", resource=o.resource, beam=o.beam_id)
+    # 排队（等待资源）
+    for w in out.waits:
+        add(w.t_request, "wait_queued", resource=w.resource, beam=w.beam_id,
+            step=w.step)
+        if w.t_acquire is not None:
+            add(w.t_acquire, "wait_served", resource=w.resource, beam=w.beam_id,
+                step=w.step)
+    # 产成 / 装车
+    for bid, pt, sh in out.beam_times:
+        add(pt, "beam_produced", beam=bid)
+        add(sh, "beam_shipped", beam=bid)
+
+    ev.sort(key=lambda e: (e["t"], _EVENT_ORDER.get(e["type"], 99), e.get("beam", "")))
+    return ev
+
+
+def build_trace(cfg: RunConfig, out: ReplicationOutput) -> dict:
+    return {"meta": _meta(cfg, out), "events": _events(cfg, out)}
+
+
+def export_trace(cfg: RunConfig, out: ReplicationOutput, path) -> str:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(build_trace(cfg, out), f, ensure_ascii=False, indent=2)
+    return path
