@@ -136,11 +136,16 @@ def sample_duration(spec: DurationSpec, rng: random.Random) -> float:
 
 @dataclass(frozen=True)
 class TrackDef:
-    """轨道（v1 仅环形）：positions 按顺时针列出，末位连回首位，相邻边长给全。"""
+    """轨道：positions 按顺时针列出，末位连回首位，相邻边长给全。
+
+    shared=True：该轨的轨道段资源采用**全局节点对键**（`A-B`）而非"轨道名:A-B"，
+    使不同轨道上的移动体在同名同段上互斥——用于多前进线共用同一条返回/横移轨。
+    """
 
     kind: str = "ring"
     positions: tuple[str, ...] = ()
     edges: dict[str, float] = field(default_factory=dict)  # "A-B" -> 长度(米)
+    shared: bool = False  # True = 轨道段键全局共享（多轨同段互斥）
 
     def __post_init__(self) -> None:
         if self.kind != "ring":
@@ -326,6 +331,9 @@ class RunConfig:
         return out
 
     def segment_key(self, track: str, a: str, b: str) -> str:
+        td = self.tracks.get(track)
+        if td is not None and td.shared:
+            return f"{a}-{b}"  # 全局共享键：跨轨道互斥
         return f"{track}:{a}-{b}"
 
     def used_movers(self) -> list:
@@ -567,6 +575,7 @@ def _parse_tracks(raw: dict) -> dict:
             kind=td.get("kind", "ring"),
             positions=tuple(td.get("positions", [])),
             edges={str(k): float(v) for k, v in (td.get("edges") or {}).items()},
+            shared=bool(td.get("shared", False)),
         )
     return out
 
@@ -891,6 +900,8 @@ def _build_tracks_lines(tracks) -> list[str]:
               "# 相邻边长度（米）"]
         for k, v in td.edges.items():
             L.append(f'edges.{k!r} = {float(v)}')
+        if td.shared:
+            L.append("shared = true   # 轨道段键全局共享（多轨同段互斥，供共用返回/横移轨）")
         L.append("")
     return L
 

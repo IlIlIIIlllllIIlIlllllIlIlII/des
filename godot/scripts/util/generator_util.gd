@@ -97,6 +97,10 @@ static func _angular_sort_ids(layout: YardLayout, exclude: Array) -> Array:
 ## 龙门吊轨：节点 = 所服务站点（存梁台座/装车台/模板/养护棚/钢筋）投影到轨上的点；
 ##          轨道上只允许挂载 龙门吊 mover（其它资源不得挂龙门吊轨）。
 static func build_tracks_from_rails(layout: YardLayout) -> void:
+	# 台车轨道带 role（前进/返回）→ 跑道型闭环组装（N 前进 + 共享返回）
+	if has_raceway_roles(layout):
+		_build_raceway(layout)
+		return
 	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load"]
 	layout.tracks.clear()
 	layout.movers.clear()
@@ -179,6 +183,198 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		layout.mover_pools.erase("pallet")
 	else:
 		layout.mover_pools["pallet"] = pallets
+
+
+## v3.1：台车轨道为"跑道型闭环"——N 条前进线 + 1 条共享返回线，
+## 两端隐含横移（摆渡车/龙门吊式由是否用横移轨闭合判定，此处环上以端点直连表现）。
+## 各前进线=各一条 shared 环（共享返回段互斥），台车沿环单向流。
+static func has_raceway_roles(layout: YardLayout) -> bool:
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")).strip_edges() != "":
+			return true
+	return false
+
+
+static func _build_raceway(layout: YardLayout) -> void:
+	# 多条前进线 + 1 返回线，折叠为**一条共享闭环**：正向各站 + 返回各站(反向) + 两端闭环。
+	# N 台台座作为同环上的 mover（池派工），返回/换向段天然共享、死头腿沿返程走。
+	layout.tracks.clear()
+	layout.movers.clear()
+	layout.mover_pools.clear()
+	var fwd_rids: Array = []
+	var ret_id := ""
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet":
+			continue
+		var role := str(rd.get("role", ""))
+		if role == "forward":
+			fwd_rids.append(str(rd.get("id", "")))
+		elif role == "return":
+			ret_id = str(rd.get("id", ""))
+	var positions: Array = []
+	var pts: Array = []
+	for rid in fwd_rids:
+		var sts := _rail_stations_by_offset(layout, rid)
+		for i in sts.size():
+			var sd := sts[i] as StationDef
+			positions.append(sd.id)
+			pts.append(sd.pos_px)
+	if ret_id != "":
+		var ret := _rail_stations_by_offset(layout, ret_id)
+		for i in range(ret.size() - 1, -1, -1):
+			var sd := ret[i] as StationDef
+			positions.append(sd.id)
+			pts.append(sd.pos_px)
+	if positions.size() < 3:
+		return
+	var edg := {}
+	for i in positions.size():
+		var a := str(positions[i])
+		var b := str(positions[(i + 1) % positions.size()])
+		edg["%s-%s" % [a, b]] = (pts[i] as Vector2).distance_to(pts[(i + 1) % pts.size()] as Vector2) * layout.scale_m_per_px
+	var ring_id := "pallet_raceway"
+	layout.tracks.append({"id": ring_id, "kind": "ring", "order": positions, "edges": edg})
+	var start := str(positions[0])
+	for rid in fwd_rids:
+		var sts := _rail_stations_by_offset(layout, rid)
+		for i in sts.size():
+			var sd := sts[i] as StationDef
+			if sd.type == "pallet":
+				layout.movers.append({
+					"id": sd.id, "kind": "pallet", "track": ring_id, "start": start,
+					"speed_mps": float(sd.params.get("speed_mps", 1.0)),
+				})
+	_build_non_pallet_rings(layout)  # 最后：龙门吊轨（此时前进/返回线站点坐标已落实，投影准确）
+	# 移动体池
+	var pallets: Array = []
+	for m in layout.movers:
+		if str((m as Dictionary).get("kind", "")) == "pallet":
+			pallets.append(str((m as Dictionary).get("id", "")))
+	if pallets.is_empty():
+		layout.mover_pools.erase("pallet")
+	else:
+		layout.mover_pools["pallet"] = pallets
+
+
+static func _build_one_raceway_ring(layout: YardLayout, fwd_rid: String, ret_rid: String) -> void:
+	var fwd := _rail_stations_by_offset(layout, fwd_rid)
+	var ret := _rail_stations_by_offset(layout, ret_rid)
+	if fwd.size() < 2:
+		return
+	var ring_id := "pallet_ring_" + fwd_rid
+	var positions: Array = []
+	var pts: Array = []
+	for sd in fwd:
+		positions.append(sd.id)
+		pts.append((sd as StationDef).pos_px)
+	for i in range(ret.size() - 1, -1, -1):
+		var sd := ret[i] as StationDef
+		positions.append(sd.id)
+		pts.append(sd.pos_px)
+	if positions.size() < 3:
+		return
+	var edges := {}
+	for i in positions.size():
+		var a := str(positions[i])
+		var b := str(positions[(i + 1) % positions.size()])
+		var d := (pts[i] as Vector2).distance_to(pts[(i + 1) % pts.size()] as Vector2)
+		edges["%s-%s" % [a, b]] = d * layout.scale_m_per_px
+	layout.tracks.append({"id": ring_id, "kind": "ring", "order": positions, "edges": edges, "shared": true})
+	for sd in fwd:
+		var sdf := sd as StationDef
+		if sdf.type == "pallet":
+			layout.movers.append({
+				"id": sdf.id, "kind": "pallet", "track": ring_id,
+				"start": str(fwd[0].id),
+				"speed_mps": float(sdf.params.get("speed_mps", 1.0)),
+			})
+
+
+static func _build_non_pallet_rings(layout: YardLayout) -> void:
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load"]
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "gantry":
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		var dir := (p1 - p0).normalized()
+		var rail_len_px := p0.distance_to(p1)
+		var rid := str(rd.get("id", "rail"))
+		var entries: Array = []
+		for sd1 in layout.stations:
+			var sd := sd1 as StationDef
+			if sd.rail == rid and sd.type == "mover":
+				sd.pos_px = p0 + dir * (sd.offset_m / layout.scale_m_per_px)
+			if sd.rail == rid and sd.type != "mover":
+				continue
+			if sd.type not in SERVED:
+				continue
+			var t := clampf((sd.pos_px - p0).dot(dir) / max(rail_len_px, 1e-6), 0.0, 1.0)
+			entries.append({"id": sd.id, "offs": t * rail_len_px * layout.scale_m_per_px})
+		entries.sort_custom(func(a, b): return float(a["offs"]) < float(b["offs"]))
+		# 多条线同型工位投影到同一 offset → 去重，避免零长边
+		var dedup: Array = []
+		for e in entries:
+			if dedup.is_empty() or absf(float(e["offs"]) - float((dedup[dedup.size() - 1] as Dictionary)["offs"])) > 1e-6:
+				dedup.append(e)
+		entries = dedup
+		if entries.size() < 2:
+			continue
+		var positions: Array = []
+		var edg := {}
+		var prev_off := 0.0
+		for i in entries.size():
+			positions.append(str(entries[i]["id"]))
+			if i > 0:
+				edg["%s-%s" % [str(entries[i - 1]["id"]), str(entries[i]["id"])]] = \
+					absf(float(entries[i]["offs"]) - float(entries[i - 1]["offs"]))
+		var last := str(entries[entries.size() - 1]["id"])
+		positions.append(last + "_r")
+		edg["%s-%s" % [last, last + "_r"]] = 1.0
+		for i in range(entries.size() - 2, -1, -1):
+			var a := str(entries[i + 1]["id"]) + "_r"
+			var b := str(entries[i]["id"]) + "_r"
+			positions.append(b)
+			edg["%s-%s" % [a, b]] = absf(float(entries[i + 1]["offs"]) - float(entries[i]["offs"]))
+		var first := str(entries[0]["id"])
+		edg["%s-%s" % [first + "_r", first]] = 1.0
+		layout.tracks.append({"id": rid + "_loop", "kind": "ring", "order": positions, "edges": edg})
+		for sd1 in layout.stations:
+			var sd := sd1 as StationDef
+			if sd.rail != rid or sd.type != "mover":
+				continue
+			layout.movers.append({
+				"id": sd.id, "kind": "gantry", "track": rid + "_loop", "start": first,
+				"speed_mps": float(sd.params.get("speed_mps", 0.5)),
+			})
+
+
+static func _rail_stations_by_offset(layout: YardLayout, rid: String) -> Array:
+	var out: Array = []
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) != rid:
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		var dir := (p1 - p0).normalized()
+		for sd1 in layout.stations:
+			var sd := sd1 as StationDef
+			if sd.rail != rid:
+				continue
+			sd.pos_px = p0 + dir * (sd.offset_m / layout.scale_m_per_px)
+			out.append(sd)
+		out.sort_custom(func(a, b): return (a as StationDef).offset_m < (b as StationDef).offset_m)
+	return out
 
 
 static func _offdiff(onrail: Array, i: int, j: int) -> float:

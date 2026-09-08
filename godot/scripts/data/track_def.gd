@@ -5,6 +5,7 @@ extends RefCounted
 var kind: String = "ring"
 var positions: Array[String] = []      # 顺时针命名节点
 var edges: Dictionary = {}             # "a-b" -> float(米)；含末→首
+var shared := false                    # 轨道段键全局共享（多轨同段互斥 = 共用返回/横移轨）
 
 
 ## 所有相邻节点对（含末→首）。缺边时 len = -1（供校验）
@@ -25,12 +26,14 @@ func _seg_key(a: String, b: String) -> String:
 
 
 func to_dict() -> Dictionary:
-	return {"kind": kind, "positions": positions.duplicate(), "edges": edges.duplicate(true)}
+	return {"kind": kind, "positions": positions.duplicate(), "edges": edges.duplicate(true),
+			"shared": shared}
 
 
 static func from_dict(d: Dictionary) -> TrackDef:
 	var t := TrackDef.new()
 	t.kind = str(d.get("kind", "ring"))
+	t.shared = bool(d.get("shared", false))
 	var pos: Variant = d.get("positions", [])
 	if pos is Array:
 		for e in (pos as Array):

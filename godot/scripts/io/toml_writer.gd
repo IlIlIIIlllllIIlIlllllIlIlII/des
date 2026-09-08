@@ -237,6 +237,8 @@ static func _tracks_lines(tracks: Dictionary) -> Array:
 		L.append("# 相邻边长度（米）")
 		for k in td.edges:
 			L.append("edges.%s = %s" % [repr_str(str(k)), repr_float(float(td.edges[k]))])
+		if td.shared:
+			L.append("shared = true   # 轨道段键全局共享（多轨同段互斥，供共用返回/横移轨）")
 		L.append("")
 	return L
 

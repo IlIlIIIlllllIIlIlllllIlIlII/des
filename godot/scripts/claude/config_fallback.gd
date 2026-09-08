@@ -165,6 +165,7 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 		var tname := str(tdict.get("id", "ring"))
 		var td := TrackDef.new()
 		td.kind = str(tdict.get("kind", "ring"))
+		td.shared = bool(tdict.get("shared", false))  # 跑道环 shared → 段键全局互斥
 		var order: Array = tdict.get("order", [])
 		for o in order:
 			td.positions.append(str(o))
