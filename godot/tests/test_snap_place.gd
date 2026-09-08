@@ -25,11 +25,28 @@ func _initialize() -> void:
 	var sc: StationDef = layout.stations[layout.stations.size() - 1]
 	_expect(sc.rail == "pallet_line", "养护棚(cure)应吸附到 pallet_line，实际 %s" % sc.rail)
 
-	# 2) 不吸附资源（存梁胎架）放在轨道上 → 自动推离
-	editor.call("_place_template", {"type": "storage", "label": "存梁胎架", "cap": 1}, Vector2(470, 330))
+	# 2) 不吸附资源（存梁台座）放在轨道上 → 自动推离
+	editor.call("_place_template", {"type": "storage", "label": "存梁台座", "cap": 1}, Vector2(470, 330))
 	var s2: StationDef = layout.stations[layout.stations.size() - 1]
-	_expect(s2.rail == "", "存梁胎架不应挂轨")
-	_expect(s2.pos_px.y != 330.0, "存梁胎架自动被推离轨道（y≠330）")
+	_expect(s2.rail == "", "存梁台座不应挂轨")
+	_expect(s2.pos_px.y != 330.0, "存梁台座自动被推离轨道（y≠330）")
+
+	# ③ 存梁矩阵：3×2 铺 6 个存梁台座
+	var before_s := layout.stations.size()
+	(editor.get("_matrix_rows") as SpinBox).value = 3
+	(editor.get("_matrix_cols") as SpinBox).value = 2
+	editor.call("_place_storage_matrix", Vector2(200, 520))
+	_expect(layout.stations.size() == before_s + 6, "存梁矩阵铺 6 个，实际 +%d" % (layout.stations.size() - before_s))
+
+	# ④ 铺轨：拖两终点生成新轨（kind 由当前选择决定）
+	var before_r := layout.rails.size()
+	editor.set("_rail_kind", "gantry")
+	editor.set("_rail_draw_from", Vector2(60, 60))  # 应用里由"按下"设置起点，测试直接补
+	editor.call("_finish_rail", Vector2(900, 60))
+	_expect(layout.rails.size() == before_r + 1, "铺轨后 rails +1")
+	if layout.rails.size() > before_r:
+		_expect(str((layout.rails[layout.rails.size() - 1] as Dictionary).get("kind", "")) == "gantry", "新轨类型 gantry")
+		_expect(float((layout.rails[layout.rails.size() - 1] as Dictionary).get("gauge_m", 0)) == 3.0, "龙门吊轨默认轨距 3m")
 
 	if _fails.is_empty():
 		printerr("SNAP PLACE OK")

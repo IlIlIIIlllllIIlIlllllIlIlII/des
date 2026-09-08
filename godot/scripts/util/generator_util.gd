@@ -94,7 +94,7 @@ static func _angular_sort_ids(layout: YardLayout, exclude: Array) -> Array:
 
 ## v3：由直线轨（rails）推导 DES 轨（每轨=折返闭环），并派生 movers 与移动体池。
 ## 台车轨：节点 = 挂在该轨上的站（模板/养护棚…，沿 offset）；可挂 移动台座/模板/养护棚。
-## 龙门吊轨：节点 = 所服务站点（存梁胎架/装车台/模板/养护棚/钢筋）投影到轨上的点；
+## 龙门吊轨：节点 = 所服务站点（存梁台座/装车台/模板/养护棚/钢筋）投影到轨上的点；
 ##          轨道上只允许挂载 龙门吊 mover（其它资源不得挂龙门吊轨）。
 static func build_tracks_from_rails(layout: YardLayout) -> void:
 	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load"]

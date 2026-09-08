@@ -4,14 +4,14 @@ extends Control
 
 # 模板资源（浇筑/张拉/压浆不在编辑器出现：浇筑是工序、张/压为自由移动设备，
 # 均由生产 toml 自动加入，回放时以设备面板显示）
-# 每个资源 = 1 个单位：数量 = 画布上放置的个数（存梁胎架用 n×m 矩阵批量铺）
+# 每个资源 = 1 个单位：数量 = 画布上放置的个数（存梁台座用 n×m 矩阵批量铺）
+# 说明：制梁台座由"移动台座"承担（梁在移动台座上制梁），不再单列，避免重复。
 const TEMPLATES := [
-	{"type": "bed", "label": "制梁台座", "cap": 1},
 	{"type": "form", "label": "模板", "cap": 1},
 	{"type": "jigs", "label": "胎架", "cap": 1},
 	{"type": "rebar", "label": "钢筋加工", "cap": 1},
 	{"type": "cure", "label": "养护棚", "cap": 1},
-	{"type": "storage", "label": "存梁胎架", "cap": 1},
+	{"type": "storage", "label": "存梁台座", "cap": 1},
 	{"type": "truck", "label": "装车台", "cap": 1},
 	{"type": "mover", "label": "龙门吊", "cap": 1},
 	{"type": "pallet", "label": "移动台座", "cap": 1},
@@ -51,6 +51,19 @@ var _drag_off := Vector2.ZERO
 var _drag_rail: Dictionary = {}
 var _drag_rail_anchor := Vector2.ZERO
 var _drag_rail_origin: Array = []
+
+# 铺轨 / 存梁矩阵工具
+var _rail_drawing := false
+var _rail_kind := "pallet"
+var _rail_draw_from := Vector2.ZERO
+var _rail_preview: Line2D
+var _matrix_arm := false
+var _rail_kind_opt: OptionButton
+var _matrix_rows: SpinBox
+var _matrix_cols: SpinBox
+var _rail_draw_btn: Button
+var _matrix_btn: Button
+var _mode_lbl: Label
 var _template_drag: Dictionary = {}
 var _ghost_snap_active := false
 var _ghost_snap_pos := Vector2.ZERO
@@ -90,12 +103,12 @@ func _make_default_layout() -> YardLayout:
 	_add_rail_station(l, "form", "form", "pallet_line", 0.0, 1, "模板")
 	_add_rail_station(l, "cure", "cure", "pallet_line", 300.0, 1, "养护棚")
 	# 单线独占：一条正向轨道只能有 1 台移动台座（5 线 = 5 条轨，各挂 1 台）
-	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 40.0, 1, "1#台车")
+	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 40.0, 1, "1#台座")
 	# 龙门吊轨：只挂龙门吊；其余资源场内自由/矩阵布置（gantry 轨道上不得挂载其它）
 	_add_rail_station(l, "gantry1", "mover", "gantry_line", 700.0, 1, "龙门吊", {"speed_mps": 0.5})
 	# 场内自由布置（不挂任何轨道）
 	_add_free(l, "rebar", "rebar", Vector2(260, 220), "钢筋加工")
-	_add_free(l, "storage", "storage", Vector2(520, 220), "存梁胎架")
+	_add_free(l, "storage", "storage", Vector2(520, 220), "存梁台座")
 	_add_free(l, "truck", "truck", Vector2(740, 220), "装车台")
 	_add_free(l, "jigs", "jigs", Vector2(140, 220), "胎架")
 	# 默认需求
@@ -209,6 +222,33 @@ func _build_ui() -> void:
 	_scale_spin.value_changed.connect(_on_scale_changed)
 	toolbar.add_child(_scale_spin)
 	toolbar.add_child(_make_button("生成环线", _on_gen_ring))
+	_rail_kind_opt = OptionButton.new()
+	_rail_kind_opt.add_item("台车轨道")
+	_rail_kind_opt.add_item("龙门吊轨道")
+	_rail_kind_opt.selected = 0
+	_rail_kind_opt.item_selected.connect(_on_rail_kind_changed)
+	toolbar.add_child(_rail_kind_opt)
+	_rail_draw_btn = _make_button("铺轨", Callable())
+	_rail_draw_btn.toggle_mode = true
+	_rail_draw_btn.toggled.connect(_on_rail_draw_toggled)
+	toolbar.add_child(_rail_draw_btn)
+	var ml := Label.new()
+	ml.text = "存梁矩阵"
+	toolbar.add_child(ml)
+	_matrix_rows = _make_spin(1, 20)
+	toolbar.add_child(_matrix_rows)
+	var mx := Label.new()
+	mx.text = "×"
+	toolbar.add_child(mx)
+	_matrix_cols = _make_spin(1, 40)
+	toolbar.add_child(_matrix_cols)
+	_matrix_btn = _make_button("存梁矩阵", Callable())
+	_matrix_btn.toggle_mode = true
+	_matrix_btn.toggled.connect(_on_matrix_toggled)
+	toolbar.add_child(_matrix_btn)
+	_mode_lbl = Label.new()
+	_mode_lbl.add_theme_font_size_override("font_size", 13)
+	toolbar.add_child(_mode_lbl)
 	toolbar.add_child(_make_button("保存布局", _on_save))
 	toolbar.add_child(_make_button("载入布局", _on_load))
 	toolbar.add_child(_make_button("AI 对话生成配置 ▶", _on_generate))
@@ -272,6 +312,11 @@ func _build_ui() -> void:
 	_ghost = GhostRect.new()
 	_ghost.visible = false
 	_world.add_child(_ghost)
+	_rail_preview = Line2D.new()
+	_rail_preview.width = 3.0
+	_rail_preview.default_color = Color(0.95, 0.9, 0.35, 0.9)
+	_rail_preview.visible = false
+	_world.add_child(_rail_preview)
 	_overlay = Control.new()
 	_overlay.name = "CanvasOverlay"
 	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -326,6 +371,105 @@ func _make_button(text: String, cb: Callable) -> Button:
 	b.flat = false
 	b.pressed.connect(cb)
 	return b
+
+
+func _make_spin(min_v: float, max_v: float) -> SpinBox:
+	var s := SpinBox.new()
+	s.min_value = min_v
+	s.max_value = max_v
+	s.value = 1.0
+	s.custom_minimum_size = Vector2(58, 0)
+	return s
+
+
+func _on_rail_kind_changed(idx: int) -> void:
+	_rail_kind = "gantry" if idx == 1 else "pallet"
+
+
+func _on_rail_draw_toggled(pressed: bool) -> void:
+	_rail_drawing = pressed
+	if pressed:
+		_matrix_arm = false
+		_matrix_btn.set_pressed_no_signal(false)
+		_set_mode("铺轨：在画布上按下拖动、松开生成 %s（右键取消）" % ("龙门吊轨" if _rail_kind == "gantry" else "台车轨"), Color(1, 0.9, 0.4))
+	else:
+		_rail_preview.visible = false
+		_set_mode()
+
+
+func _on_matrix_toggled(pressed: bool) -> void:
+	_matrix_arm = pressed
+	if pressed:
+		_rail_drawing = false
+		_rail_draw_btn.set_pressed_no_signal(false)
+		_rail_preview.visible = false
+		_set_mode("存梁矩阵：点击画布左上角布置 %d×%d 存梁台座" % [int(_matrix_rows.value), int(_matrix_cols.value)], Color(0.6, 1, 0.7))
+	else:
+		_set_mode()
+
+
+func _set_mode(text: String = "", color := Color.WHITE) -> void:
+	if _mode_lbl != null:
+		_mode_lbl.text = text
+		_mode_lbl.visible = text != ""
+		_mode_lbl.add_theme_color_override("font_color", color)
+
+
+func _finish_rail(world: Vector2) -> void:
+	if _rail_draw_from.distance_to(world) < 8.0:
+		_rail_preview.visible = false
+		_rail_drawing = false
+		return
+	var kind := _rail_kind
+	var base := "gantry_line" if kind == "gantry" else "pallet_line"
+	var id := _unique_rail_id(base)
+	_layout.rails.append({"id": id, "kind": kind,
+		"gauge_m": 3.0 if kind == "gantry" else 1.0,
+		"ends": [[_rail_draw_from.x, _rail_draw_from.y], [world.x, world.y]]})
+	_rail_preview.visible = false
+	_rail_drawing = false
+	_rebuild_tracks()
+	_rail_draw_btn.set_pressed_no_signal(false)
+	_set_mode()
+	_show_toast("已铺设 %s「%s」" % ["龙门吊轨" if kind == "gantry" else "台车轨", id])
+
+
+func _unique_rail_id(base: String) -> String:
+	var used := {}
+	for r in _layout.rails:
+		used[str((r as Dictionary).get("id", ""))] = true
+	var i := 1
+	var candidate := base
+	while used.has(candidate):
+		i += 1
+		candidate = "%s%d" % [base, i]
+	return candidate
+
+
+func _place_storage_matrix(origin: Vector2) -> void:
+	var rows := int(_matrix_rows.value)
+	var cols := int(_matrix_cols.value)
+	if rows < 1 or cols < 1:
+		return
+	var plan := _default_plan("storage")
+	var step := Vector2(plan.x * 12.0 + 12.0, plan.y * 12.0 + 12.0)  # 显示=12px/米 + 间隙
+	for r in rows:
+		for c in cols:
+			var sd := StationDef.new()
+			sd.id = _unique_id("storage")
+			sd.type = "storage"
+			sd.capacity = 1
+			sd.label = "存梁台座"
+			sd.pos_px = origin + Vector2(c * step.x, r * step.y)
+			sd.plan_w_m = plan.x
+			sd.plan_d_m = plan.y
+			_layout.stations.append(sd)
+			var node := StationNode.new()
+			node.setup(sd, _layout.scale_m_per_px)
+			node.pick_requested.connect(_on_station_pick)
+			_stations_layer.add_child(node)
+	_show_toast("已布置 %d×%d 个存梁台座" % [rows, cols])
+	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
 
 
 func _make_template_button(t: Dictionary) -> Button:
@@ -745,11 +889,39 @@ func _unhandled_input(event: InputEvent) -> void:
 func _on_canvas_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		_mouse_world = _world.get_canvas_transform().affine_inverse() * event.position
+		if _rail_drawing and _rail_preview != null:
+			_rail_preview.points = PackedVector2Array([_rail_draw_from, _mouse_world])
 		return
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
 	var world := _world.get_canvas_transform().affine_inverse() * mb.position
+
+	# 铺轨模式：按下→拖动→松开生成新轨；右键取消
+	if _rail_drawing:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				_rail_draw_from = world
+				_rail_preview.visible = true
+				_rail_preview.points = PackedVector2Array([world, world])
+			else:
+				_finish_rail(world)
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_rail_drawing = false
+			_rail_preview.visible = false
+			_rail_draw_btn.set_pressed_no_signal(false)
+			_set_mode()
+		return
+
+	# 存梁矩阵模式：点击画布左上角开始铺矩阵
+	if _matrix_arm:
+		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+			_matrix_arm = false
+			_place_storage_matrix(world)
+			_matrix_btn.set_pressed_no_signal(false)
+			_set_mode()
+		return
+
 	if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 		_zoom(1.12)
 	elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
@@ -916,7 +1088,7 @@ func _rebuild_inspector() -> void:
 	_inspector_box.add_child(id_edit)
 
 	var note := Label.new()
-	note.text = "每个资源 = 1 个单位；数量 = 画布上放置的个数（存梁胎架用矩阵批量铺）"
+	note.text = "每个资源 = 1 个单位；数量 = 画布上放置的个数（存梁台座用矩阵批量铺）"
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
 	note.add_theme_font_size_override("font_size", 12)
