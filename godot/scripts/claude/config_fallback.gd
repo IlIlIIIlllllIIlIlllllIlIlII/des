@@ -1,0 +1,500 @@
+class_name ConfigFallback
+extends RefCounted
+## 确定性兜底配置生成：布局 → scenario/process/demand 三份 TOML 文本。
+## 用途：无 API Key / AI 失败 / 首次空对话时的"对话起点"；同样可试运行验证。
+## 工序链模板参考 config/demo_ring/process.toml 的 B32 全链，按布局节点/资源自适应裁剪。
+
+
+## 返回 { "scenario": String, "process": String, "demand": String, "warnings": PackedStringArray }
+static func build(layout: YardLayout) -> Dictionary:
+	var warnings: Array = []
+	var sc := _build_scenario(layout, warnings)
+	var cfg := _build_runconfig(layout, warnings)
+	var demand := _build_demand(layout)
+	var scenario_toml := TomlWriter.write_scenario(sc, false)
+	var process_toml := TomlWriter.write_process(cfg)
+	var demand_toml := TomlWriter.write_demand(demand, sc.install_start, sc.install_per_day)
+	return {
+		"scenario": scenario_toml,
+		"process": process_toml,
+		"demand": demand_toml,
+		"warnings": warnings,
+	}
+
+
+static func build_and_save(layout: YardLayout, out_dir: String) -> Dictionary:
+	var res := build(layout)
+	DirAccess.make_dir_recursive_absolute(out_dir)
+	var errs: PackedStringArray = []
+	errs.append(str(_write_file(out_dir.path_join("scenario.toml"), res["scenario"])))
+	errs.append(str(_write_file(out_dir.path_join("process.toml"), res["process"])))
+	errs.append(str(_write_file(out_dir.path_join("demand.toml"), res["demand"])))
+	var any_err := ""
+	for e in errs:
+		if str(e) != "0":
+			any_err += str(e) + " "
+	res["save_errors"] = any_err.strip_edges()
+	return res
+
+
+static func _write_file(path: String, text: String) -> Error:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error()
+	f.store_string(text)
+	f.close()
+	return OK
+
+
+# ---------------------------------------------------------------------------
+# scenario
+# ---------------------------------------------------------------------------
+
+static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioParams:
+	var ov := layout.scenario_overrides()
+	var s := ScenarioParams.new()
+	if layout.name != "":
+		s.name = layout.name
+	s.replications = 1
+	s.collect_detail = true
+	s.debug = true
+	s.truck_out = _has_type(layout, "truck")
+	# 平铺容量
+	if layout.mover_pools.has("pallet"):
+		var pool := layout.mover_pools["pallet"] as Array
+		# 台车槽位 = 台车数；且每条线独占一套模板/浇筑/张拉/压浆/养护（容量=线数）
+		s.beds = pool.size()
+		s.form_sets = pool.size()
+		s.concrete_placers = pool.size()
+		s.tension_jacks = pool.size()
+		s.grout_machines = pool.size()
+		s.extra_resources["curing_shed"] = pool.size()
+		s.resource_labels["curing_shed"] = "蒸汽养护棚"
+		s.resource_labels_short["curing_shed"] = "养护"
+	elif ov.has("beds"):
+		s.beds = int(ov["beds"])
+	if ov.has("storage_capacity"): s.storage_capacity = int(ov["storage_capacity"])
+	if ov.has("rebar_stations"): s.rebar_stations = int(ov["rebar_stations"])
+	if ov.has("form_sets"): s.form_sets = int(ov["form_sets"])
+	if ov.has("concrete_placers"): s.concrete_placers = int(ov["concrete_placers"])
+	if ov.has("tension_jacks"): s.tension_jacks = int(ov["tension_jacks"])
+	if ov.has("grout_machines"): s.grout_machines = int(ov["grout_machines"])
+	if ov.has("gantry_cranes"): s.gantry_cranes = int(ov["gantry_cranes"])
+	# 自定义资源 + 中文名
+	for k in ov:
+		var ks := str(k)
+		if not ks.begins_with("resources."):
+			continue
+		var rk := ks.trim_prefix("resources.")
+		s.extra_resources[rk] = int(ov[k])
+		if not s.resource_labels.has(rk):
+			s.resource_labels[rk] = _default_label(rk)
+		if not s.resource_labels_short.has(rk):
+			s.resource_labels_short[rk] = _default_label_short(rk)
+	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
+	_ensure_extra(s, warnings, "top_jig")
+	_ensure_extra(s, warnings, "bottom_jig")
+	_ensure_extra(s, warnings, "curing_shed")
+	_ensure_extra(s, warnings, "rebar_crew")
+	return s
+
+
+static func _ensure_extra(s: ScenarioParams, warnings: Array, key: String) -> void:
+	if not s.extra_resources.has(key):
+		s.extra_resources[key] = 1
+		warnings.append("布局缺少资源「%s」，兜底模板补默认容量 1（可回布局/对话调整）" % key)
+		if not s.resource_labels.has(key):
+			s.resource_labels[key] = _default_label(key)
+		if not s.resource_labels_short.has(key):
+			s.resource_labels_short[key] = _default_label_short(key)
+
+
+static func _default_label(rk: String) -> String:
+	match rk:
+		"top_jig": return "顶板胎架"
+		"bottom_jig": return "底腹板胎架"
+		"curing_shed": return "蒸汽养护棚"
+		"rebar_crew": return "钢筋绑扎班组"
+	return rk
+
+
+static func _default_label_short(rk: String) -> String:
+	match rk:
+		"top_jig": return "顶板"
+		"bottom_jig": return "底腹板"
+		"curing_shed": return "养护"
+		"rebar_crew": return "班组"
+	return rk
+
+
+# ---------------------------------------------------------------------------
+# process / tracks / movers
+# ---------------------------------------------------------------------------
+
+static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
+	var cfg := RunConfig.new()
+	var ov := layout.scenario_overrides()
+	var has_jigs: bool = ov.has("resources.top_jig")
+	var has_rebar: bool = ov.has("rebar_stations")
+	var has_storage: bool = ov.has("storage_capacity")
+	var has_truck: bool = _has_type(layout, "truck")
+	var has_curing: bool = ov.has("resources.curing_shed")
+	var has_mover: bool = not layout.movers.is_empty()
+	if not has_mover:
+		warnings.append("布局无龙门吊：兜底跳过移梁/move 步骤（用 gantry 池代替）")
+	var has_pallet: bool = layout.mover_pools.has("pallet") \
+		and not (layout.mover_pools["pallet"] as Array).is_empty()
+	var nmap := _node_map(layout)
+
+	cfg.routes.clear()
+	if has_pallet:
+		# 移动台座流水线：hold 胎架 → pallet 池登车 → 模/浇/养/张压 → 龙门吊卸到存梁
+		cfg.routes["B32"] = _build_pallet_route(layout, nmap, has_jigs, has_rebar,
+			has_storage, has_truck, has_curing, has_mover, warnings)
+	else:
+		cfg.routes["B32"] = _build_route(layout, nmap, has_jigs, has_rebar, has_storage,
+			has_truck, has_curing, has_mover, warnings)
+
+	# 并行子路线
+	if has_jigs:
+		cfg.parallel["B32"] = _build_parallel(layout)
+
+	# 轨道（v2：layout.tracks[] 多条）
+	for t in layout.tracks:
+		var tdict := t as Dictionary
+		var tname := str(tdict.get("id", "ring"))
+		var td := TrackDef.new()
+		td.kind = str(tdict.get("kind", "ring"))
+		var order: Array = tdict.get("order", [])
+		for o in order:
+			td.positions.append(str(o))
+		td.edges = (tdict.get("edges", {}) as Dictionary).duplicate(true)
+		if not td.positions.is_empty():
+			cfg.tracks[tname] = td
+
+	# 移动体
+	for m in layout.movers:
+		var mm := m as Dictionary
+		var md := MoverDef.new()
+		md.track = str(mm.get("track", "gantry_ring"))
+		md.start = str(mm.get("start", _first_node(layout)))
+		md.speed = float(mm.get("speed_mps", 0.5))
+		cfg.movers[str(mm.get("id", "gantry1"))] = md
+	# 移动体池（前端产出，后端解析）
+	for pool_name in layout.mover_pools:
+		cfg.mover_pools[pool_name] = (layout.mover_pools[pool_name] as Array).duplicate()
+	# 把模板里非池的 move 步（龙门吊）统一为实际龙门吊 id
+	var gantry_id := _gantry_id(layout)
+	if gantry_id != "":
+		_remap_mover(cfg, gantry_id)
+	return cfg
+
+
+static func _build_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool, has_rebar: bool,
+		has_storage: bool, has_truck: bool, has_curing: bool, has_mover: bool,
+		warnings: Array) -> Array:
+	var steps: Array = []
+
+	# 1) 绑扎阶段
+	if has_jigs and has_rebar:
+		var fork := RouteStep.new()
+		fork.name = "rebar_parallel"
+		fork.parallel = ["bind_top", "bind_bottom"]
+		steps.append(fork)
+		var hj := RouteStep.new()
+		hj.name = "hold_jigs"
+		hj.acquire = ["top_jig", "bottom_jig"]
+		hj.hold = ["top_jig", "bottom_jig"]
+		steps.append(hj)
+		steps.append(_wait_bed_free())
+		if has_mover:
+			steps.append(_move_step("crane_to_bed", nmap["rebar"], nmap["bed"]))
+		var rj := RouteStep.new()
+		rj.name = "release_jigs"
+		rj.release = ["top_jig", "bottom_jig"]
+		steps.append(rj)
+	elif has_rebar:
+		var rb := RouteStep.new()
+		rb.name = "rebar_bind"
+		rb.process_time = [12.0, 16.0, 20.0]
+		rb.acquire = ["rebar_station"]
+		steps.append(rb)
+		steps.append(_wait_bed_free())
+		if has_mover:
+			steps.append(_move_step("crane_to_bed", nmap["rebar"], nmap["bed"]))
+	elif has_mover:
+		steps.append(_wait_bed_free())
+		steps.append(_move_step("crane_to_bed", nmap["rebar"], nmap["bed"]))
+	else:
+		steps.append(_wait_bed_free())
+
+	# 2) 制梁核心
+	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
+	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
+	var strip := _tri_step("strip", [6.0, 7.0, 8.0], [], [])
+	strip.release = ["form"]
+	steps.append(strip)
+	var cure := _fixed_step("cure", 72.0)
+	var ca: Array[String] = []
+	if has_curing: ca.append("curing_shed")
+	steps.append(_step_like(cure, ca, []))
+
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+
+	# 3) 移梁 / 存梁 / 装车
+	if has_mover and has_storage:
+		steps.append(_move_step("move", nmap["bed"], nmap["storage"]))
+	var ps := RouteStep.new()
+	ps.name = "place_storage"
+	ps.acquire = ["storage"]
+	ps.hold = ["storage"]
+	ps.release = ["bed"]
+	steps.append(ps)
+	var wi := RouteStep.new()
+	wi.name = "wait_install"
+	if has_mover:
+		wi.wait_until = "install"
+	else:
+		wi.wait_free = "storage"
+	steps.append(wi)
+	var ls := RouteStep.new()
+	ls.name = "leave_storage"
+	ls.release = ["storage"]
+	steps.append(ls)
+	if has_mover and has_truck and has_storage:
+		steps.append(_move_step("to_truck", nmap["storage"], nmap["truck"]))
+	return steps
+
+
+static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool,
+		has_rebar: bool, has_storage: bool, has_truck: bool, has_curing: bool,
+		has_mover: bool, warnings: Array) -> Array:
+	"""移动台座流水线：hold 胎架 → pallet 池登车 → 沿正向线模/浇/养/张压 → 龙门吊卸到存梁。
+	台车折返由「池选车 + 从取件点的空驶腿」自动完成（取件点在起点时沿环折返）。"""
+	var steps: Array = []
+	var load_id := _station_id_by_type(layout, "load")
+	var form_id := _station_id_by_type(layout, "form")
+	var cure_id := _station_id_by_type(layout, "cure")
+	var storage_id := _station_id_by_type(layout, "storage")
+	var truck_id := _station_id_by_type(layout, "truck")
+	if form_id == "" or cure_id == "":
+		var order := _first_track_order(layout)
+		if form_id == "" and not order.is_empty():
+			form_id = str(order[0])  # 线首即模板（不再有独立"上骨架"节点）
+		if cure_id == "" and order.size() >= 2:
+			cure_id = str(order[1])
+	if load_id == "":
+		load_id = form_id
+	var gantry_id := _gantry_id(layout)
+	if gantry_id == "":
+		warnings.append("台车流水线缺龙门吊：无法卸到存梁/装车（请在布局放置龙门吊）")
+
+	# 1) 绑扎：hold 胎架，等台座（全占→胎架被占阻塞）
+	if has_jigs and has_rebar:
+		var fork := RouteStep.new()
+		fork.name = "rebar_parallel"
+		fork.parallel = ["bind_top", "bind_bottom"]
+		steps.append(fork)
+		var hj := RouteStep.new()
+		hj.name = "hold_jigs"
+		hj.acquire = ["top_jig", "bottom_jig"]
+		hj.hold = ["top_jig", "bottom_jig"]
+		steps.append(hj)
+	elif has_rebar:
+		var rb := RouteStep.new()
+		rb.name = "rebar_bind"
+		rb.process_time = [12.0, 16.0, 20.0]
+		rb.acquire = ["rebar_station"]
+		steps.append(rb)
+
+	# 2) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
+	if has_jigs:
+		var rj := RouteStep.new()
+		rj.name = "release_jigs"
+		rj.release = ["top_jig", "bottom_jig"]
+		steps.append(rj)
+	# 登车：bed = 台车槽位（容量=台车数）；全占时在此排队（阻塞累积）
+	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
+
+	# 3) pallet 池沿正向线走（线首==模板时无需登车移行）
+	if gantry_id != "" and load_id != form_id:
+		steps.append(_pool_move_step("pallet_to_form", load_id, form_id))
+	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
+	var strip := _tri_step("strip", [6.0, 7.0, 8.0], [], [])
+	strip.release = ["form"]
+	steps.append(strip)
+	if gantry_id != "":
+		steps.append(_pool_move_step("pallet_to_cure", form_id, cure_id))
+	var cure := _fixed_step("cure", 72.0)
+	var ca: Array[String] = []
+	if has_curing:
+		ca.append("curing_shed")
+	steps.append(_step_like(cure, ca, []))
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+
+	# 4) 龙门吊卸到存梁（到存梁后 bed 槽位在 place_storage 释放）
+	if gantry_id != "" and has_storage:
+		steps.append(_move_step("move", cure_id, storage_id))  # 「move」= 产成语义（入存梁区）
+	var ps := RouteStep.new()
+	ps.name = "place_storage"
+	ps.acquire = ["storage"]
+	ps.hold = ["storage"]
+	ps.release = ["bed"]
+	steps.append(ps)
+	if gantry_id != "":
+		var wi := RouteStep.new()
+		wi.name = "wait_install"
+		wi.wait_until = "install"
+		steps.append(wi)
+	var ls := RouteStep.new()
+	ls.name = "leave_storage"
+	ls.release = ["storage"]
+	steps.append(ls)
+	if gantry_id != "" and has_truck and has_storage:
+		steps.append(_move_step("to_truck", storage_id, truck_id))
+	return steps
+
+
+static func _pool_move_step(name: String, frm: String, to: String) -> RouteStep:
+	var mv := RouteStep.new()
+	mv.name = name
+	mv.move = {"mover": "pallet", "from": frm, "to": to}
+	return mv
+
+
+static func _station_id_by_type(layout: YardLayout, t: String) -> String:
+	for s in layout.stations:
+		if s.type == t:
+			return s.id
+	return ""
+
+
+static func _gantry_id(layout: YardLayout) -> String:
+	for m in layout.movers:
+		var md := m as Dictionary
+		if str(md.get("kind", "gantry")) == "gantry":
+			return str(md.get("id", ""))
+	return ""
+
+
+static func _build_parallel(layout: YardLayout) -> Dictionary:
+	var sub := {}
+	var top := RouteStep.new()
+	top.name = "bind_top"
+	top.process_time = [10.0, 12.0, 14.0]
+	top.acquire = ["top_jig", "rebar_crew"]
+	var bottom := RouteStep.new()
+	bottom.name = "bind_bottom"
+	bottom.process_time = [12.0, 16.0, 20.0]
+	bottom.acquire = ["bottom_jig", "rebar_crew"]
+	sub["bind_top"] = [top]
+	sub["bind_bottom"] = [bottom]
+	return sub
+
+
+# ---- 小构件 ----
+
+static func _wait_bed_free() -> RouteStep:
+	var wb := RouteStep.new()
+	wb.name = "wait_bed_free"
+	wb.wait_free = "bed"
+	return wb
+
+
+static func _move_step(name: String, frm: String, to: String) -> RouteStep:
+	var mv := RouteStep.new()
+	mv.name = name
+	mv.move = {"mover": "gantry1", "from": frm, "to": to}
+	return mv
+
+
+static func _acquire_hold_step(name: String, acquire: Array, hold: Array) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = name
+	r.acquire.assign(acquire)
+	r.hold.assign(hold)
+	return r
+
+
+static func _tri_step(name: String, tri: Array, acquire: Array, hold: Array) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = name
+	r.process_time = tri.duplicate()
+	r.acquire.assign(acquire)
+	r.hold.assign(hold)
+	return r
+
+
+static func _fixed_step(name: String, hours: float) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = name
+	r.process_time = hours
+	return r
+
+
+## RouteStep 无 with_release，这里返回持有 release 的副本（避免扩展类）
+static func _step_like(base: RouteStep, acquire: Array, held: Array) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = base.name
+	r.process_time = base.process_time
+	r.acquire.assign(acquire)
+	r.hold.assign(held)
+	return r
+
+
+static func _node_map(layout: YardLayout) -> Dictionary:
+	var m := {"rebar": "", "bed": "", "storage": "", "truck": ""}
+	for s in layout.stations:
+		var sd := s as StationDef
+		if m.has(sd.type):
+			m[sd.type] = sd.id
+	var order: Array = _first_track_order(layout)
+	var fallback := str(order[0]) if not order.is_empty() else ""
+	for k in m:
+		if str(m[k]) == "":
+			m[k] = fallback
+	return m
+
+
+static func _first_track_order(layout: YardLayout) -> Array:
+	if not layout.tracks.is_empty():
+		return (layout.tracks[0] as Dictionary).get("order", []) as Array
+	return []
+
+
+static func _first_node(layout: YardLayout) -> String:
+	var order := _first_track_order(layout)
+	return str(order[0]) if not order.is_empty() else ""
+
+
+static func _has_type(layout: YardLayout, t: String) -> bool:
+	for s in layout.stations:
+		if s.type == t:
+			return true
+	return false
+
+
+## 把全部非池 move 步骤里的 mover 名替换为布局实际龙门吊 id（池 move 保持池名）
+static func _remap_mover(cfg: RunConfig, mover_id: String) -> void:
+	for typ in cfg.routes:
+		for st0 in cfg.routes[typ]:
+			var st := st0 as RouteStep
+			if st.is_move() and not cfg.mover_pools.has(st.move.get("mover", "")):
+				st.move["mover"] = mover_id
+
+
+# ---------------------------------------------------------------------------
+# demand
+# ---------------------------------------------------------------------------
+
+static func _build_demand(layout: YardLayout) -> Array:
+	var rows: Array = []
+	for dr0 in layout.demand:
+		rows.append(dr0)
+	return rows

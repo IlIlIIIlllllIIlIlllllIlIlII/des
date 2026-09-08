@@ -1,0 +1,474 @@
+# 预制梁场仿真 — Godot 前端开发文档（活文档）
+
+> 本文件是 `des/godot/` Godot 前端的**开发蓝本与活文档**：实现按里程碑推进，本文件随实现同步更新。
+> 后端为同仓库 `E:\WorkingProject\des` 的 Python（SimPy）离散事件仿真包 `beamyard`。
+> 文档中标注【权威】的引用以后端源码为准，实现时以代码为准、本文为速查。
+
+---
+
+## 1. 背景与目标
+
+### 1.1 后端现状（必须理解的事实）
+- 纯 Python（SimPy）仿真包 `beamyard`，CLI：`python -m beamyard.main run ...`。
+- 配置为 **TOML 三件套**（也可合并为 `base.toml`）：
+  - `scenario.toml` — 资源容量 + 行为/统计参数；
+  - `process.toml` — 工序链 `[[routes.梁型]]` + `[[parallel.梁型.子名]]` + 轨道 `[tracks.*]` + 移动体 `[movers.*]`；
+  - `demand.toml` — 需求 `[[demand]]` + 可选 `[install]` 架梁节奏。
+- **后端没有 x/y 坐标**。场布是符号拓扑：
+  - 资源 = 整数容量（计数池）；
+  - 轨道（v1 仅环形 `ring`）= `positions`（命名节点，顺时针排列）+ `edges."A-B"`（相邻边米，**含末→首**）；
+  - 移动体（龙门吊）= `[movers.X]` 的 `track` / `start` / `speed`（米/秒）。
+- 复数配置键 → 单数工序资源键（`beds→bed`、`form_sets→form`、`storage_capacity→storage`、`gantry_cranes→gantry`、`rebar_stations→rebar_station`、`concrete_placers→concrete_placer`、`tension_jacks→tension_jack`、`grout_machines→grout_machine`）；`resources.*` 自定义资源键即工序里使用的代号。
+- 时间单位全为**小时**；只有 `speed` 是 m/s、`edges` 是米。
+- 后端已支持导出过程事件日志 `trace.json`（`--export-trace`，首个复现 rep0），README 明确"供游戏引擎渲染"。
+
+### 1.2 三大功能
+1. **拖拽快速布局（只承载"布局"）**：2D 画布拖拽摆场站/龙门吊、设每站容量，生成轨道环与规模参数 → 保存 `layout.json`。**只确定资源的位置与数量**；工艺流程/工艺参数不进入编辑器。
+2. **AI 对话确定工艺并形成配置（迭代闭环）**：多轮对话同 Claude 确定**工艺流程与工艺参数**（工序链、每步加工时间、并行/串行、资源占用规则、调度策略等），产出三份 TOML；**试运行**在后端真跑一遍验证配置，出错/不满意则**再对话修订**，直至满足用户要求后确认落盘。无 Key/失败时**确定性模板兜底**。
+3. **施工流程渲染**：Godot 内一键运行后端导出 trace.json → 按时间轴回放整个施工过程（梁体移运、龙门吊沿环移动、资源占用格、工序进度）。
+
+### 1.3 已定决策
+| 项 | 决策 |
+|---|---|
+| 渲染视角 | **2D 俯视图** |
+| 技术栈 | **Godot 4.x + 纯 GDScript**，无第三方插件 |
+| 配置生成 | **嵌入 Godot 的 Claude API**（用户自备 Anthropic API Key，存 `user://` 不进仓库）+ 确定性兜底 |
+| 前后端衔接 | **前端一键运行**（`OS.execute` 后台线程调用后端） |
+| 项目位置 | **`E:\WorkingProject\des\godot\`**（同仓库子目录） |
+| 坐标系 | 后端无坐标 → 前端 `layout.json` 提供坐标；生成的 TOML 仍为符号拓扑+米制边长 |
+| 拖拽范围 | **只做布局（位置+数量）**；工艺流程与工艺参数由 **AI 多轮对话**确定 |
+| 迭代闭环 | 对话生成 → **试运行**（真跑后端）→ 不满意再对话修订 → 满意后确认保存 |
+
+---
+
+## 2. 整体架构
+
+### 2.1 数据流
+
+```
+[布局编辑器 LayoutEditor]        拖拽摆站、设容量、生成环线；只确定资源位置+数量（+需求行）
+        │ save / load
+        ▼
+layout.json（坐标/容量/需求/scale，编辑器↔渲染器共用）─ 提供"布局硬约束"
+        │
+        ▼
+[生成对话框 GenerateDialog]  ◀──▶ Claude API 多轮对话（工艺流程/工艺参数，可一键带错修复）
+        │ 每轮产出三份 TOML ──暂存──▶ results/<name>/stage/
+        ▼
+[试运行 RunJob] python -m beamyard.main run ...（读 stage 三份文件，--out 同目录，--export-trace）
+        ▼ 展示 退出码 + report.txt + stderr 尾部 + trace 是否生成
+   退出码≠0 / 不满意 ──再对话（手动 或 一键"带错误修复"）──▶ 重新生成，回到上方
+        ▼ 用户满意
+确认保存 ──▶ config/<name>/（三份 TOML + layout.json 副本）
+        ▼ 可选
+[回放 TraceViewer] 读 trace.json(+layout.json) → 2D 场景 → 时间轴回放
+```
+
+### 2.2 模式与场景切换
+- 单一 Godot 工程，`Main.tscn` 为导航中枢：
+  - 布局编辑模式（默认）→ `scenes/editor/LayoutEditor.tscn`
+  - 生成对话框（对话 + 试运行 + 迭代闭环）→ `scenes/generate/GenerateDialog.tscn`
+  - 回放模式 → `scenes/viewer/TraceViewer.tscn`
+  - 设置 → `scenes/settings/SettingsDialog.tscn`
+- 跨场景共享状态放 Autoload：
+  - `AppState`（当前 `YardLayout`、最近配置目录、最近 trace 路径、模式切换请求）
+  - `KeyStore`（`user://settings.cfg`：API key / 模型 / python 路径 / open_console）
+  - `Jobs`（后台 OS.execute 任务轮询，发射 `job_finished(job)` 信号）
+
+### 2.3 目录结构（目标态）
+
+```
+godot/
+  project.godot
+  icon.svg
+  autoload/    app_state.gd / key_store.gd / jobs.gd
+  scenes/
+    main/        Main.tscn|.gd
+    settings/    SettingsDialog.tscn|.gd
+    editor/      LayoutEditor.tscn|.gd  station_node.gd palette_item.gd inspector_panel.gd
+    generate/    GenerateDialog.tscn|.gd
+    viewer/      TraceViewer.tscn|.gd  trace_doc.gd scene_builder.gd replay_controller.gd
+                 beam_sprite.gd mover_sprite.gd ring_track_draw.gd station_draw.gd
+  scripts/
+    data/      scenario_params.gd route_step.gd track_def.gd mover_def.gd
+               demand_row.gd run_config.gd yard_layout.gd layout_io.gd
+    io/        toml_writer.gd
+    trace/     trace_doc.gd
+    claude/    claude_client.gd prompt_builder.gd claude_io.gd config_fallback.gd
+    sim/       run_job.gd paths.gd
+    util/      cjk_theme.gd misc.gd
+  resources/
+    docs/      config_schema.md      # 蒸馏后的配置 schema（AI system prompt）
+    topics/    fallback_chain.json   # 确定性工序链模板
+    themes/    app_theme.tres        # SystemFont("Microsoft YaHei")
+  tests/       runner.gd（headless） test_toml_writer.gd 等
+```
+
+### 2.4 中文字体
+Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFont**（名字串 `Microsoft YaHei`，加后备 `SimHei/DengXian`），不打包字体文件。
+
+---
+
+## 3. `layout.json` schema（v1）
+
+编辑器模型 `YardLayout`（含 `StationDef`）的持久化格式。**坐标单位：`pos_px` 为编辑空间像素；世界/米制 = `pos_px × scale_m_per_px`。**
+
+```json
+{
+  "version": 1,
+  "name": "demo_ring",              // 方案名 == 配置目录名 config/<name>/
+  "scale_m_per_px": 2.0,
+  "stations": [
+    {"id": "rebar", "type": "rebar", "pos_px": [120, 340], "capacity": 2, "label": "钢筋加工区"},
+    {"id": "bed",   "type": "bed",   "pos_px": [420, 120], "capacity": 2, "label": "制梁台座"}
+  ],
+  "ring": {
+    "track": "ring",
+    "order": ["rebar", "bed", "storage", "truck"],
+    "edges": {"rebar-bed": 150.0, "bed-storage": 200.0, "storage-truck": 80.0, "truck-rebar": 180.0}
+  },
+  "movers": [{"id": "gantry1", "track": "ring", "start": "rebar", "speed_mps": 0.5}],
+  "demand": [{"beam_type": "B32", "qty": 3, "release_time": 0.0, "due_h": null, "install_h": 960.0, "beam_id": ""}],
+  "process_brief": "B32 箱梁：绑扎 12h，浇筑 5h，养护 72h，张拉压浆在移梁前完成"
+}
+```
+
+字段约定：
+- `stations[].id`：蛇形命名，**即轨道位置名**（`positions` 元素）。`type` ∈ `bed|jigs|rebar|curing|storage|truck|mover|equipment`。
+- `ring.edges` 键形如 `"a-b"`，相邻节点（含末→首）各 1 条。导出的 `positions` 用 `ring.order`；`edges` 值 = 两点像素距离 × `scale_m_per_px`。
+
+### 3.1 场站类型 → 场景容量映射（生成 scenario.toml 用）
+| 场站 type | 生成的 scenario 键 | 说明 |
+|---|---|---|
+| `bed` | `beds` | 制梁台座数（常为瓶颈） |
+| `storage` | `storage_capacity` | 存梁台位数 |
+| `rebar` | `rebar_stations` | 钢筋加工区工位（另生成 `resources.rebar_crew`，capacity=rebar 站 capacity） |
+| `jigs` | `resources.bottom_jig` / `resources.top_jig` | 底腹板/顶板胎架（各 = capacity；`rebar_crew` 由 rebar 站负责） |
+| `curing` | `resources.curing_shed` | 蒸汽养护棚 |
+| `equipment` | `form_sets` / `concrete_placers` / `tension_jacks` / `grout_machines` | 一组独立 SpinBox 设值 |
+| `mover` | `gantry_cranes`（=0）且写 `[movers.X]` | 有龙门吊时走显式 mover；`gantry_cranes` 池置 0 |
+| （无 mover） | `gantry_cranes = N` | 兜底工序用抽象 `gantry` 池 |
+
+自定义资源中文名（`resource_labels`/`resource_labels_short`）在生成时一并输出（默认名见 `resources.label`）。
+
+---
+
+## 3A. 轨道优先编辑器模型（v3，用户确定）
+
+### 现场模型
+- 龙门吊轨道与台车轨道都是**真实的直线轨道**（不是折线多边形）；环形梁场 = 多段直线轨拼接成环，龙门吊工位确定。
+- **轨道是基本单位**：台座、模板、养护棚、存梁台座都**依附在轨道上**；胎架自由摆放。
+- 资源 = **一个个实体单位**（容量 = N → 画/放 N 个对象，不写"节点容量 N"）。
+
+### 编辑器交互（v3）
+| 元素 | 交互 |
+|---|---|
+| 直线轨道 | 专用"轨道"工具：拖两端点生成一段真实铁轨（双线+枕木视觉）；可拼环/拉直线。**龙门吊轨道与台车轨道都是"先铺轨"** |
+| 移动台座 / 模板 / 养护棚 | **点击轨道添加**，位置沿轨（offset）；**一个正向轨道各限 1 个**（校验）；台车=沿该轨的移动体 |
+| 存梁台座 | **n×m 矩阵输入**批量铺网格，每个是独立实体可单独选中 |
+| 胎架 | 自由拖放（不依附轨道） |
+| 龙门吊 | **先铺龙门吊轨道 → 再在轨道上放置龙门吊移动体**（位置/速度可调；可多台） |
+| 台车返回 | **同线折返**（v3 实现）；真·共用回环仍记 TODO |
+
+**v3 编辑器数据流（轨道优先）**：`rails[]`（直线轨道，kind=gantry/pallet）为唯一几何权威 →
+站点挂在 rail+offset 上（台座/模板/养护/台车/龙门吊=移动体附轨）→ `build_tracks_from_rails()`
+推导出 DES 的 `tracks[]`（龙门吊环=多段 gantry rail 拼合；台车正线=折叠环）→ 连同 mover_pools
+交给兜底/ AI 生成配置。
+
+### v3 ↔ DES 映射（关键机制）
+- **同线折返 = 折叠环**：一条正向直线 `load→form→cure` 在后端表示为一条"就地折返的环"：
+  `positions = [load, form, cure, cure_r, form_r, load_r]`（`_r` 节点与正向节点同一 2D 位置），
+  边：`load-form / form-cure / cure-cure_r(换向台 1~2m) / cure_r-form_r / form_r-load_r / load_r-load(换向台 1~2m)`。
+  台车 mover 沿环走 → 视觉即"走完终点、折返回起点"（后端仍只顺时针走环，零后端改动）。
+- **单线独占**（1 台车/1 模板/1 养护棚）：编辑器按轨道校验同类 ≤1；挂轨资源容量=1。
+- **存梁 n×m**：每个存梁台座实体 → `storage_capacity += 1`；实体 id 记入轨道节点（存梁位名），容量=个数。
+- **胎架自由**：仅容量资源（top_jig/bottom_jig），不入轨道节点。
+- **龙门吊两轨体系**：gantry 轨（mover：龙门吊）+ 台车轨（mover：palletN，pool：pallet）。
+
+### ⚠ 后端锁序约束（移动台座实现时的关键坑，已实测）
+后端用**全局锁序**防死锁：任何一次 acquire 的资源下标必须 > 当前已持有的最大下标。
+- 内置资源下标：rebar_station(0) bed(1) form(2) concrete_placer(3) tension_jack(4)
+  grout_machine(5) gantry(6) storage(7)，自定义资源（胎架/养护等）追加在后（≥8）。
+- 后果：**"持胎架(高序)同时申请 bed(低序)"不合法** → 台车模型必须**先 release 胎架**再
+  `mount_pallet`（acquire bed）；等待台车时的"骨架占胎架阻塞"因此外化为 **mount 队列阻塞**，
+  而非物理占胎架。若坚持"等待时仍占胎架"，需后端放宽锁序（记 TODO）。
+- 台车槽位以 **bed**（最低锁序）承载骑乘：bed 容量 = 台车数；生产资源在其后按递增序获取，
+  pallet 池 move 的池名追加在锁序最末，天然满足递增。
+- 实测：折叠环 + bed=台车数 + 池派工（最近取件点 + 平局按累计走行最少）→ 8 梁 5 台车端到端 exit 0，
+  产成 135~328h、架梁满足率 100%、台车负载均衡。
+
+### layout.json v3 增补（示意）
+```
+"rails": [ {"id":"pallet_line_1","kind":"pallet","ends":[[x0,y0],[x1,y1]]},
+           {"id":"gantry_rail_1","kind":"gantry","ends":[[x0,y0],[x1,y1]]}, ... ],
+"stations": [
+   {"id":"load1","type":"load","rail":"pallet_line_1","offset_m":0.0},
+   {"id":"form1","type":"form","rail":"pallet_line_1","offset_m":120.0},
+   {"id":"cure1","type":"cure","rail":"pallet_line_1","offset_m":240.0},
+   {"id":"pallet1","type":"pallet","rail":"pallet_line_1","offset_m":10.0,"speed_mps":1.0},
+   {"id":"jigs1","type":"jigs","pos_px":[..], ...},                       // 自由站
+   {"id":"storage_slot_1","type":"storage","grid":[0,0], ...} ],          // 存梁矩阵实体
+"storage_grid": {"origin_px":[x,y],"rows":4,"cols":3,"spacing_px":80},
+"rails_order": {"gantry":["gantry_rail_1", ...]}                          // 多段拼接顺序
+```
+
+---
+
+## 4. TOML 写入器规范（`toml_writer.gd`）— 高风险区
+
+**唯一权威：`beamyard/config.py` 的序列化函数 `_build_scenario_lines` / `_build_routes_lines` / `_build_parallel_lines` / `_build_tracks_lines` / `_build_movers_lines` / `_build_demand_lines`（617–850 行左右）。** 生成的文本必须能被 `tomllib`（`config.py` 解析路径）原样读回。
+
+### 4.1 repr 规则
+- `repr_str(s)`：Python repr 语义 —— CJK/chars 原样；含 `'` 不含 `"` 用双引号；否则单引号（`\'` 转义内部单引号）；反斜杠转义。
+- `repr_float(f)`：整值 → `"12.0"`；否则去尾零（`150.0`、`0.5`、`960.7222`…）。
+- `repr_list(arr)` → `['a', 'b']`；空 → `[]`。
+- bogus key 带引号：`edges.'rebar-bed'`（含 `-` 需要引号）、`resources.curing_shed`（纯 token 不引号）。
+
+### 4.2 `[scenario]` 段输出顺序
+```
+[scenario]
+name = '...'
+rebar_stations = N      # 8 个平铺容量，按 ScenarioParams 字段序
+beds = N
+form_sets = N
+concrete_placers = N
+tension_jacks = N
+grout_machines = N
+gantry_cranes = N
+storage_capacity = N
+truck_out = true
+completion_event = 'storage'   # 'storage' | 'ship'
+dispatch = 'fcfs'              # 'fcfs' | 'edd'
+(可选) install_start / install_per_day
+horizon = <float> | 省略(null)
+seed = 42
+replications = 1
+collect_detail = true
+debug = true
+resources.<key> = N            # 自定义资源
+resource_labels.<key> = '...'
+resource_labels_short.<key> = '...'
+```
+
+### 4.3 `[[routes.<梁型>]]` 段（`process.toml`）
+每一步字段输出顺序（与 `_build_routes_lines` 一致）：
+- 普通步：`name` → `process_time`（float 或三元素三角分布 `[low, mode, high]`）→ `acquire` → `hold` → `release` → `release_at`（默认省略）→ 可选 `wait_until` / `wait_free`。
+- 并行 fork 步：`name` → `process_time = 0` → `parallel = ['sub1', 'sub2']`。
+- 移梁 move 步：`name` → `process_time = 0` → `move = { mover = 'gantry1', from = 'rebar', to = 'bed' }`（`from` 可省；`mover`/`to` 必填）。
+- `[[parallel.<梁型>.<子名>]]` 子路线步字段同普通步。
+
+### 4.4 `[tracks.]` / `[movers.]`
+```
+[tracks.ring]
+kind = 'ring'
+positions = ['rebar', 'bed', 'storage', 'truck']
+edges.'rebar-bed' = 150.0   # 每个相邻对一条，含末→首（缺任一 → 后端硬报错）
+edges.'bed-storage' = 200.0
+...
+
+[movers.gantry1]
+track = 'ring'
+start = 'rebar'
+speed = 0.5   # 米/秒
+```
+
+### 4.5 `[[demand]]` 段
+- 相同 `(beam_type, release_time, due_h, install_h)` 且无显式 `beam_id` 的行合并为一个 `qty` 块（后端自动编号 `B32-001...`）。
+- 有显式 `beam_id` 的行逐条输出 `beam_id` 块。
+- 可选 `[install]`：`start_h = 240.0`、`per_day = 1.0`。
+
+### 4.6 内置校验（对齐后端 `StepDef.__post_init__` 与轨道/移动体验证）
+- `release_at ∈ {end, start}`；`wait_until ∈ {"", install}`。
+- `hold ⊆ acquire`。
+- parallel 步与 move 步：`process_time == 0` 且不带 acquire/hold/release。
+- move 步：`mover` + `to` 在 `track.positions`；`from` 可选。
+- `positions` 长度 ≥ 2、唯一；全部相邻边存在且 > 0；`mover.start ∈ positions`。
+- `parallel` 元素非空；`[[parallel.<type>.<sub>]]` 的 `<sub>` 与 fork 步引用一致。
+
+---
+
+## 5. AI 对话式配置生成（`scripts/claude/`）
+
+### 5.0 设计原则
+- **分工**：拖拽只做**布局**（资源位置 + 数量）；**工艺流程与工艺参数**（工序链、每步加工时间、并行/串行、资源占用规则、调度策略如 `dispatch='edd'` 等）由用户与 Claude **多轮对话**确定并最终形成配置。
+- **闭环**：对话出配置 → **试运行**（真跑后端验证）→ 用户检查 → 不满意**再对话**修订（可一键带错误让 AI 修复）→ 再试运行 → 满意后确认保存。
+- Claude API 无状态：每次请求整体带上对话历史 `messages`；系统提示（schema + 布局硬约束）恒定不变。
+- 确定性兜底（`config_fallback.gd`）仍可用作**对话起点**（无 Key/首次空对话时一键生成基础三件套）。
+
+### 5.1 对话状态（`claude_client.gd`）
+- 恒定 `system`：schema 文档 + 布局硬约束（见 5.3），一次构建、全程复用；
+- `history: Array[{role, content}]`：累积多轮（用户要求、助手工艺方案、后续修改指令）；每轮把 `history + 本轮` 整体发给 Claude；
+- `staging_dir = results/<name>/stage/`（gitignored）：每轮生成的三份 TOML 落此供试运行读取；确认后才拷贝到 `config/<name>/`；
+- 上下文管理：`history` 仅保留最近 N 轮（如 12 条），避免随轮次无限膨胀。
+
+### 5.2 system prompt（打包资源 `resources/docs/config_schema.md`）
+1. 三文件精确语法 + **逐字示例**（取自 `_build_*_lines` 输出形态）；
+2. 校验规则清单（= 4.6 节）；
+3. demo_ring 三文件全量示例；
+4. 输出协议：助手回复 = 一段工艺方案说明 + 恰好三段 fenced `scenario.toml` / `process.toml` / `demand.toml`；
+5. 角色设定：你是**梁场工艺配置助手**——只围绕工艺流程与参数出方案；布局数值不可改动；配置必须能被 `python -m beamyard.main run` 直接解析运行。
+稳定内容置于最前，`cache_control:{type:"ephemeral"}` 断点。
+
+### 5.3 布局硬约束（置入 system 尾部，恒定）
+```
+## 布局硬约束（禁止改动）
+<布局派生全部数值：各 capacity（beds / form_sets / ... / resources.* 逐一列明）、
+ 轨道 positions + edges(米)、movers、demand 每行>
+只能使用以上数值；不得增加、删除或变更任何一项。
+若用户想改变容量或需求 → 建议用户回到布局编辑器修改，AI 不代改。
+```
+
+### 5.4 多轮生成（`claude_client.gd` + `prompt_builder.gd`）
+- `generate_initial(chat_text)`：首轮 = 用户对工艺的完整描述（布局硬约束已并入 system）；
+- `follow_up(text)`：追加一条 user 消息（修改意见，或"按上次试运行错误修复"）后请求；
+- Claude API 调用（Godot `HTTPRequest`）：
+  - `POST https://api.anthropic.com/v1/messages`，头 `x-api-key` + `anthropic-version: 2023-06-01` + `content-type: application/json`；
+  - 体：`{model, max_tokens:12000, system:[{type:"text",text:<schema_md>,"cache_control":{"type":"ephemeral"}}], thinking:{type:"adaptive"}, output_config:{effort:"high"}, messages: history+本轮}`；
+  - **不发送** `temperature`/`top_p`/`top_k`/`budget_tokens`（Opus 4.8/Sonnet 5 下 400）；默认模型 `claude-opus-4-8`，`KeyStore` 可改；
+  - 响应：取 `content[]` 中 `type=="text"` 拼接（忽略 `thinking`）；`stop_reason` 为 `refusal`/`max_tokens` 时提示；
+  - 超时 ≈180s；非 200 → 解析 `error.message`；401/403 → 提示 Key；429/5xx → 按 `retry-after` 重试 1 次；400 → 展示 message。
+- 返回处理（`claude_io.gd`）：
+  - `extract_fences()`：按 fenced 标签（`scenario.toml` / `process.toml` / `demand.toml`）提取三段 TOML，无标签按出现顺序补位；失败则展示原文以便复制；
+  - 三段写入 `staging_dir/scenario.toml` / `process.toml` / `demand.toml`；
+  - `scenario_scanner` 比对布局硬约束（8 平铺容量 + `resources.*`），不一致 → 弹窗警告并要求确认（**不静默回写**）；
+  - 助手可读的工艺方案文本（去掉 fence）追加进 `history` 供下轮引用。
+
+### 5.5 试运行与迭代闭环（对话框内）
+1. **"试运行"** → `RunJob` 跑后端（读 `staging_dir` 三份文件）：
+   `python -m beamyard.main run --scenario <stage>/scenario.toml --process <stage>/process.toml --demand-file <stage>/demand.toml -r 1 --out <stage>/out --export-trace <stage>/out/trace.json`
+   （后台线程 OS.execute + working_directory=REPO_ROOT）
+2. **结果面板**展示：退出码、report.txt 摘要（产能/瓶颈/梁数）、stderr 尾部、trace.json 是否生成、警示（若 scanner 曾告警）。
+3. 退出码 ≠ 0 或结果不满足用户 → 两条路：
+   - 手动继续对话描述修改需求；
+   - **一键修复**：自动把 stderr/解析错误尾部作为新 user 消息发给 AI，请其修正并重新生成。
+4. 满意 → **"确认保存"**：三份 TOML 拷贝至 `config/<name>/` + 写 `layout.json` 副本；可选直接进 TraceViewer 加载刚生成的 trace。
+
+### 5.6 确定性兜底（`config_fallback.gd`）
+- scenario.toml：按 3.1 映射直出（`ScenarioParams`）；
+- demand.toml：按 `layout.demand_rows` 直出（`_build_demand_lines` 语义）；
+- process.toml：内置 demo_ring B32 全链模板（`config_fallback.gd` 代码内）+ 布局的 tracks/movers/move 步适配（无 jigs 用普通链；无 mover 跳过 move 步；缺自定义资源自动补容量 1 并提示）；
+- 用于无 Key/首次空对话一键生成基础三件套（对话起点）；同样可试运行验证。
+
+---
+
+## 6. trace.json 回放设计（`scripts/trace/`）
+
+### 6.1 trace 结构速查（后端 `beamyard/trace.py` 权威）
+`{"meta": {...}, "events": [...]}`
+- `meta`：`version=1`、`scenario`、`time_unit="hour"`、`horizon_h`、`seed`、`completion_event`、`beams[]{id,type,release_time_h,due_h,install_h}`、`resources{key:{cap,label}}`（含 mover 与轨道段 `ring:A-B`）、`tracks{name:{kind,positions,edges}}`、`movers{name:{track,start,speed_mps}}`、`mover_stats`。
+- `events[]` 已按 `(t, 类型稳定序, beam)` 排序；每个 `{t, type, ...}`：
+
+| type | 附加字段 | 回放用途 |
+|---|---|---|
+| `beam_step_start` | `beam, step` | 工序进入（进度窗口起点） |
+| `beam_step_end` | `beam, step` | 工序结束（进度窗口终点） |
+| `occ_acquire` | `resource, beam` | 梁占资源第 1 空闲格 / mover 占段 |
+| `occ_release` | `resource, beam` | 释放（未闭合以 makespan 补齐） |
+| `wait_queued` | `resource, beam, step` | 排队标记（可选 UI） |
+| `wait_served` | `resource, beam, step` | 出队 |
+| `beam_produced` | `beam` | 产成高亮 |
+| `beam_shipped` | `beam` | 装车（梁移出，卡车闪烁） |
+
+- 龙门吊移动编码：move 步内 mover（cap-1）占全程，`ring:A-B` 段连续 acquire/release，`Δt = 边长/(speed*3600)`；步名带 `@空驶` 后缀为空驶腿。
+
+### 6.2 场景构建（`scene_builder.gd`）
+- 站坐标：优先读配套 `layout.json` 的 `ring.order`+`pos_m`；否则按 edges 比例自动摆成封闭多边形（半径 = 总周长/2π，最小边 ≥ 60px）。
+- `StationDraw`：站名块 + cap 个容量格，格内被占梁上梁色。
+- 设备类资源（form/concrete_placer/tension_jack/grout_machine/rebar_crew/jigs/curing_shed 等非站资源）若无 layout 摆位，则停靠在场地下方设备面板（每资源一行 cap 格）。
+- 轨道：闭合折线 + 当前被占段高亮。龙门吊：方块 + 名称，每帧从 ReplayController 取位。
+
+### 6.3 回放控制器（`replay_controller.gd`）
+状态（全 Dictionary，seek 可重置）：
+- `_events`（排序后）、`_next_idx`（播放游标）
+- `_slots: {res: [beam_id...]}`（acquire 落第一空格/release 置空；cap 越界防御）
+- `_beam: {id: {step, step_start, step_end, produced, shipped}}`
+- `_mover_segments: {mover: [{seg, t_in, t_out, a, b}]}`
+
+API：
+- `seek(h)`：重置后顺序重放 `t <= h` 全部事件（O(N)，万级事件无压力）。
+- `play(dt, speed)`：切到 `h += dt*speed`，从游标增量应用 `t <= h` 的事件；到 horizon 自动暂停。
+- `mover_arc_pos(mover, h)`：对段列表，命中 `[t_in, t_out)` 时按 `(h - t_in)/(t_out - t_in)` 在线性段 a→b 内插值（**恒沿 positions 正向**——与 `results/demo_ring/trace.json` 实测一致）；空闲停在最后到达点。
+- 工序进度条：`(h - step_start) / (step_end - step_start)` 夹取 0..1。
+- `step_strip()`：去掉 `@` 之后内容用于显示；`is_deadhead(step) = step.contains("@空驶")`（空驶腿仅 mover 运动、梁在取件点等待）。
+
+### 6.4 播放 UI（`TraceViewer.tscn`）
+播放/暂停、倍速 OptionButton（0.5/1/2/4/8×）、`HSlider 0..horizon_h`（拖动 → `seek` 每帧）、时间标签（X h，换算第 N 天 = floor(h/24)）、载入 trace / 载入 layout、返回编辑按钮；状态栏显示梁数 / 事件数。
+
+---
+
+## 7. 数据类清单（`scripts/data/`）
+
+均为 `RefCounted` + `class_name`，带 `to_dict()/from_dict()`（GDScript 无类型化 JSON，Dictionary 为接缝）：
+
+| 类 | 字段 | 用途 |
+|---|---|---|
+| `ScenarioParams` | 镜像 `beamyard/config.py:ScenarioParams`：`name, rebar_stations, beds, form_sets, concrete_placers, tension_jacks, grout_machines, gantry_cranes, storage_capacity, truck_out, completion_event, dispatch, install_start, install_per_day, horizon, seed, replications, collect_detail, debug` + `extra_resources/resource_labels/resource_labels_short`（Dictionary） | 写 scenario.toml |
+| `RouteStep` | `name, process_time(float|Array), acquire, hold, release(Array[String]), release_at, wait_until, wait_free, parallel(Array[String]), move(Dictionary)` | 写 [[routes]] |
+| `TrackDef` | `kind, positions(Array[String]), edges(Dictionary "a-b"→float)` | 写 [tracks] |
+| `MoverDef` | `track, start, speed` | 写 [movers] |
+| `DemandRow` | `beam_type, qty, beam_id(""), release_time, due_h, install_h(float|null)` | 写 [[demand]] |
+| `RunConfig` | 容器：`scenario,routes,parallel,tracks,movers,demand`；辅助 `segment_key/ring_forward_edges` | TOML 整体 |
+| `StationDef` | `id,type,pos_px(Vector2),capacity,label`，派生 `pos_m` | 布局模型 |
+| `YardLayout` | `name,scale_m_per_px,stations,ring_order,edges_m,movers,demand_rows,process_brief` | 布局模型 |
+| `LayoutIO` | `save/load(path, layout)`，版本守卫 | layout.json 读写 |
+
+容量键转换辅助在 `ScenarioParams.build_resource_capacities()`：复数键→资源键字典 + 叠加 `extra_resources`（对齐后端 `config.py:229-242`，键序=锁序）。
+
+---
+
+## 8. 验证与验收
+
+| 阶段 | 验证方式 |
+|---|---|
+| M0 | 工程打开 0 报错；`godot --headless --script res://tests/runner.gd` 打印 M0 OK |
+| M1 | ① 重构出的 `process.toml` 与 `config/demo_ring/process.toml` 逐行一致（忽略注释）；② 兜底生成 → `python -m beamyard.main run --scenario/--process/--demand-file -r 1 --out <dir> --export-trace <trace>` **exit 0** 且 trace 生成 |
+| M2 | 手动：摆站、设容量、生成环线、保存 layout.json、重载一致；相机平移/缩放/删除正常 |
+| M3 | 填 Key → 对话确定工艺 → 生成三段 TOML（staging）→ **试运行** exit 0 且 trace 生成；刻意让 AI 产一个坏配置 → 试运行报错 → **一键修复** → 再试运行通过；不满意可多轮修订直到用户确认 |
+| M4 | 载入 `results/demo_ring/trace.json`：龙门吊沿环插值移动（对照 `sim.gif`），占位/进度/装车正确，seek 到 t=500h 与播放到该刻状态一致 |
+| M5 | 运行完自动切动画；失败展示日志；中文渲染；1600×900；缺 python/key/网络友好提示 |
+
+**通用门槛**：任何被存盘的生成配置，必须能通过后端 `python -m beamyard.main run ...` 解析运行（exit 0）才算通过。
+
+---
+
+## 9. 风险与对策
+
+| 风险 | 对策 |
+|---|---|
+| TOML 精确性（最高） | M1 逐行对比测试；每次生成后后端 run 验收；`repr_*` 集中一处并单测 |
+| Windows 无-shell OS.execute + cwd/导入 | Godot 4 的 `OS.execute` `working_directory` 参数 + `python -m beamyard.main`（已核实 main.py 支持 `--scenario/--process/--demand-file/--out/--export-trace/-r`） |
+| 线程安全 | OS.execute 放 Thread，仅回写布尔/退出码；UI 轮询；输出经日志文件回读 |
+| 中文渲染 | SystemFont 微软雅黑主题，不打包字体 |
+| AI 改坏硬约束 | prompt 钉死 + 落盘 scanner 校验 + 后端运行时校验 |
+| 模型/API 漂移 | schema 文档固化；默认 `claude-opus-4-8`；不发送已移除采样参数 |
+| 大 trace 性能 | 解析+索引一次；seek O(N) 重放；`_draw()` 仅脏刷新；万级事件/百级梁无压力 |
+| 对话上下文随轮次增长 | `history` 仅保留最近 N 轮（如 12 条）；system 恒定不受影响；长修订建议 AI 只输出变更段 + 完整 fenced（AI 输出完整三份即可，不强求 diff） |
+
+---
+
+## 10. 扩展点（非本期）
+- 非环轨道（`kind` 扩展：直线/网格）、多轨道 + 多龙门吊（回放插值按轨道独立）；
+- 布局级验证（前置检查：缺边/孤立站/龙门吊未挂环 → 生成前报错）；
+- 更多梁型模板（T24 等）成套模板切换；
+- AI 生成的 process 链差异预览（diff 高亮后再落盘）；
+- 结果面板（报表/甘特图/利用率图内嵌加载）。
+
+---
+
+## 附录 A：后端关键引用（实现时对照）
+- `beamyard/config.py` — `ScenarioParams`/`StepDef`/`TrackDef`/`MoverDef`/`RunConfig`；`_parse_*` 与 `_build_*_lines`；`build_resource_capacities`（复数→单数锁序）；`full_capacity_registry`。
+- `beamyard/data.py` — `BeamItem`/`BeamDemand`（demand 字段）。
+- `beamyard/trace.py` — `build_trace`/`_meta`/`_events`，`_EVENT_ORDER` 稳定序，未闭合 occ 以 makespan 补终点。
+- `beamyard/main.py` — `build_parser`（run 子命令 flags）、`_load_base`（自动发现 `config/{scenario,process,demand}.toml`）。
+- `beamyard/monitor.py` — `StepRecord/OccRecord/WaitRecord`（事件数据来源）。
+- `beamyard/viz.py` — `frame_state()`（可参考的纯时间回放函数）。
+- 示例数据：`config/demo_ring/{scenario,process,demand}.toml`、`results/demo_ring/trace.json`（gitignored，磁盘上有）。
+
+## 附录 B：验证命令速查
+```bash
+# 后端跑一次并导出（Windows PowerShell）
+python -m beamyard.main run --scenario config/<name>/scenario.toml --process config/<name>/process.toml --demand-file config/<name>/demand.toml -r 1 --out results/<name> --export-trace results/<name>/trace.json
+
+# Godot headless 测试
+godot --headless --script res://tests/runner.gd
+```

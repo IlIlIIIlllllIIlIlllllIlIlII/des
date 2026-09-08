@@ -1,0 +1,75 @@
+extends SceneTree
+## 回归：① 挂轨资源拖动须沿轨（不许拖出轨道）；② 移动轨道后站点 offset 保留（不还原）。
+
+var _fails: PackedStringArray = []
+
+
+func _initialize() -> void:
+	var editor := ((load("res://scenes/editor/LayoutEditor.tscn") as PackedScene).instantiate() as Node)
+	root.add_child(editor)
+	await process_frame
+	await process_frame
+	var layout: YardLayout = editor.get("_layout")
+	var rail0: Dictionary = layout.rails[0] as Dictionary   # pallet_line
+	var ends0: Array = rail0.get("ends", [])
+	var p0 := Vector2(float((ends0[0] as Array)[0]), float((ends0[0] as Array)[1]))
+	var p1 := Vector2(float((ends0[1] as Array)[0]), float((ends0[1] as Array)[1]))
+
+	var pallet := _find_station(editor, "pallet1")
+	_expect(pallet != null, "找到 pallet1")
+	if pallet == null:
+		quit(1)
+		return
+
+	# ① 拖到轨道外远处 → 应被夹回轨内（offset≤轨长，pos 落在轨线上）
+	editor.set("_mouse_world", p0 + (p1 - p0).normalized() * 9999.0 + Vector2(0, 800))
+	editor.call("_drag_station_on_rail", pallet)
+	var rail_len_m: float = p0.distance_to(p1) * layout.scale_m_per_px
+	_expect(pallet.def.offset_m <= rail_len_m + 1.0, "沿轨拖拽 clamp：offset 不超轨长")
+	_expect(absf(pallet.def.pos_px.y - p0.y) < 1.0, "沿轨拖拽：位置仍在轨线上（同 y）")
+
+	# ② 沿轨拖动后移动轨道 → offset 保留，站点随轨道走
+	var off_before: float = pallet.def.offset_m
+	editor.set("_drag_rail", rail0)
+	editor.set("_drag_rail_anchor", Vector2.ZERO)
+	editor.set("_drag_rail_origin", (ends0.duplicate(true)))
+	editor.set("_mouse_world", Vector2(120, 0))
+	editor.call("_process", 0.016)
+	var new_ends: Array = rail0.get("ends", [])
+	var np0 := Vector2(float((new_ends[0] as Array)[0]), float((new_ends[0] as Array)[1]))
+	var ndir := (Vector2(float((new_ends[1] as Array)[0]), float((new_ends[1] as Array)[1])) - np0).normalized()
+	_expect(absf(pallet.def.offset_m - off_before) < 1.0, "拖轨后站点沿轨 offset 保留")
+	var expect_pos: Vector2 = np0 + ndir * (off_before / layout.scale_m_per_px)
+	_expect(pallet.def.pos_px.distance_to(expect_pos) < 2.0, "站点随轨道移动到新位置")
+
+	# ③ 不吸附资源自动推离轨道（自由资源不得停在轨上）：对当前首条轨的中点探测
+	var cur_ends: Array = (layout.rails[0] as Dictionary).get("ends", []) as Array
+	var cp0 := Vector2(float((cur_ends[0] as Array)[0]), float((cur_ends[0] as Array)[1]))
+	var cp1 := Vector2(float((cur_ends[1] as Array)[0]), float((cur_ends[1] as Array)[1]))
+	var probe := (cp0 + cp1) * 0.5
+	var pushed: Vector2 = editor.call("_push_off_rails", probe)
+	var fab := cp1 - cp0
+	var ft := clampf((pushed - cp0).dot(fab) / max(fab.length_squared(), 1e-6), 0.0, 1.0)
+	var ffoot := cp0 + fab * ft
+	_expect(pushed.distance_to(ffoot) >= 14.0, "自由资源被推出轨道边缘")
+
+	if _fails.is_empty():
+		printerr("RAILS DRAG OK")
+		quit(0)
+	else:
+		printerr("RAILS DRAG FAIL\n- " + "\n".join(_fails))
+		quit(1)
+
+
+func _find_station(editor: Node, id: String) -> StationNode:
+	var layer: Node = editor.get("_stations_layer")
+	for c in layer.get_children():
+		var s := c as StationNode
+		if s.def != null and s.def.id == id:
+			return s
+	return null
+
+
+func _expect(cond: bool, msg: String) -> void:
+	if not cond:
+		_fails.append(msg)

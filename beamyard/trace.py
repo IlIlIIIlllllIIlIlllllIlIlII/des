@@ -29,7 +29,7 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
     s = cfg.scenario
     caps = cfg.full_capacity_registry()
     labels = s.resource_labels
-    return {
+    meta = {
         "version": 1,
         "scenario": s.name,
         "time_unit": "hour",
@@ -60,6 +60,10 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
             for m, v in out.mover_stats.items()
         },
     }
+    if cfg.mover_pools:
+        meta["mover_pools"] = {name: list(members)
+                               for name, members in cfg.mover_pools.items()}
+    return meta
 
 
 def _events(cfg: RunConfig, out: ReplicationOutput) -> list:

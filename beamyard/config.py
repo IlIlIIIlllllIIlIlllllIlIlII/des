@@ -307,6 +307,7 @@ class RunConfig:
     parallel: dict[str, dict[str, tuple[StepDef, ...]]] = field(default_factory=dict)
     tracks: dict[str, TrackDef] = field(default_factory=dict)
     movers: dict[str, MoverDef] = field(default_factory=dict)
+    mover_pools: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 池名 -> 成员移动体名
 
     # ------------------------------------------------------------------
     def ring_forward_edges(self, track: str) -> list:
@@ -345,6 +346,12 @@ class RunConfig:
         for subs in self.parallel.values():
             for sub in subs.values():
                 _scan(sub)
+        # 移动体池成员也注册（轨道段/移动体占用），池名本身不注册为 mover
+        for members in self.mover_pools.values():
+            for m in members:
+                if m not in seen:
+                    seen.add(m)
+                    names.append(m)
         return names
 
     def full_capacity_registry(self) -> dict[str, int]:
@@ -361,6 +368,9 @@ class RunConfig:
             caps.setdefault(name, 1)
             for a, b, _l in self.ring_forward_edges(mv.track):
                 caps.setdefault(self.segment_key(mv.track, a, b), 1)
+        # 移动体池：容量 = 成员数（move 引用池名时先在此排队/派工）
+        for pname, members in self.mover_pools.items():
+            caps[pname] = len(members)
         return caps
 
     # ------------------------------------------------------------------
@@ -373,7 +383,8 @@ class RunConfig:
                    demand=_parse_demand(raw),
                    parallel=_parse_parallel(raw),
                    tracks=_parse_tracks(raw),
-                   movers=_parse_movers(raw))
+                   movers=_parse_movers(raw),
+                   mover_pools=_parse_mover_pools(raw))
 
     @classmethod
     def from_toml_split(
@@ -391,6 +402,7 @@ class RunConfig:
         parallel = _parse_parallel(raw_process) if process_path else {}
         tracks = _parse_tracks(raw_process) if process_path else {}
         movers = _parse_movers(raw_process) if process_path else {}
+        mover_pools = _parse_mover_pools(raw_process) if process_path else {}
         demand = _parse_demand(_load_toml(demand_path)) if demand_path else DEFAULT_DEMAND
 
         if demand_path:
@@ -399,7 +411,7 @@ class RunConfig:
                 scenario = scenario.override(
                     install_start=rhythm[0], install_per_day=rhythm[1])
         return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel,
-                   tracks=tracks, movers=movers)
+                   tracks=tracks, movers=movers, mover_pools=mover_pools)
 
     def to_toml(self, path) -> None:
         """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
@@ -411,6 +423,7 @@ class RunConfig:
             *_build_parallel_lines(self.parallel),
             *_build_tracks_lines(self.tracks),
             *_build_movers_lines(self.movers),
+            *_build_mover_pools_lines(self.mover_pools),
         ]
         with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(blocks))
@@ -435,7 +448,8 @@ class RunConfig:
                                 *_build_routes_lines(self.routes),
                                 *_build_parallel_lines(self.parallel),
                                 *_build_tracks_lines(self.tracks),
-                                *_build_movers_lines(self.movers)])
+                                *_build_movers_lines(self.movers),
+                                *_build_mover_pools_lines(self.mover_pools)])
         if self.scenario.install_start is not None:
             # 已有架梁节奏 → 不显示注释示例，直接写活跃 [install] 节
             demand_lines = _build_demand_lines(self.demand, example_install=False)
@@ -563,6 +577,22 @@ def _parse_movers(raw: dict) -> dict:
     return {name: MoverDef(track=md["track"], start=md["start"],
                            speed=float(md["speed"]))
             for name, md in raw["movers"].items()}
+
+
+def _parse_mover_pools(raw: dict) -> dict[str, tuple[str, ...]]:
+    """[mover_pools.X] movers=[...] → {池名: (成员移动体名,...)}"""
+    pools = raw.get("mover_pools")
+    if not pools:
+        return {}
+    out: dict[str, tuple[str, ...]] = {}
+    for name, tbl in pools.items():
+        if not isinstance(tbl, dict):
+            raise ValueError(f"mover_pools.{name}: 需为表（movers=[...]）")
+        members = tbl.get("movers") or []
+        if not isinstance(members, (list, tuple)) or not members:
+            raise ValueError(f"mover_pools.{name}: movers 必须是非空列表")
+        out[str(name)] = tuple(str(m) for m in members)
+    return out
 
 
 def _parse_demand(raw: dict) -> tuple:
@@ -872,6 +902,16 @@ def _build_movers_lines(movers) -> list[str]:
     for name, md in movers.items():
         L += [f"[movers.{name}]", f"track = {md.track!r}",
               f"start = {md.start!r}", f"speed = {md.speed}   # 米/秒", ""]
+    return L
+
+
+def _build_mover_pools_lines(pools) -> list[str]:
+    """移动体池：move 步引用池名时，运行时自动选一台空闲成员（优先停在取件点的）。"""
+    if not pools:
+        return []
+    L = ["", "# ---- 移动体池：move 步可引用池名，运行时自动选一台空闲台车 ----"]
+    for name, members in pools.items():
+        L += [f"[mover_pools.{name}]", f"movers = {list(members)!r}", ""]
     return L
 
 

@@ -192,38 +192,65 @@ class SimulationEngine:
 
         for label, st in scan:
             mv_name, to = st.move["mover"], st.move["to"]
+            pickup = st.move.get("from")
+            pool = self.cfg.mover_pools.get(mv_name)
+            if pool is not None:
+                # 移动体池：move 步引用池名 → 池内每台车都须满足 from/to/轨道
+                if mv_name in base_keys:
+                    raise ModelConfigError(
+                        f"{label}: 移动体池名 {mv_name!r} 与普通资源键冲突，请改名")
+                if mv_name in self.cfg.movers:
+                    raise ModelConfigError(
+                        f"{label}: 移动体池名 {mv_name!r} 与移动体重名，请改名")
+                if not pool:
+                    raise ModelConfigError(f"{label}: 移动体池 {mv_name!r} 为空")
+                for member in pool:
+                    if member not in self.cfg.movers:
+                        raise ModelConfigError(
+                            f"{label}: 移动体池 {mv_name} 引用了未定义移动体 {member!r}；"
+                            f"已定义 {sorted(self.cfg.movers)}")
+                    self._check_mover_move(label, member, to, pickup)
+                continue
             if mv_name not in self.cfg.movers:
                 raise ModelConfigError(
                     f"{label}: 引用未定义移动体 {mv_name!r}；已定义 {sorted(self.cfg.movers)}")
             if mv_name in base_keys:
                 raise ModelConfigError(
                     f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
-            mv = self.cfg.movers[mv_name]
-            td = self.cfg.tracks.get(mv.track)
-            if td is None:
-                raise ModelConfigError(f"{label}: 移动体 {mv_name} 引用了未定义轨道 {mv.track!r}")
-            # 边长完整性/正性（ring_forward_edges 内部抛错）
-            self.cfg.ring_forward_edges(mv.track)
-            positions = td.positions
-            if mv.start not in positions:
-                raise ModelConfigError(
-                    f"{label}: 移动体 {mv_name}.start={mv.start!r} 不在轨道 "
-                    f"{mv.track}.positions 内 {list(positions)}")
-            if mv.speed <= 0:
-                raise ModelConfigError(f"{label}: 移动体 {mv_name} speed 必须 > 0，实际 {mv.speed}")
-            if to not in positions:
-                raise ModelConfigError(
-                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to!r}；"
-                    f"位置：{list(positions)}")
-            pickup = st.move.get("from")
-            if pickup is not None and pickup not in positions:
-                raise ModelConfigError(
-                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {pickup!r}；"
-                    f"位置：{list(positions)}")
-            for a, b, _l in self.cfg.ring_forward_edges(mv.track):
-                seg = self.cfg.segment_key(mv.track, a, b)
-                if seg in base_keys:
-                    raise ModelConfigError(f"{label}: 段键 {seg!r} 与资源键冲突")
+            self._check_mover_move(label, mv_name, to, pickup)
+
+    def _deadhead_len(self, mover: str, to: str) -> float:
+        """mover 当前位置沿环(顺时针)到 to 的边长和；已在 to 则为 0。"""
+        return sum(l for _a, _b, l in self._clockwise_edges(mover, to))
+
+    def _check_mover_move(self, label: str, mv_name: str, to: str,
+                          pickup: Optional[str]) -> None:
+        """单个移动体的 move 步一致性校验（普通移动体与池成员共用）。"""
+        mv = self.cfg.movers[mv_name]
+        td = self.cfg.tracks.get(mv.track)
+        if td is None:
+            raise ModelConfigError(f"{label}: 移动体 {mv_name} 引用了未定义轨道 {mv.track!r}")
+        # 边长完整性/正性（ring_forward_edges 内部抛错）
+        self.cfg.ring_forward_edges(mv.track)
+        positions = td.positions
+        if mv.start not in positions:
+            raise ModelConfigError(
+                f"{label}: 移动体 {mv_name}.start={mv.start!r} 不在轨道 "
+                f"{mv.track}.positions 内 {list(positions)}")
+        if mv.speed <= 0:
+            raise ModelConfigError(f"{label}: 移动体 {mv_name} speed 必须 > 0，实际 {mv.speed}")
+        if to not in positions:
+            raise ModelConfigError(
+                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to!r}；"
+                f"位置：{list(positions)}")
+        if pickup is not None and pickup not in positions:
+            raise ModelConfigError(
+                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {pickup!r}；"
+                f"位置：{list(positions)}")
+        for a, b, _l in self.cfg.ring_forward_edges(mv.track):
+            seg = self.cfg.segment_key(mv.track, a, b)
+            if seg in self._caps_base:
+                raise ModelConfigError(f"{label}: 段键 {seg!r} 与资源键冲突")
 
     def _check_route_acyclic(
         self,
@@ -280,7 +307,13 @@ class SimulationEngine:
     # 复现执行
     # ------------------------------------------------------------------
     def _track_worst_move(self, mover: str) -> float:
-        """move 步最坏时长 = 整环周长 / 速度（一次 move 至多绕一圈）。"""
+        """move 步最坏时长 = 整环周长 / 速度（一次 move 至多绕一圈）。
+
+        移动体池：取各成员最坏值中的最大值（池内每台车都可能被选到）。
+        """
+        members = self.cfg.mover_pools.get(mover)
+        if members is not None:
+            return max(self._track_worst_move(m) for m in members)
         mv = self.cfg.movers[mover]
         total_m = sum(l for _a, _b, l in self.cfg.ring_forward_edges(mv.track))
         return total_m / (mv.speed * 3600.0)
@@ -593,8 +626,48 @@ class SimulationEngine:
         段/移动体资源键见 full_capacity_registry；段键 = 轨道名:A-B。
         """
         beam = item.beam_id
-        mv_name, to = step.move["mover"], step.move["to"]
+        pool_name = step.move["mover"]
+        to = step.move["to"]
         t_start = env.now
+
+        # ⓐ 移动体池：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车
+        pool = self.cfg.mover_pools.get(pool_name)
+        req_pool = None
+        if pool is not None:
+            collector.on_wait_start(pool_name, beam, step.name, env.now)
+            req_pool = self._req(resources, pool_name, item)
+            yield req_pool
+            collector.on_acquire(pool_name, beam, env.now)
+            pickup0 = step.move.get("from")
+            mv_name: Optional[str] = None
+            if pickup0 is None:
+                # 无取件点：任取第一台空闲车
+                for member in pool:
+                    if resources[member].count == 0:
+                        mv_name = member
+                        break
+            else:
+                # 有取件点：选空驶回位最短者；平局则选累计走行最少者（均衡负载）
+                best_dist = float("inf")
+                best_member: Optional[str] = None
+                for member in pool:
+                    if resources[member].count != 0:
+                        continue
+                    dist = self._deadhead_len(member, pickup0)
+                    if best_member is None or dist < best_dist - 1e-9:
+                        best_dist = dist
+                        best_member = member
+                    elif abs(dist - best_dist) < 1e-9:
+                        cnt_cur = self._mover_stats.get(member, [0, 0, 0])[0]
+                        cnt_best = self._mover_stats.get(best_member, [0, 0, 0])[0]
+                        if cnt_cur < cnt_best:
+                            best_member = member
+                mv_name = best_member
+            if mv_name is None:
+                raise ModelConfigError(
+                    f"移动体池 {pool_name} 无空闲台车（池容量与成员数不一致）")
+        else:
+            mv_name = pool_name
 
         # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）
         collector.on_wait_start(mv_name, beam, step.name, env.now)
@@ -634,8 +707,11 @@ class SimulationEngine:
                 self._mover_stats[mv_name][0] += 1
             collector.on_step(beam, rec_name, t_leg, env.now)
 
-        # ③ 到位、释放移动体
+        # ③ 到位、释放移动体（池则连容量槽一起释放）
         self._mover_pos[mv_name] = to
         resources[mv_name].release(req_m)
         collector.on_release(mv_name, beam, env.now)
+        if req_pool is not None:
+            resources[pool_name].release(req_pool)
+            collector.on_release(pool_name, beam, env.now)
         return t_start, env.now

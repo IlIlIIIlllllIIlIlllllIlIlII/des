@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "demo_ring",
+  "scale_m_per_px": 2.0,
+  "stations": [
+    {"id": "rebar", "type": "rebar", "pos_px": [120, 340], "capacity": 2, "label": "钢筋加工区"},
+    {"id": "jigs", "type": "jigs", "pos_px": [200, 340], "capacity": 3, "label": "胎架区"},
+    {"id": "bed", "type": "bed", "pos_px": [420, 120], "capacity": 2, "label": "制梁台座"},
+    {"id": "curing", "type": "curing", "pos_px": [620, 120], "capacity": 2, "label": "蒸汽养护棚"},
+    {"id": "storage", "type": "storage", "pos_px": [620, 340], "capacity": 6, "label": "存梁区"},
+    {"id": "truck", "type": "truck", "pos_px": [420, 480], "capacity": 1, "label": "装车区"}
+  ],
+  "ring": {
+    "track": "ring",
+    "order": ["rebar", "bed", "storage", "truck"],
+    "edges": {"rebar-bed": 150.0, "bed-storage": 200.0, "storage-truck": 80.0, "truck-rebar": 180.0}
+  },
+  "movers": [
+    {"id": "gantry1", "track": "ring", "start": "rebar", "speed_mps": 0.5}
+  ],
+  "demand": [
+    {"beam_type": "B32", "qty": 3, "release_time": 0.0, "install_h": 960.0}
+  ],
+  "process_brief": "B32 箱梁：绑扎 12~16h，浇筑 5h，养护 72h，张拉压浆在移梁前完成；龙门吊沿环形轨道周转"
+}

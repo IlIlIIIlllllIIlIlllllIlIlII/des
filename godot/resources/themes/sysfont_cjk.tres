@@ -1,0 +1,4 @@
+[gd_resource type="SystemFont" load_steps=1 format=3]
+
+[resource]
+font_names = PackedStringArray("Microsoft YaHei", "微软雅黑", "SimHei", "DengXian", "Noto Sans CJK SC", "PingFang SC")

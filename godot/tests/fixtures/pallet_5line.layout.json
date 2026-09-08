@@ -1,0 +1,45 @@
+{
+  "version": 2,
+  "name": "pallet_5line",
+  "scale_m_per_px": 2.0,
+  "stations": [
+    {"id": "rebar", "type": "rebar", "pos_px": [80, 80], "capacity": 2, "label": "钢筋加工区"},
+    {"id": "jigs", "type": "jigs", "pos_px": [220, 80], "capacity": 3, "label": "胎架区"},
+    {"id": "load", "type": "load", "pos_px": [120, 320], "capacity": 1, "label": "装骨架（起点）"},
+    {"id": "form", "type": "form", "pos_px": [440, 320], "capacity": 1, "label": "模板区"},
+    {"id": "cure", "type": "cure", "pos_px": [760, 320], "capacity": 1, "label": "养护区"},
+    {"id": "storage", "type": "storage", "pos_px": [760, 120], "capacity": 8, "label": "存梁区"},
+    {"id": "truck", "type": "truck", "pos_px": [440, 500], "capacity": 1, "label": "装车区"},
+    {"id": "pallet1", "type": "pallet", "pos_px": [140, 400], "capacity": 1, "label": "1#台车", "params": {"speed_mps": 1.0}},
+    {"id": "pallet2", "type": "pallet", "pos_px": [180, 400], "capacity": 1, "label": "2#台车", "params": {"speed_mps": 1.0}},
+    {"id": "pallet3", "type": "pallet", "pos_px": [220, 400], "capacity": 1, "label": "3#台车", "params": {"speed_mps": 1.0}},
+    {"id": "pallet4", "type": "pallet", "pos_px": [260, 400], "capacity": 1, "label": "4#台车", "params": {"speed_mps": 1.0}},
+    {"id": "pallet5", "type": "pallet", "pos_px": [300, 400], "capacity": 1, "label": "5#台车", "params": {"speed_mps": 1.0}}
+  ],
+  "tracks": [
+    {
+      "id": "gantry_ring", "kind": "ring",
+      "order": ["rebar", "storage", "truck", "cure"],
+      "edges": {"rebar-storage": 150.0, "storage-truck": 180.0, "truck-cure": 160.0, "cure-rebar": 140.0}
+    },
+    {
+      "id": "pallet_loop", "kind": "ring",
+      "order": ["load", "form", "cure", "cure_r", "form_r", "load_r"],
+      "edges": {"load-form": 120.0, "form-cure": 120.0, "cure-cure_r": 2.0,
+                "cure_r-form_r": 120.0, "form_r-load_r": 120.0, "load_r-load": 2.0}
+    }
+  ],
+  "movers": [
+    {"id": "gantry1", "kind": "gantry", "track": "gantry_ring", "start": "rebar", "speed_mps": 0.5},
+    {"id": "pallet1", "kind": "pallet", "track": "pallet_loop", "start": "load", "speed_mps": 1.0},
+    {"id": "pallet2", "kind": "pallet", "track": "pallet_loop", "start": "load", "speed_mps": 1.0},
+    {"id": "pallet3", "kind": "pallet", "track": "pallet_loop", "start": "load", "speed_mps": 1.0},
+    {"id": "pallet4", "kind": "pallet", "track": "pallet_loop", "start": "load", "speed_mps": 1.0},
+    {"id": "pallet5", "kind": "pallet", "track": "pallet_loop", "start": "load", "speed_mps": 1.0}
+  ],
+  "mover_pools": {"pallet": ["pallet1", "pallet2", "pallet3", "pallet4", "pallet5"]},
+  "demand": [
+    {"beam_type": "B32", "qty": 8, "release_time": 0.0, "install_h": 960.0}
+  ],
+  "process_brief": "5 条平行线移动台座流水线：绑定骨架 hold 胎架→台车登车→沿正向线过模板/浇筑/养护/张压→龙门吊卸存梁→960h 装车"
+}
