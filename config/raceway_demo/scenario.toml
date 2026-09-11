@@ -5,7 +5,7 @@
 # name：方案名（报表标题里显示；随便起）
 name = 'raceway_demo'
 # rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
-rebar_stations = 2
+rebar_stations = 1
 # beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
 beds = 2
 # form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
@@ -45,23 +45,30 @@ debug = true
 # 启用后该资源会随机停机，进行中的工序不打断
 # ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
 resources.curing_shed = 2
-resources.rebar_crew = 2
-resources.top_jig = 2
-resources.bottom_jig = 2
+resources.rebar_crew = 1
+resources.jig = 1
 resources.xfer_car_head = 1
 resources.xfer_car_tail = 1
 
 # ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
+resource_labels.bed = '移动台座'
+resource_labels.pallet = '移动台座池'
 resource_labels.curing_shed = '蒸汽养护棚'
 resource_labels.rebar_crew = '钢筋绑扎班组'
-resource_labels.top_jig = '顶板胎架'
-resource_labels.bottom_jig = '底腹板胎架'
+resource_labels.jig = '胎架'
 resource_labels.xfer_car_head = '头部横移台车'
 resource_labels.xfer_car_tail = '尾部横移台车'
+resource_labels.p1 = '1#移动台座'
+resource_labels.p2 = '2#移动台座'
+resource_labels.g1 = '龙门吊'
 # ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----
+resource_labels_short.bed = '台座'
+resource_labels_short.pallet = '台车池'
 resource_labels_short.curing_shed = '养护'
 resource_labels_short.rebar_crew = '班组'
-resource_labels_short.top_jig = '顶板'
-resource_labels_short.bottom_jig = '底腹板'
+resource_labels_short.jig = '胎架'
 resource_labels_short.xfer_car_head = '头横移'
 resource_labels_short.xfer_car_tail = '尾横移'
+resource_labels_short.p1 = '1#移动台座'
+resource_labels_short.p2 = '2#移动台座'
+resource_labels_short.g1 = '龙门吊'

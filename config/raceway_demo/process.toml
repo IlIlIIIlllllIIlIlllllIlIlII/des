@@ -38,8 +38,8 @@ parallel = ['bind_top', 'bind_bottom']
 [[routes.B32]]
 name = 'hold_jigs'
 process_time = 0.0
-acquire = ['top_jig', 'bottom_jig']
-hold = ['top_jig', 'bottom_jig']
+acquire = ['jig']
+hold = ['jig']
 release = []
 release_at = 'end'
 
@@ -48,7 +48,7 @@ name = 'release_jigs'
 process_time = 0.0
 acquire = []
 hold = []
-release = ['top_jig', 'bottom_jig']
+release = ['jig']
 release_at = 'end'
 
 [[routes.B32]]
@@ -102,7 +102,7 @@ release_at = 'end'
 [[routes.B32]]
 name = 'pallet_to_cure'
 process_time = 0
-move = { mover = 'pallet', from = 'f1f', to = 'rtc1' }
+move = { mover = 'pallet', from = 'f1f', to = 'cure1' }
 
 [[routes.B32]]
 name = 'cure'
@@ -131,7 +131,7 @@ release_at = 'end'
 [[routes.B32]]
 name = 'move'
 process_time = 0
-move = { mover = 'g1', from = 'rtc1', to = 'sto1' }
+move = { mover = 'g1', from = 'cure1', to = 'sto1' }
 
 [[routes.B32]]
 name = 'place_storage'
@@ -182,7 +182,7 @@ move = { mover = 'g1', from = 'sto1', to = 'tru' }
 [[parallel.B32.bind_top]]
 name = 'bind_top'
 process_time = [10.0, 12.0, 14.0]
-acquire = ['top_jig', 'rebar_crew']
+acquire = ['jig', 'rebar_crew']
 hold = []
 release = []
 release_at = 'end'
@@ -190,7 +190,7 @@ release_at = 'end'
 [[parallel.B32.bind_bottom]]
 name = 'bind_bottom'
 process_time = [12.0, 16.0, 20.0]
-acquire = ['bottom_jig', 'rebar_crew']
+acquire = ['jig', 'rebar_crew']
 hold = []
 release = []
 release_at = 'end'
@@ -199,35 +199,35 @@ release_at = 'end'
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
 [tracks.pallet_raceway]
 kind = 'ring'
-positions = ['p1', 'f1f', 'p2', 'f2f', 'rtc2', 'rtc1']
+positions = ['p1', 'f1f', 'cure1', 'p2', 'f2f', 'cure2']
 # 相邻边长度（米）
-edges.'p1-f1f' = 72.6824264526367
-edges.'f1f-p2' = 94.5484466552734
-edges.'p2-f2f' = 78.4756698608398
-edges.'f2f-rtc2' = 1.0
-edges.'rtc2-rtc1' = 70.4453125
-edges.'rtc1-p1' = 1.0
+edges.'p1-f1f' = 0.49019622802734
+edges.'f1f-cure1' = 80.8135604858398
+edges.'cure1-p2' = 217.924491882324
+edges.'p2-f2f' = 0.55425262451172
+edges.'f2f-cure2' = 81.4712524414063
+edges.'cure2-p1' = 418.363319396973
 
 [tracks.gan_loop]
 kind = 'ring'
-positions = ['rebar', 'rtc1', 'f1f', 'rtc2', 'f2f', 'sto1', 'sto2', 'tru', 'tru_r', 'sto2_r', 'sto1_r', 'f2f_r', 'rtc2_r', 'f1f_r', 'rtc1_r', 'rebar_r']
+positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'tru', 'tru_r', 'sto2_r', 'sto1_r', 'rebar_r', 'cure2_r', 'cure1_r', 'f1f_r', 'f2f_r']
 # 相邻边长度（米）
-edges.'rebar-rtc1' = 47.77734375
-edges.'rtc1-f1f' = 65.73046875
-edges.'f1f-rtc2' = 4.71484375
-edges.'rtc2-f2f' = 0.68957519531249
-edges.'f2f-sto1' = 81.0877685546875
+edges.'f2f-f1f' = 0.32476806640625
+edges.'f1f-cure1' = 80.3233642578125
+edges.'cure1-cure2' = 0.82312011718751
+edges.'cure2-rebar' = 37.5379333496094
+edges.'rebar-sto1' = 40.0
 edges.'sto1-sto2' = 60.0
 edges.'sto2-tru' = 140.0
 edges.'tru-tru_r' = 1.0
 edges.'tru_r-sto2_r' = 140.0
 edges.'sto2_r-sto1_r' = 60.0
-edges.'sto1_r-f2f_r' = 81.0877685546875
-edges.'f2f_r-rtc2_r' = 0.68957519531249
-edges.'rtc2_r-f1f_r' = 4.71484375
-edges.'f1f_r-rtc1_r' = 65.73046875
-edges.'rtc1_r-rebar_r' = 47.77734375
-edges.'rebar_r-rebar' = 1.0
+edges.'sto1_r-rebar_r' = 40.0
+edges.'rebar_r-cure2_r' = 37.5379333496094
+edges.'cure2_r-cure1_r' = 0.82312011718751
+edges.'cure1_r-f1f_r' = 80.3233642578125
+edges.'f1f_r-f2f_r' = 0.32476806640625
+edges.'f2f_r-f2f' = 1.0
 
 
 # ---- 轨道移动体（龙门吊/轨道小车等）----
@@ -238,12 +238,12 @@ speed = 1.0   # 米/秒
 
 [movers.p2]
 track = 'pallet_raceway'
-start = 'p1'
+start = 'p2'
 speed = 1.0   # 米/秒
 
 [movers.g1]
 track = 'gan_loop'
-start = 'rebar'
+start = 'f2f'
 speed = 0.5   # 米/秒
 
 

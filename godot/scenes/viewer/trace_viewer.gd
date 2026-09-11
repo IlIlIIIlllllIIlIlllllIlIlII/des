@@ -12,6 +12,7 @@ extends Control
 
 const DEFAULT_TRACE_REL := "results/raceway_demo/trace.json"
 const DEFAULT_LAYOUT_REL := "config/raceway_demo/layout.json"
+const SPEEDS := [0.5, 1.0, 2.0, 4.0, 8.0, 20.0, 60.0, 300.0, 1200.0]
 const BEAM_COLORS := [
 	Color(0.36, 0.65, 0.98), Color(0.98, 0.62, 0.35), Color(0.55, 0.85, 0.45),
 	Color(0.92, 0.45, 0.62), Color(0.72, 0.55, 0.95), Color(0.40, 0.85, 0.85),
@@ -77,13 +78,16 @@ func _build_ui() -> void:
 	sp_lbl.text = "倍速"
 	bar.add_child(sp_lbl)
 	_speed_opt = OptionButton.new()
-	for s in [0.5, 1.0, 2.0, 4.0, 8.0, 20.0]:
+	# 一场仿真是几十天（~500h），而移动体真正走行的时间占比不到 1% ——
+	# 倍速要能拉到很大，否则"播放"基本看不到动静
+	for s in SPEEDS:
 		var sl := str(int(s)) if s == floorf(s) else str(s)
 		_speed_opt.add_item(sl + "×")
-	_speed_opt.selected = 1
-	_speed_opt.item_selected.connect(func(i: int): _speed = [0.5, 1.0, 2.0, 4.0, 8.0, 20.0][i])
+	_speed_opt.selected = SPEEDS.find(1.0)
+	_speed_opt.item_selected.connect(func(i: int): _speed = SPEEDS[i])
 	bar.add_child(_speed_opt)
 	bar.add_child(_make_button("回到起点", func(): _seek(0.0)))
+	bar.add_child(_make_button("⏭ 下一个动作", _on_jump_next))
 	bar.add_child(_make_button("载入 trace", _on_open_trace))
 	bar.add_child(_make_button("载入 layout", _on_open_layout))
 	_time_lbl = Label.new()
@@ -245,6 +249,7 @@ func _build_res_groups() -> void:
 	_band_res.clear()
 	if _layout == null:
 		return
+	var used := {}
 	for s in _layout.stations:
 		var sd := s as StationDef
 		if sd.type == "mover" or sd.type == "pallet":
@@ -252,14 +257,30 @@ func _build_res_groups() -> void:
 		var keys := _res_keys_for_type(sd)
 		if keys.is_empty():
 			continue
-		var k := str(keys[0])
-		var arr: Array = _res_groups.get(k, [])
-		arr.append(sd)
-		_res_groups[k] = arr
+		# 一个站点可以对应多个工序资源（胎架 = 顶板胎架 + 底腹板胎架），
+		# 它的格位显示这些资源的占用者并集 —— 否则后一个会变成"没有资源的设备"
+		_res_groups[sd.id] = keys
+		for k in keys:
+			used[str(k)] = true
+	_res_groups.erase("")
 	if _doc != null:
+		# 台车模型下 bed = 台车槽位（已经由移动台座本身体现）；
+		# mover_pools 是派工池（已经由池里各台移动体体现）—— 都不该再进设备带。
+		var pallet_model := false
+		for s in _layout.stations:
+			if (s as StationDef).type == "pallet":
+				pallet_model = true
+				break
+		var pools := {}
+		for k in (_doc.meta.get("mover_pools", {}) as Dictionary):
+			pools[str(k)] = true
 		for k in _doc.resources:
 			var key := str(k)
-			if _doc.is_segment(key) or _doc.is_mover(key) or _res_groups.has(key):
+			if _doc.is_segment(key) or _doc.is_mover(key) or used.has(key):
+				continue
+			if pools.has(key):
+				continue
+			if pallet_model and key == "bed":
 				continue
 			_band_res.append(key)
 		_band_res.sort()
@@ -272,7 +293,8 @@ func _res_keys_for_type(sd: StationDef) -> Array:
 		"cure", "curing": return ["curing_shed"]
 		"storage": return ["storage"]
 		"rebar": return ["rebar_station", "rebar_crew"]
-		"jigs": return ["top_jig", "bottom_jig"]
+		"jigs": return ["jig"]         # 一个胎架站 = 一个胎架（不再拆顶板/底腹板）
+		"bed": return ["bed"]          # 真正的「制梁台座」布局（台车模型下 bed 由移动台座体现）
 	return []
 
 
@@ -323,6 +345,32 @@ func _on_play_toggle() -> void:
 	_play_btn.text = "⏸ 暂停" if _playing else "▶ 播放"
 
 
+## 跳到下一个"移动体开始走行"的时刻 —— 一场仿真里这种时刻只有几十个，
+## 而它们之间的空隙动辄几十小时，靠拖时间轴一个个找太费劲。
+func _on_jump_next() -> void:
+	if _doc == null or _rc == null:
+		return
+	_playing = false
+	_play_btn.text = "▶ 播放"
+	var t := _doc.next_action_time(_rc.h)
+	if t < 0.0:
+		_push_status("后面没有移动体的动作了（已到 %.1f h）" % _rc.h)
+		return
+	_seek(t)
+	_push_status("跳到 %.1f h（第 %.0f 天）：%s 开始走行" % [
+		t, floorf(t / 24.0) + 1.0, _next_mover_at(t)])
+
+
+func _next_mover_at(t: float) -> String:
+	for e0 in _doc.events:
+		var e := e0 as Dictionary
+		if absf(float(e.get("t", 0.0)) - t) > 1e-6:
+			continue
+		if str(e.get("type", "")) == "occ_acquire" and _doc.is_mover(str(e.get("resource", ""))):
+			return _doc.res_label(str(e.get("resource", "")))
+	return "移动体"
+
+
 func _seek(t: float) -> void:
 	if _rc == null:
 		return
@@ -351,25 +399,32 @@ func _refresh() -> void:
 	_update_beam_rows()
 
 
-## 把每个工序资源的占用者按顺序分配到它对应站点的格位上（就地更新，绘制层共享引用）
+## 把站点对应的工序资源的占用者填到它的格位上（就地更新，绘制层共享引用）。
+## 一个站点可能对应多个资源（胎架 = 顶板胎架 + 底腹板胎架）→ 取并集。
+## 格位数 = max(站点容量, 各资源容量之和)：胎架站因此显示 2 顶板 + 2 底腹板共 4 格。
 func _update_slots() -> void:
 	_slot_map.clear()
-	if _rc == null:
+	if _rc == null or _layout == null:
 		return
-	for key in _res_groups:
-		var stations: Array = _res_groups[key]
-		var occ := _rc.res_occupants(str(key))
-		var i := 0
-		for s in stations:
-			var sd := s as StationDef
-			var arr: Array = []
-			arr.resize(maxi(sd.capacity, 1))
-			arr.fill("")
-			for k in arr.size():
-				if i < occ.size():
-					arr[k] = occ[i]
-					i += 1
-			_slot_map[sd.id] = arr
+	for s in _layout.stations:
+		var sd := s as StationDef
+		var keys: Array = _res_groups.get(sd.id, [])
+		if keys.is_empty():
+			continue
+		var occ: Array = []
+		var cap := maxi(sd.capacity, 1)
+		var sum := 0
+		for k in keys:
+			occ.append_array(_rc.res_occupants(str(k)))
+			sum += _rc.doc.res_cap(str(k))
+		cap = maxi(cap, sum)
+		var arr: Array = []
+		arr.resize(cap)
+		arr.fill("")
+		for i in cap:
+			if i < occ.size():
+				arr[i] = occ[i]
+		_slot_map[sd.id] = arr
 
 
 func _build_beam_rows() -> void:
@@ -468,8 +523,24 @@ func _rebuild_static() -> void:
 	_band_y = _content_bounds().end.y + 60.0
 	(_rail_layer as RailLayer).set_data(_layout)
 	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _beam_colors, _band_res, _band_y)
-	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors)
+	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _wrap_pairs())
 	_update_slots()
+
+
+## 每条轨道的"闭环边"（最后一个节点 → 第一个节点）。
+## 跑道里这条边是台车的回程，必须绕返回线走 —— 生成器就是这么算边长的，
+## 回放也得走同一条路径，否则画面距离和仿真时长对不上。
+func _wrap_pairs() -> Dictionary:
+	var out := {}
+	if _doc == null:
+		return out
+	for tn in _doc.tracks:
+		var name := str(tn)
+		var pos := _doc.track_positions(name)
+		if pos.size() < 2:
+			continue
+		out[name] = [str(pos[pos.size() - 1]), str(pos[0])]
+	return out
 
 
 ## 全部站点 + 轨道端点 + 设备带的包围盒
@@ -635,8 +706,8 @@ class StationLayer:
 			x += w + 12.0
 
 	func _draw_slots(font: Font, sd: StationDef, r: Rect2) -> void:
-		var cap := maxi(sd.capacity, 1)
 		var occ: Array = _slots.get(sd.id, [])
+		var cap := maxi(occ.size(), 1)
 		var sw := r.size.x / float(cap)
 		for i in cap:
 			var cell := Rect2(r.position.x + sw * i + 1.0, r.position.y + 1.0, sw - 2.0, r.size.y - 2.0)
@@ -657,35 +728,93 @@ class MoverLayer:
 	var _rp: RailPath
 	var _rc: ReplayController
 	var _colors: Dictionary = {}
+	var _wraps: Dictionary = {}     # 轨道名 -> [闭环边起点, 闭环边终点]
 
-	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary) -> void:
+	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary,
+			wraps: Dictionary) -> void:
 		_layout = layout
 		_rp = rp
 		_rc = rc
 		_colors = colors
+		_wraps = wraps
 		queue_redraw()
 
 	func _draw() -> void:
 		if _rc == null or _rp == null:
 			return
 		var font := MsdfFonts.get_font()
+		# 先算位置：同一位置有多台移动体时要错开画 —— 模型的 start 常常是同一个节点
+		# （如两台台座都从环的第一个节点出发），不错开就只看得见叠在最上面的那台
+		var items: Array = []
+		var slots := {}
 		for mv in _rc.doc.movers:
 			var name := str(mv)
 			var info := _rc.mover_at(name, _rc.h)
 			var kind := _kind(name)
-			var p := _rp.node_pos(str(info["from"]))
-			if str(info["to"]) != "":
-				p = _rp.point_at(str(info["from"]), str(info["to"]), float(info["u"]), kind)
+			var p := _rp.anchor_of(str(info["from"]), kind)
+			var to := str(info["to"])
+			if to != "":
+				var pts := _seg_path(name, str(info["from"]), to, kind)
+				if pts.size() >= 2:
+					p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
+				else:
+					p = _rp.carriage_at(str(info["from"]), to, float(info["u"]), kind)
+			var key := "%d|%d" % [int(roundf(p.x / 10.0)), int(roundf(p.y / 10.0))]
+			var n := int(slots.get(key, 0))
+			slots[key] = n + 1
+			items.append({"name": name, "kind": kind, "info": info, "p": p, "n": n})
+		for it0 in items:
+			var it := it0 as Dictionary
+			var name := str(it["name"])
+			var kind := str(it["kind"])
+			var info := it["info"] as Dictionary
+			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * 16.0)
 			var is_gantry := kind == "gantry"
-			var box := Vector2(34, 22) if is_gantry else Vector2(26, 16)
+			# 框按**它自己的平面尺寸**画（与站点框同一套换算），不然台座只有一个小点
+			var box := Vector2(38, 24) if is_gantry else Vector2(30, 18)
+			if _layout != null:
+				for s in _layout.stations:
+					var sd := s as StationDef
+					if sd.id == name:
+						box = StationNode.geom_size(sd, _layout.scale_m_per_px)
+						break
 			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
-			if float(info["u"]) > 0.0 and float(info["u"]) < 1.0:
+			# 载着梁 → 用梁的颜色填充，一眼看出哪台车上有梁
+			var riders := _rc.res_occupants(name)
+			if not riders.is_empty():
+				col = _bcolor(str(riders[0]))
+			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:
 				col = col.lightened(0.3)
 			draw_rect(Rect2(p - box * 0.5, box), col, true)
-			draw_rect(Rect2(p - box * 0.5, box), col.darkened(0.45), false, 1.5, true)
-			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0),
-				("龙门吊 " + name) if is_gantry else name,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col.lightened(0.4))
+			draw_rect(Rect2(p - box * 0.5, box), col.darkened(0.45), false, 2.0, true)
+			if not riders.is_empty():
+				draw_string(font, p + Vector2(-box.x * 0.5 + 3.0, box.y * 0.5 - 5.0),
+					str(riders[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.1, 0.1, 0.12))
+			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0), _label_of(name),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.85, 0.88, 0.95))
+
+		## 这段走的路径：闭环边（回程）绕返回线，其余按最短路径。
+		## 必须与生成器算边长的口径一致，否则画面距离和仿真时长对不上。
+	func _seg_path(mover: String, from: String, to: String, kind: String) -> PackedVector2Array:
+		var track := _rc.doc.mover_track(mover)
+		var w = _wraps.get(track)
+		if w != null:
+			var pair := w as Array
+			if pair.size() == 2 and str(pair[0]) == from and str(pair[1]) == to:
+				return _rp.path_via_return(from, to)
+		return _rp.path(from, to, kind)
+
+		## 用布局里给移动体起的名字（1#移动台座 / 龙门吊），而不是内部 id（p1/p2/g1）
+	func _label_of(mover: String) -> String:
+		if _layout != null:
+			for s in _layout.stations:
+				var sd := s as StationDef
+				if sd.id == mover:
+					return sd.label if sd.label != "" else mover
+		return mover
+
+	func _bcolor(id: String) -> Color:
+		return _colors.get(id, Color(0.6, 0.62, 0.68)) as Color
 
 	func _kind(mover: String) -> String:
 		if _layout != null:

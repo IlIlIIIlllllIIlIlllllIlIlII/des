@@ -32,14 +32,20 @@ func _test_positions(layout: YardLayout, rp: RailPath) -> void:
 		_expect(rp.has_node(sd.id), "节点 %s 在轨道图里" % sd.id)
 		var want := RailPath.station_pos(sd, layout)
 		var got := rp.node_pos(sd.id)
-		_expect(got.distance_to(want) < 0.5,
+		# 容差 = 顶点合并阈值：台座压在模板位上（相距 < 1px）时两者会并成一个顶点，
+		# 这是对的 —— 它们物理上就在同一个位置
+		_expect(got.distance_to(want) < RailPath.MERGE_EPS + 0.5,
 			"%s 坐标一致：want %s got %s" % [sd.id, str(want), str(got)])
 	# p1 在 1# 前进线上（y = fw1 的 y）
 	var p1 := rp.node_pos("p1")
 	_expect(absf(p1.y - 360.0) < 1.0, "p1 落在 1# 前进线上（y=360，实际 %.1f）" % p1.y)
 	var p1r := rp.node_pos("p1_r")
 	_expect(p1r.distance_to(p1) < 0.5, "p1_r 与 p1 同位置")
-	_expect(absf(rp.node_pos("rtc1").y - 240.0) < 1.0, "rtc1 落在返回线上（y=240）")
+	# 新布局：养护棚在前进线上，返回线上没有站点
+	_expect(absf(rp.node_pos("cure1").y - 360.0) < 1.0, "cure1 落在 1# 前进线上（y=360）")
+	_expect(absf(rp.node_pos("cure2").y - 480.0) < 1.0, "cure2 落在 2# 前进线上（y=480）")
+	# 返回线端点注册成了路点名字
+	_expect(rp.has_node("ret1@0") and rp.has_node("ret1@1"), "返回线两端可作为路点引用")
 
 
 ## 跨线段的路线必须沿轨道绕行，而不是斜穿场地
@@ -66,8 +72,21 @@ func _test_route_along_rails(layout: YardLayout, rp: RailPath) -> void:
 	_expect(absf(d_same - d_direct) < 1.0,
 		"p1→f1f 同轨直达（%.0f vs %.0f）" % [d_same, d_direct])
 
+	# 回程必须绕返回线（最短路径会从线尾横移轨抄近路倒着退回另一条线）
+	var direct := rp.path("cure2", "p1", "pallet")
+	var via_ret := rp.path_via_return("cure2", "p1")
+	_expect(RailPath.polyline_length(via_ret) > RailPath.polyline_length(direct) * 1.2,
+		"绕返回线的回程 %.0f px 明显长于最短路径 %.0f px" % [
+			RailPath.polyline_length(via_ret), RailPath.polyline_length(direct)])
+	_expect(via_ret.size() >= 4, "回程折线包含返回线（%d 个点）" % via_ret.size())
+	var on_ret := 0
+	for i in via_ret.size():
+		if absf((via_ret[i] as Vector2).y - 240.0) < 0.5:
+			on_ret += 1
+	_expect(on_ret >= 2, "回程折线确实落在返回线上（y=240 的点 %d 个）" % on_ret)
+
 	# 龙门吊从养护棚到存梁台座：走龙门吊轨 + 两端吊具横摆（存梁台座不在轨道上）
-	var g := rp.path("rtc1", "sto1", "gantry")
+	var g := rp.path("cure1", "sto1", "gantry")
 	_expect(g.size() >= 2, "rtc1→sto1 有路径")
 	_expect((g[g.size() - 1] as Vector2).distance_to(rp.node_pos("sto1")) < 0.5, "终点 = 存梁台座")
 	var n := g.size()

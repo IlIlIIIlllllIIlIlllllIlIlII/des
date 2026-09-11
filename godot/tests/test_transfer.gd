@@ -47,7 +47,7 @@ func _test_xfer() -> void:
 
 	var ring := _raceway_ring(l)
 	_expect(not ring.is_empty(), "生成台车环")
-	_check_two_dock_edges(ring)
+	_check_ring_edges(ring, l)
 
 	var res := ConfigFallback.build(l)
 	var sc := str(res["scenario"])
@@ -88,7 +88,7 @@ func _test_gantry() -> void:
 
 	var ring := _raceway_ring(l)
 	_expect(not ring.is_empty(), "生成台车环")
-	_check_two_dock_edges(ring)
+	_check_ring_edges(ring, l)
 
 	var res := ConfigFallback.build(l)
 	var sc := str(res["scenario"])
@@ -117,7 +117,7 @@ func _test_no_xfer_regression() -> void:
 		"无横移轨的老夹具判定为 gantry，实际 " + GeneratorUtil.transfer_mode(l))
 	var ring := _raceway_ring(l)
 	_expect(not ring.is_empty(), "老夹具仍生成台车环")
-	_check_two_dock_edges(ring)
+	_check_ring_edges(ring, l)
 
 
 # ---------------------------------------------------------------------------
@@ -130,21 +130,33 @@ func _raceway_ring(l: YardLayout) -> Dictionary:
 	return {}
 
 
-## 两条端头边 = 对接位移；其余边为真实纵移长度（> 对接位移）
-func _check_two_dock_edges(ring: Dictionary) -> void:
+## 边长必须按"沿物理轨道的真实路径"算（不是两点直线）：
+## 每条边都为正；末→首那条（台车的回程）要绕返回线，一定长于两点直线。
+func _check_ring_edges(ring: Dictionary, layout: YardLayout) -> void:
 	var order: Array = ring.get("order", [])
 	var edges: Dictionary = ring.get("edges", {})
 	if order.size() < 3:
-		_expect(false, "环节点 < 3，无法校验换向段")
+		_expect(false, "环节点 < 3，无法校验边长")
 		return
-	var docked := 0
 	for k in edges:
-		if absf(float(edges[k]) - GeneratorUtil.XFER_DOCK_M) < 1e-9:
-			docked += 1
-	_expect(docked == 2, "恰好 2 条换向段边取对接位移，实际 %d" % docked)
-	var wrap := "%s-%s" % [str(order[order.size() - 1]), str(order[0])]
-	_expect(absf(float(edges.get(wrap, -1.0)) - GeneratorUtil.XFER_DOCK_M) < 1e-9,
-		"末→首（头换向段）取对接位移")
+		_expect(float(edges[k]) > 0.0, "边 %s 为正（%.2f）" % [k, float(edges[k])])
+	var last := str(order[order.size() - 1])
+	var first := str(order[0])
+	var wrap := "%s-%s" % [last, first]
+	var straight := _node_pos(layout, last).distance_to(_node_pos(layout, first)) * layout.scale_m_per_px
+	# 端头用横移轨闭合的布局：回程必须绕返回线走，一定比两点直线长。
+	# （没有横移轨的布局轨道图是断的，回程无法绕行，只能退回直线距离）
+	if GeneratorUtil.transfer_mode(layout) == "xfer_car":
+		_expect(float(edges.get(wrap, 0.0)) > straight + 1.0,
+			"回程边 %.1f m 绕返回线（两点直线只有 %.1f m）" % [float(edges.get(wrap, 0.0)), straight])
+
+
+func _node_pos(layout: YardLayout, id: String) -> Vector2:
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.id == id:
+			return RailPath.station_pos(sd, layout)
+	return Vector2.ZERO
 
 
 func _count(hay: String, needle: String) -> int:

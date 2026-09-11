@@ -41,14 +41,31 @@ func _initialize() -> void:
 			miss.append((s as StationDef).id)
 	_expect(miss.is_empty(), "布局站点都在轨道图里（缺 %s）" % str(miss))
 
-	# 资源分组：一个资源对多个站点时按顺序分配占用格
+	# 站点 → 工序资源（一个站点可对应多个资源：胎架 = 顶板胎架 + 底腹板胎架）
 	var groups: Dictionary = v.get("_res_groups")
-	_expect((groups.get("storage", []) as Array).size() == 4, "4 个存梁台座归到 storage")
-	_expect((groups.get("curing_shed", []) as Array).size() == 2, "2 个养护棚归到 curing_shed")
-	_expect((groups.get("form", []) as Array).size() == 2, "2 个模板归到 form")
+	var by_res := {}
+	for sid in groups:
+		for rk in (groups[sid] as Array):
+			by_res[rk] = int(by_res.get(rk, 0)) + 1
+	_expect(int(by_res.get("storage", 0)) == 4, "4 个站点归到 storage，实际 %d" % int(by_res.get("storage", 0)))
+	_expect(int(by_res.get("curing_shed", 0)) == 2, "2 个站点归到 curing_shed")
+	_expect(int(by_res.get("form", 0)) == 2, "2 个站点归到 form")
+	var jigs: Array = groups.get("jigs", [])
+	_expect(jigs == ["jig"], "胎架站对应唯一的 jig 资源，实际 %s" % str(jigs))
 	var band: Array = v.get("_band_res")
 	_expect(band.has("xfer_car_head") and band.has("xfer_car_tail"),
 		"横移台车进设备带（布局里没有独立站点），实际 %s" % str(band))
+	_expect(not band.has("jig"), "胎架不该是孤儿设备（它已经放在画布上了）")
+	_expect(not band.has("bed"), "台车模型下 bed 不该进设备带（它就是移动台座槽位）")
+	_expect(not band.has("pallet"), "派工池不该进设备带（已由各台移动体体现）")
+
+	# 龙门吊的停靠点在轨外（初始 `rebar` 是自由站）→ 车体位置必须落在龙门吊轨上
+	var gantry_anchor := rp.anchor_of("rebar", "gantry")
+	var rebar_pos := rp.node_pos("rebar")
+	_expect(gantry_anchor.distance_to(rebar_pos) > 1.0,
+		"钢筋加工区在轨外（%s vs %s）" % [str(rebar_pos), str(gantry_anchor)])
+	_expect(absf(gantry_anchor.y - 160.0) < 0.5,
+		"龙门吊车体停靠在龙门吊轨上（y=160，实际 %.1f）" % gantry_anchor.y)
 
 	var rows: Dictionary = v.get("_beam_rows")
 	_expect(rows.size() == 8, "梁行 8 条，实际 %d" % rows.size())

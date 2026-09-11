@@ -146,16 +146,21 @@ func scenario_overrides() -> Dictionary:
 	var jig := 0
 	var mover := 0
 	var equip := {}
+	# 数量口径：**画布上放了几个就是几个**。
+	# 「钢筋加工区」「胎架」严格按个数（一个站 = 一个，站点的 capacity 字段不参与）。
+	# 「制梁台座/模板/养护棚/存梁台座」暂时仍按 capacity 求和 ——
+	# 老的 demo_ring 夹具是用 capacity 表示"几个"，改口径会连带改掉那边的基准；
+	# 新布局里这些站点的 capacity 都是 1，两种口径结果相同。
 	for s in stations:
 		var sd := s as StationDef
 		match sd.type:
 			"bed": bed += sd.capacity
 			"form": form += sd.capacity
 			"storage": storage += sd.capacity
-			"rebar": rebar = max(rebar, sd.capacity)
+			"rebar": rebar += 1
 			"curing": curing += sd.capacity
 			"cure": curing += sd.capacity
-			"jigs": jig = max(jig, sd.capacity)
+			"jigs": jig += 1
 			"mover": mover += 1
 			"equipment":
 				for k in sd.params:
@@ -167,8 +172,7 @@ func scenario_overrides() -> Dictionary:
 		o["resources.rebar_crew"] = rebar
 	if curing > 0: o["resources.curing_shed"] = curing
 	if jig > 0:
-		o["resources.top_jig"] = jig
-		o["resources.bottom_jig"] = jig
+		o["resources.jig"] = jig
 	if mover > 0 or not movers.is_empty():
 		o["gantry_cranes"] = 0
 	# 台车流水线（有 pallet 池）时，模板/浇筑/张拉/压浆是"每条线独占一套"，

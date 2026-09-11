@@ -93,8 +93,7 @@ func _check(editor: Node) -> void:
 		var order: Array = ring.get("order", [])
 		var edges: Dictionary = ring.get("edges", {})
 		var wrap := "%s-%s" % [str(order[order.size() - 1]), str(order[0])]
-		_expect(absf(float(edges.get(wrap, -1.0)) - GeneratorUtil.XFER_DOCK_M) < 1e-9,
-			"环闭合（末→首 = 对接位移）")
+		_expect(float(edges.get(wrap, 0.0)) > 0.0, "环闭合（末→首边长 %.1f m > 0）" % float(edges.get(wrap, 0.0)))
 
 
 func _pallet_ring(l: YardLayout) -> Dictionary:

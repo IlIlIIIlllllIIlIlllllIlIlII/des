@@ -19,6 +19,8 @@ var slots: Dictionary = {}
 var beams: Dictionary = {}
 ## 移动体位置缓存（按 (mover, t) 惰性算，_apply_until 时整体失效）
 var _pos_cache: Dictionary = {}
+## 持有次数：res -> {beam: 次数}（同一根梁同一时刻可能先放后取）
+var _hold: Dictionary = {}
 
 var _i := 0
 
@@ -38,6 +40,7 @@ func _reset() -> void:
 	slots.clear()
 	beams.clear()
 	_pos_cache.clear()
+	_hold.clear()
 	for k in doc.resources:
 		var key := str(k)
 		if doc.is_segment(key):
@@ -113,21 +116,41 @@ func _on_acquire(res: String, beam: String, t: float) -> void:
 	# 这里只维护"谁占了哪个资源格子"，供绘制占用格用。
 	if doc.is_segment(res):
 		return
-	var arr: Array = slots.get(res, [])
-	for i in arr.size():
-		if str(arr[i]) == "":
-			arr[i] = beam
-			slots[res] = arr
-			return
+	# 按"持有次数"记账：同一根梁在同一时刻可能对同一资源先 release 再 acquire
+	# （并行子路线交接，见下），只按梁号清格位会把刚取到的格又清掉。
+	var m: Dictionary = _hold.get(res, {})
+	var n := int(m.get(beam, 0)) + 1
+	m[beam] = n
+	_hold[res] = m
+	if n > 1:
+		return   # 已经在格位里了
+	_place_in_slot(res, beam)
 
 
 func _on_release(res: String, beam: String, t: float) -> void:
 	if res == "" or doc.is_segment(res):
 		return
+	var m: Dictionary = _hold.get(res, {})
+	var n := int(m.get(beam, 0)) - 1
+	if n > 0:
+		m[beam] = n
+		_hold[res] = m
+		return
+	m.erase(beam)
+	_hold[res] = m
 	var arr: Array = slots.get(res, [])
 	for i in arr.size():
 		if str(arr[i]) == beam:
 			arr[i] = ""
+			slots[res] = arr
+			return
+
+
+func _place_in_slot(res: String, beam: String) -> void:
+	var arr: Array = slots.get(res, [])
+	for i in arr.size():
+		if str(arr[i]) == "":
+			arr[i] = beam
 			slots[res] = arr
 			return
 

@@ -13,6 +13,9 @@ extends RefCounted
 
 const MERGE_EPS := 1.0   # 顶点合并容差（px）：横移轨端点与前进/返回线端点本来就重合
 
+var _layout: YardLayout = null
+var _return_rail := ""            # role=return 的那条轨道（跑道回程必须走它）
+var _anchor_cache: Dictionary = {}
 var _verts: Array = []            # Vector2 列表
 var _adj_pallet: Array = []       # 台车：只能走台车轨（前进/返回/横移）
 var _adj_gantry: Array = []       # 龙门吊：走龙门吊轨 + 到各工位的"吊具横摆"边
@@ -50,17 +53,28 @@ func _build(layout: YardLayout) -> void:
 	_adj_gantry.clear()
 	_node_vert.clear()
 	_path_cache.clear()
+	_anchor_cache.clear()
+	_layout = layout
 	if layout == null:
 		return
 
 	# 0) 轨道端点（端点重合处会被自动合并 —— 横移轨就是靠这个把两条线接起来的，
-	#    否则没挂站点的横移轨一条边都不贡献，图就是断的）
+	#    否则没挂站点的横移轨一条边都不贡献，图就是断的）。
+	#    端点同时注册成 `<轨道id>@0` / `<轨道id>@1` 这样的"路点"名字，
+	#    生成器和回放都能直接引用"某条轨道的某一端"。
 	for r in layout.rails:
-		var ends: Array = (r as Dictionary).get("ends", [])
+		var rd := r as Dictionary
+		var ends: Array = rd.get("ends", [])
 		if ends.size() != 2:
 			continue
-		_add_vertex(Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1])))
-		_add_vertex(Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1])))
+		var rid := str(rd.get("id", ""))
+		var v0 := _add_vertex(Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1])))
+		var v1 := _add_vertex(Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1])))
+		if rid != "":
+			_node_vert["%s@0" % rid] = v0
+			_node_vert["%s@1" % rid] = v1
+		if str(rd.get("role", "")) == "return" and _return_rail == "":
+			_return_rail = rid
 
 	# 1) 站点顶点
 	for s in layout.stations:
@@ -201,6 +215,73 @@ func path(a: String, b: String, kind := "pallet") -> PackedVector2Array:
 		out.append(node_pos(ka))
 	_path_cache[key] = out
 	return out
+
+
+## 移动体"车体"的停靠点。
+## 龙门吊的车体**始终在龙门吊轨上** —— 它的停靠节点可能是个轨外的工位
+## （如 `rebar` 钢筋加工区、`sto1` 存梁台座），这时取该工位在轨上的最近点，
+## 而不是把整车画到轨道外面去。台车本来就在自己的轨上，直接用节点位置。
+func anchor_of(node: String, kind: String) -> Vector2:
+	if kind != "gantry" or _layout == null:
+		return node_pos(node)
+	var key := "a|%s" % base_node(node)
+	if _anchor_cache.has(key):
+		return _anchor_cache[key] as Vector2
+	var proj := _nearest_on_rails(_layout, node_pos(node))
+	var p := node_pos(node) if proj.is_empty() else proj["pos"] as Vector2
+	_anchor_cache[key] = p
+	return p
+
+
+## 绕**返回线**走的路径（跑道的回程）：a → 返回线尾端 → 沿返回线 → 返回线头端 → b。
+## 为什么需要它：最短路径会从"线尾的横移轨"抄近路、倒着退回另一条线 ——
+## 而跑道的实际流程是"走到线尾 → 过横移轨 → 沿返回线回来 → 过横移轨 → 回到线头"。
+## 没有返回线时退化为最短路径。
+func path_via_return(a: String, b: String) -> PackedVector2Array:
+	if _return_rail == "":
+		return path(a, b, "pallet")
+	var p_in := path(a, _return_rail + "@1", "pallet")    # 到返回线尾端
+	var p_mid := path(_return_rail + "@1", _return_rail + "@0", "pallet")  # 沿返回线走一遍
+	var p_out := path(_return_rail + "@0", b, "pallet")   # 从返回线头端到终点
+	if p_in.size() < 2 or p_out.size() < 2:
+		return path(a, b, "pallet")
+	var out := PackedVector2Array()
+	out.append_array(p_in)
+	for i in range(1, p_mid.size()):
+		out.append(p_mid[i])
+	for i in range(1, p_out.size()):
+		out.append(p_out[i])
+	return out
+
+
+func return_rail_length_m() -> float:
+	if _return_rail == "" or _layout == null:
+		return 0.0
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) != _return_rail:
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			return 0.0
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		return p0.distance_to(p1) * _layout.scale_m_per_px
+	return 0.0
+
+
+## 车体位置：在 A→B 路径上按 u 插值，但两端替换为"车体停靠点"
+## （龙门吊因此不会滑出轨道；台车两者相同，等价于普通插值）
+func carriage_at(a: String, b: String, u: float, kind: String) -> Vector2:
+	var pts := path(a, b, kind)
+	if pts.size() == 0:
+		return anchor_of(a, kind)
+	if pts.size() == 1:
+		return anchor_of(a, kind)
+	var car := pts.duplicate()
+	car[0] = anchor_of(a, kind)
+	car[car.size() - 1] = anchor_of(b, kind)
+	return point_on_polyline(car, clampf(u, 0.0, 1.0))
 
 
 ## A→B 折线上按弧长比例 u 取点（u=0/1 正好在两端）

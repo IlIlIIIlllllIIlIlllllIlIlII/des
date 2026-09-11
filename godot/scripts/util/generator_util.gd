@@ -348,6 +348,18 @@ static func transfer_mode(layout: YardLayout) -> String:
 	return "mixed"
 
 
+## 环上一条边的长度：沿**物理轨道**走出来的路径长度（与回放画出来的路径一致），
+## 而不是两点直线距离。图上找不到路径（节点不在轨道上）时退回直线，
+## 并保证 > 0 —— 后端要求每条边都是正数。
+static func _edge_len_m(layout: YardLayout, rp: RailPath, a: String, b: String, kind: String) -> float:
+	var pts := rp.path(a, b, kind)
+	if pts.size() >= 2:
+		var d := RailPath.polyline_length(pts) * layout.scale_m_per_px
+		if d > 1e-6:
+			return d
+	return maxf(_station_pos(layout, a).distance_to(_station_pos(layout, b)) * layout.scale_m_per_px, 0.01)
+
+
 static func _build_raceway(layout: YardLayout) -> void:
 	# 多条前进线 + 1 返回线，折叠为**一条共享闭环**：正向各站 + 返回各站(反向) + 两端闭环。
 	# N 台台座作为同环上的 mover（池派工），返回/换向段天然共享、死头腿沿返程走。
@@ -373,7 +385,6 @@ static func _build_raceway(layout: YardLayout) -> void:
 			var sd := sts[i] as StationDef
 			positions.append(sd.id)
 			pts.append(sd.pos_px)
-	var fwd_count := positions.size()   # 正线段站点数：其后即尾换向
 	if ret_id != "":
 		var ret := _rail_stations_by_offset(layout, ret_id)
 		for i in range(ret.size() - 1, -1, -1):
@@ -383,17 +394,23 @@ static func _build_raceway(layout: YardLayout) -> void:
 	if positions.size() < 3:
 		return
 	var n := positions.size()
+	# 边长的唯一权威：**沿物理轨道走出来的路径长度**（RailPath，与回放画的同一条路径）。
+	# 之前用"两站点直线距离"会把跨线段画成斜穿场地的假边、把"站点→线尾/横移轨/返回线→
+	# 线头"这一整段（台车的回程）漏掉 —— 返回线一旦没挂站点，回程就只剩 1 米。
+	var rp := RailPath.build(layout)
 	var edg := {}
 	for i in n:
 		var a := str(positions[i])
 		var b := str(positions[(i + 1) % n])
-		edg["%s-%s" % [a, b]] = (pts[i] as Vector2).distance_to(pts[(i + 1) % n] as Vector2) * layout.scale_m_per_px
-	# 两条端头换向段：不用两点直线距离（那是让台车穿越空地的假边）。
-	# 真实换向时间由工序里的换向步承担（摆渡车 acquire 装置资源 / 龙门吊 move），
-	# 环上只留"换向工位上的对接位移"。
-	if 0 < fwd_count and fwd_count < n:
-		edg["%s-%s" % [str(positions[fwd_count - 1]), str(positions[fwd_count])]] = XFER_DOCK_M
-	edg["%s-%s" % [str(positions[n - 1]), str(positions[0])]] = XFER_DOCK_M
+		# 闭环那条边（最后一个站 → 第一个站）是台车的**回程**：必须绕返回线走，
+		# 不能抄线尾横移轨的近路倒着退回另一条线
+		if i == n - 1 and ret_id != "":
+			var pts_r := rp.path_via_return(a, b)
+			if pts_r.size() >= 2:
+				edg["%s-%s" % [a, b]] = maxf(
+					RailPath.polyline_length(pts_r) * layout.scale_m_per_px, 0.01)
+				continue
+		edg["%s-%s" % [a, b]] = _edge_len_m(layout, rp, a, b, "pallet")
 	var ring_id := "pallet_raceway"
 	layout.tracks.append({"id": ring_id, "kind": "ring", "order": positions, "edges": edg})
 	var start := str(positions[0])
@@ -402,8 +419,11 @@ static func _build_raceway(layout: YardLayout) -> void:
 		for i in sts.size():
 			var sd := sts[i] as StationDef
 			if sd.type == "pallet":
+				# 停靠点取**它自己所在的节点**（它本来就在环上），不要都塞到环的第一个节点 ——
+				# 否则多台台座会叠在同一个位置（回放里只看得见一台）
+				var st := sd.id if positions.has(sd.id) else start
 				layout.movers.append({
-					"id": sd.id, "kind": "pallet", "track": ring_id, "start": start,
+					"id": sd.id, "kind": "pallet", "track": ring_id, "start": st,
 					"speed_mps": float(sd.params.get("speed_mps", 1.0)),
 				})
 	_build_non_pallet_rings(layout)  # 最后：龙门吊轨（此时前进/返回线站点坐标已落实，投影准确）

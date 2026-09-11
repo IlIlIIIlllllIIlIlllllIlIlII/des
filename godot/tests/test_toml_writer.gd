@@ -69,8 +69,11 @@ func _check_scenario_spot() -> void:
 	_expect(sc.contains("beds = 2"), "scenario beds=2")
 	_expect(sc.contains("storage_capacity = 6"), "scenario storage_capacity=6")
 	_expect(sc.contains("gantry_cranes = 0"), "scenario gantry_cranes=0 行")
-	_expect(sc.contains("resources.top_jig = 3"), "scenario top_jig=3")
-	_expect(sc.contains("resource_labels.top_jig = '顶板胎架'"), "scenario label top_jig")
+	# 胎架：一个胎架站 = 一个胎架（不再拆顶板/底腹板；fixture 里放了 1 个）
+	_expect(sc.contains("resources.jig = 1"), "scenario jig=1（按放的胎架个数）")
+	_expect(sc.contains("resource_labels.jig = '胎架'"), "scenario label jig")
+	_expect(not sc.contains("top_jig"), "scenario 不再出现 top_jig")
+	_expect(not sc.contains("bottom_jig"), "scenario 不再出现 bottom_jig")
 	var dm := str(res["demand"])
 	_expect(dm.contains("qty = 3"), "demand qty=3")
 	_expect(dm.contains("install_h = 960.0"), "demand install_h")
@@ -137,10 +140,21 @@ static func _strip_comment(line: String) -> String:
 	return line.substr(0, idx).strip_edges()
 
 
+## 胎架资源名归一：后端示例配置用的是 top_jig/bottom_jig（旧模型：容量=可停留梁数），
+## 前端现在是"一个胎架站 = 一个 jig"。这里把三者归一到同一个占位符，
+## 只比对**格式/字段顺序**（本测试的目的），不比对资源命名。
+static func _norm_jig(s: String) -> String:
+	var t := s.replace("bottom_jig", "JIG").replace("top_jig", "JIG").replace("jig", "JIG")
+	# 旧模型一次占两种胎架（['JIG','JIG']），新模型只有一个 → 归一
+	while t.contains("'JIG', 'JIG'"):
+		t = t.replace("'JIG', 'JIG'", "'JIG'")
+	return t
+
+
 static func _normalize_blocks(toml: String) -> PackedStringArray:
 	var out: PackedStringArray = []
 	var block: PackedStringArray = []
-	for raw in toml.split("\n"):
+	for raw in _norm_jig(toml).split("\n"):
 		var line := _strip_comment(raw)
 		if line == "":
 			continue

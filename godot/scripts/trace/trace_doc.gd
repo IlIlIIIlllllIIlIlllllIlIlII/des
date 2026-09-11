@@ -173,6 +173,21 @@ func _build_step_intervals() -> void:
 			func(x, y): return float((x as Dictionary)["start"]) < float((y as Dictionary)["start"]))
 
 
+## 下一个"有动静"的时刻：移动体被占用（开始走行）。
+## 回放的大头是等待（养护 72h、等架梁几百小时），移动体真正走行的时间占比不到 1%，
+## 靠"播放"很难碰上 —— 用这个做「跳到下一个动作」。
+## 没有更多动作返回 -1。
+func next_action_time(after: float) -> float:
+	for e0 in events:
+		var e := e0 as Dictionary
+		var t := float(e.get("t", 0.0))
+		if t <= after + 1e-9:
+			continue
+		if str(e.get("type", "")) == "occ_acquire" and is_mover(str(e.get("resource", ""))):
+			return t
+	return -1.0
+
+
 ## 该梁在 t 时刻正在进行的工序区间；没有（未开工/已完工）返回 {}
 func current_step(beam_id: String, t: float) -> Dictionary:
 	for it0 in (step_intervals.get(beam_id, []) as Array):

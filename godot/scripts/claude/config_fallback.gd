@@ -64,6 +64,12 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 		var pool := layout.mover_pools["pallet"] as Array
 		# 台车槽位 = 台车数；且每条线独占一套模板/浇筑/张拉/压浆/养护（容量=线数）
 		s.beds = pool.size()
+		# 台车模型里 bed 就是"移动台座的槽位"，并没有独立的制梁台座 ——
+		# 名字要改对，否则报表/回放里会冒出一个场地里根本不存在的「制梁台座」
+		s.resource_labels["bed"] = "移动台座"
+		s.resource_labels_short["bed"] = "台座"
+		s.resource_labels["pallet"] = "移动台座池"
+		s.resource_labels_short["pallet"] = "台车池"
 		s.form_sets = pool.size()
 		s.concrete_placers = pool.size()
 		s.tension_jacks = pool.size()
@@ -102,11 +108,25 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 		s.resource_labels[key] = "头部横移台车" if str(end_name) == "head" else "尾部横移台车"
 		s.resource_labels_short[key] = "头横移" if str(end_name) == "head" else "尾横移"
 	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
-	_ensure_extra(s, warnings, "top_jig")
-	_ensure_extra(s, warnings, "bottom_jig")
+	_ensure_extra(s, warnings, "jig")
 	_ensure_extra(s, warnings, "curing_shed")
 	_ensure_extra(s, warnings, "rebar_crew")
+	# 移动体也用布局里给的名字（否则报表/图例里只有 p1/p2/g1 这种内部 id）
+	for m in layout.movers:
+		var mid := str((m as Dictionary).get("id", ""))
+		var lbl := _station_label(layout, mid)
+		if lbl != "":
+			s.resource_labels[mid] = lbl
+			s.resource_labels_short[mid] = lbl
 	return s
+
+
+static func _station_label(layout: YardLayout, id: String) -> String:
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.id == id:
+			return sd.label if sd.label != "" else id
+	return ""
 
 
 static func _ensure_extra(s: ScenarioParams, warnings: Array, key: String) -> void:
@@ -121,8 +141,7 @@ static func _ensure_extra(s: ScenarioParams, warnings: Array, key: String) -> vo
 
 static func _default_label(rk: String) -> String:
 	match rk:
-		"top_jig": return "顶板胎架"
-		"bottom_jig": return "底腹板胎架"
+		"jig": return "胎架"
 		"curing_shed": return "蒸汽养护棚"
 		"rebar_crew": return "钢筋绑扎班组"
 	return rk
@@ -130,8 +149,7 @@ static func _default_label(rk: String) -> String:
 
 static func _default_label_short(rk: String) -> String:
 	match rk:
-		"top_jig": return "顶板"
-		"bottom_jig": return "底腹板"
+		"jig": return "胎架"
 		"curing_shed": return "养护"
 		"rebar_crew": return "班组"
 	return rk
@@ -144,7 +162,7 @@ static func _default_label_short(rk: String) -> String:
 static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 	var cfg := RunConfig.new()
 	var ov := layout.scenario_overrides()
-	var has_jigs: bool = ov.has("resources.top_jig")
+	var has_jigs: bool = ov.has("resources.jig")
 	var has_rebar: bool = ov.has("rebar_stations")
 	var has_storage: bool = ov.has("storage_capacity")
 	var has_truck: bool = _has_type(layout, "truck")
@@ -214,15 +232,15 @@ static func _build_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool, h
 		steps.append(fork)
 		var hj := RouteStep.new()
 		hj.name = "hold_jigs"
-		hj.acquire = ["top_jig", "bottom_jig"]
-		hj.hold = ["top_jig", "bottom_jig"]
+		hj.acquire = ["jig"]
+		hj.hold = ["jig"]
 		steps.append(hj)
 		steps.append(_wait_bed_free())
 		if has_mover:
 			steps.append(_move_step("crane_to_bed", nmap["rebar"], nmap["bed"]))
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
-		rj.release = ["top_jig", "bottom_jig"]
+		rj.release = ["jig"]
 		steps.append(rj)
 	elif has_rebar:
 		var rb := RouteStep.new()
@@ -327,8 +345,8 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 		steps.append(fork)
 		var hj := RouteStep.new()
 		hj.name = "hold_jigs"
-		hj.acquire = ["top_jig", "bottom_jig"]
-		hj.hold = ["top_jig", "bottom_jig"]
+		hj.acquire = ["jig"]
+		hj.hold = ["jig"]
 		steps.append(hj)
 	elif has_rebar:
 		var rb := RouteStep.new()
@@ -341,7 +359,7 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	if has_jigs:
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
-		rj.release = ["top_jig", "bottom_jig"]
+		rj.release = ["jig"]
 		steps.append(rj)
 	# 登车：bed = 台车槽位（容量=台车数）；全占时在此排队（阻塞累积）
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
@@ -461,11 +479,11 @@ static func _build_parallel(layout: YardLayout) -> Dictionary:
 	var top := RouteStep.new()
 	top.name = "bind_top"
 	top.process_time = [10.0, 12.0, 14.0]
-	top.acquire = ["top_jig", "rebar_crew"]
+	top.acquire = ["jig", "rebar_crew"]
 	var bottom := RouteStep.new()
 	bottom.name = "bind_bottom"
 	bottom.process_time = [12.0, 16.0, 20.0]
-	bottom.acquire = ["bottom_jig", "rebar_crew"]
+	bottom.acquire = ["jig", "rebar_crew"]
 	sub["bind_top"] = [top]
 	sub["bind_bottom"] = [bottom]
 	return sub
