@@ -73,6 +73,37 @@ func _check(editor: Node) -> void:
 	_expect(kept == n2, "重跑后换向参数保留（%d/%d）" % [kept, n2])
 	_check_perpendicular(editor, n2)
 
+	# 成环 → 生成配置：一键成环后应判为摆渡车换向，产出共享换向装置与换向步
+	l.tracks.clear()
+	l.movers.clear()
+	l.mover_pools.clear()
+	GeneratorUtil.build_tracks_from_rails(l)
+	_expect(GeneratorUtil.transfer_mode(l) == "xfer_car",
+		"一键成环后判定为摆渡车换向，实际 " + GeneratorUtil.transfer_mode(l))
+	var res := ConfigFallback.build(l)
+	var sc := str(res["scenario"])
+	var pr := str(res["process"])
+	_expect(sc.contains("resources.xfer_car_head") and sc.contains("resources.xfer_car_tail"),
+		"一键成环后 scenario 出两端换向装置")
+	_expect(pr.contains("acquire = ['xfer_car_tail']"), "一键成环后工序含 xfer_tail")
+	_expect(pr.contains("acquire = ['xfer_car_head']"), "一键成环后工序含 xfer_head")
+	var ring := _pallet_ring(l)
+	_expect(not ring.is_empty(), "一键成环后台车环存在")
+	if not ring.is_empty():
+		var order: Array = ring.get("order", [])
+		var edges: Dictionary = ring.get("edges", {})
+		var wrap := "%s-%s" % [str(order[order.size() - 1]), str(order[0])]
+		_expect(absf(float(edges.get(wrap, -1.0)) - GeneratorUtil.XFER_DOCK_M) < 1e-9,
+			"环闭合（末→首 = 对接位移）")
+
+
+func _pallet_ring(l: YardLayout) -> Dictionary:
+	for t in l.tracks:
+		var td := t as Dictionary
+		if str(td.get("id", "")).begins_with("pallet_raceway"):
+			return td
+	return {}
+
 
 ## 横移轨垂直于前进线：两端点在端头轴（x）上的坐标一致
 func _check_perpendicular(editor: Node, expected: int) -> void:
