@@ -2,6 +2,13 @@ class_name GeneratorUtil
 extends RefCounted
 ## 布局派生辅助（v2 多轨道）：按站点生成轨道、同步移动体与移动体池。
 
+## 端头换向段在环上的边长：只是"换向工位上的对接位移"。
+## 真实换向时间由工序里的换向步承担（摆渡车 acquire 共享资源 / 龙门吊 move），
+## 若这里再按几何长度计时会与换向步重复计算。
+const XFER_DOCK_M := 1.0
+const XFER_DEFAULT_TIME_MIN := 10.0
+const XFER_DEFAULT_COUNT := 1
+
 ## 龙门吊环：全部空间站（排除 mover/equipment）按质心角排序成闭环。
 static func rebuild_gantry_ring(layout: YardLayout) -> void:
 	var tid := "gantry_ring"
@@ -200,6 +207,147 @@ static func has_raceway_roles(layout: YardLayout) -> bool:
 	return false
 
 
+# ---------------------------------------------------------------------------
+# 端头换向（v3.2）：有横移轨 → 摆渡车/横移台车；否则 → 龙门吊吊运换向。
+# ---------------------------------------------------------------------------
+
+static func _pallet_rails(layout: YardLayout) -> Array:
+	var out: Array = []
+	for r in layout.rails:
+		if str((r as Dictionary).get("kind", "")) == "pallet":
+			out.append(r)
+	return out
+
+
+## 工艺线轨（前进/返回），不含横移轨 —— 端头基准只应由它们决定
+static func _flow_rails(layout: YardLayout) -> Array:
+	var out: Array = []
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")) in ["forward", "return"]:
+			out.append(rd)
+	return out
+
+
+static func _xfer_rails(layout: YardLayout) -> Array:
+	var out: Array = []
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")) == "xfer":
+			out.append(rd)
+	return out
+
+
+## 端头基准：返回线头/尾端所在的端头坐标。
+## 轨道组主方向决定端头轴 —— 横向铺轨（Σ|dx| ≥ Σ|dy|）端头在左右、基准线是竖直线；
+## 纵向铺轨端头在上下、基准线是水平线。
+## 返回 {"axis": "x"|"y", "head": float, "tail": float}
+static func rail_guides(layout: YardLayout) -> Dictionary:
+	var rails := _flow_rails(layout)
+	if rails.is_empty():
+		rails = _pallet_rails(layout)
+	var dx := 0.0
+	var dy := 0.0
+	for r in rails:
+		var e: Array = (r as Dictionary).get("ends", [])
+		if e.size() != 2:
+			continue
+		dx += absf(float((e[1] as Array)[0]) - float((e[0] as Array)[0]))
+		dy += absf(float((e[1] as Array)[1]) - float((e[0] as Array)[1]))
+	var axis := "x" if dx >= dy else "y"
+	var i := 0 if axis == "x" else 1
+	var coords: Array = []
+	for r in rails:
+		var e: Array = (r as Dictionary).get("ends", [])
+		if e.size() != 2:
+			continue
+		coords.append(float((e[0] as Array)[i]))
+		coords.append(float((e[1] as Array)[i]))
+	if coords.is_empty():
+		return {"axis": axis, "head": 0.0, "tail": 0.0}
+	return {"axis": axis, "head": float(coords.min()), "tail": float(coords.max())}
+
+
+## 轨道在端头轴上的头端（head=true，坐标较小）或尾端
+static func rail_end_point(rd: Dictionary, head: bool, axis: String) -> Vector2:
+	var e: Array = rd.get("ends", [])
+	if e.size() != 2:
+		return Vector2.ZERO
+	var a := Vector2(float((e[0] as Array)[0]), float((e[0] as Array)[1]))
+	var b := Vector2(float((e[1] as Array)[0]), float((e[1] as Array)[1]))
+	var i := 0 if axis == "x" else 1
+	return a if (a[i] <= b[i]) == head else b
+
+
+## 横移轨按端头基准分头/尾两端。info = {id, time_min, count, len_m}
+static func xfer_ends(layout: YardLayout) -> Dictionary:
+	var g := rail_guides(layout)
+	var i := 0 if str(g["axis"]) == "x" else 1
+	var head: Array = []
+	var tail: Array = []
+	for r in _xfer_rails(layout):
+		var rd := r as Dictionary
+		var e: Array = rd.get("ends", [])
+		if e.size() != 2:
+			continue
+		var a := Vector2(float((e[0] as Array)[0]), float((e[0] as Array)[1]))
+		var b := Vector2(float((e[1] as Array)[0]), float((e[1] as Array)[1]))
+		var mid := (a + b) * 0.5
+		var bucket := head \
+			if absf(mid[i] - float(g["head"])) <= absf(mid[i] - float(g["tail"])) else tail
+		bucket.append({
+			"id": str(rd.get("id", "")),
+			"time_min": float(rd.get("xfer_time_min", XFER_DEFAULT_TIME_MIN)),
+			"count": maxi(1, int(rd.get("xfer_count", XFER_DEFAULT_COUNT))),
+			"len_m": a.distance_to(b) * layout.scale_m_per_px,
+		})
+	return {"head": head, "tail": tail}
+
+
+## 该端换向参数：换向时长取该端各横移轨的最大值（编辑器改一条会同步同端全部），
+## 装置台数同理。空 → {}。
+static func xfer_end_param(layout: YardLayout, end_name: String) -> Dictionary:
+	var lst: Array = xfer_ends(layout).get(end_name, []) as Array
+	if lst.is_empty():
+		return {}
+	var t := 0.0
+	var c := 1
+	for it0 in lst:
+		var it := it0 as Dictionary
+		t = maxf(t, float(it["time_min"]))
+		c = maxi(c, int(it["count"]))
+	return {"time_h": t / 60.0, "count": c, "rails": lst.size()}
+
+
+static func has_gantry(layout: YardLayout) -> bool:
+	for m in layout.movers:
+		if str((m as Dictionary).get("kind", "gantry")) == "gantry":
+			return true
+	# 尚未派生 movers 时（编辑器里直接问）退化为按站点判断
+	for s in layout.stations:
+		if (s as StationDef).type == "mover":
+			return true
+	return false
+
+
+## 某端的换向方式："xfer_car"（该端有横移轨）| "gantry" | "none"
+static func transfer_end_mode(layout: YardLayout, end_name: String) -> String:
+	if not (xfer_ends(layout).get(end_name, []) as Array).is_empty():
+		return "xfer_car"
+	if has_gantry(layout):
+		return "gantry"
+	return "none"
+
+
+## 整体换向方式："xfer_car" | "gantry" | "none" | "mixed"
+static func transfer_mode(layout: YardLayout) -> String:
+	var h := transfer_end_mode(layout, "head")
+	var t := transfer_end_mode(layout, "tail")
+	if h == t:
+		return h
+	return "mixed"
+
+
 static func _build_raceway(layout: YardLayout) -> void:
 	# 多条前进线 + 1 返回线，折叠为**一条共享闭环**：正向各站 + 返回各站(反向) + 两端闭环。
 	# N 台台座作为同环上的 mover（池派工），返回/换向段天然共享、死头腿沿返程走。
@@ -225,6 +373,7 @@ static func _build_raceway(layout: YardLayout) -> void:
 			var sd := sts[i] as StationDef
 			positions.append(sd.id)
 			pts.append(sd.pos_px)
+	var fwd_count := positions.size()   # 正线段站点数：其后即尾换向
 	if ret_id != "":
 		var ret := _rail_stations_by_offset(layout, ret_id)
 		for i in range(ret.size() - 1, -1, -1):
@@ -233,11 +382,18 @@ static func _build_raceway(layout: YardLayout) -> void:
 			pts.append(sd.pos_px)
 	if positions.size() < 3:
 		return
+	var n := positions.size()
 	var edg := {}
-	for i in positions.size():
+	for i in n:
 		var a := str(positions[i])
-		var b := str(positions[(i + 1) % positions.size()])
-		edg["%s-%s" % [a, b]] = (pts[i] as Vector2).distance_to(pts[(i + 1) % pts.size()] as Vector2) * layout.scale_m_per_px
+		var b := str(positions[(i + 1) % n])
+		edg["%s-%s" % [a, b]] = (pts[i] as Vector2).distance_to(pts[(i + 1) % n] as Vector2) * layout.scale_m_per_px
+	# 两条端头换向段：不用两点直线距离（那是让台车穿越空地的假边）。
+	# 真实换向时间由工序里的换向步承担（摆渡车 acquire 装置资源 / 龙门吊 move），
+	# 环上只留"换向工位上的对接位移"。
+	if 0 < fwd_count and fwd_count < n:
+		edg["%s-%s" % [str(positions[fwd_count - 1]), str(positions[fwd_count])]] = XFER_DOCK_M
+	edg["%s-%s" % [str(positions[n - 1]), str(positions[0])]] = XFER_DOCK_M
 	var ring_id := "pallet_raceway"
 	layout.tracks.append({"id": ring_id, "kind": "ring", "order": positions, "edges": edg})
 	var start := str(positions[0])
@@ -260,40 +416,6 @@ static func _build_raceway(layout: YardLayout) -> void:
 		layout.mover_pools.erase("pallet")
 	else:
 		layout.mover_pools["pallet"] = pallets
-
-
-static func _build_one_raceway_ring(layout: YardLayout, fwd_rid: String, ret_rid: String) -> void:
-	var fwd := _rail_stations_by_offset(layout, fwd_rid)
-	var ret := _rail_stations_by_offset(layout, ret_rid)
-	if fwd.size() < 2:
-		return
-	var ring_id := "pallet_ring_" + fwd_rid
-	var positions: Array = []
-	var pts: Array = []
-	for sd in fwd:
-		positions.append(sd.id)
-		pts.append((sd as StationDef).pos_px)
-	for i in range(ret.size() - 1, -1, -1):
-		var sd := ret[i] as StationDef
-		positions.append(sd.id)
-		pts.append(sd.pos_px)
-	if positions.size() < 3:
-		return
-	var edges := {}
-	for i in positions.size():
-		var a := str(positions[i])
-		var b := str(positions[(i + 1) % positions.size()])
-		var d := (pts[i] as Vector2).distance_to(pts[(i + 1) % pts.size()] as Vector2)
-		edges["%s-%s" % [a, b]] = d * layout.scale_m_per_px
-	layout.tracks.append({"id": ring_id, "kind": "ring", "order": positions, "edges": edges, "shared": true})
-	for sd in fwd:
-		var sdf := sd as StationDef
-		if sdf.type == "pallet":
-			layout.movers.append({
-				"id": sdf.id, "kind": "pallet", "track": ring_id,
-				"start": str(fwd[0].id),
-				"speed_mps": float(sdf.params.get("speed_mps", 1.0)),
-			})
 
 
 static func _build_non_pallet_rings(layout: YardLayout) -> void:

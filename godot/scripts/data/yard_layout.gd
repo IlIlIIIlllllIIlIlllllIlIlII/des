@@ -171,6 +171,17 @@ func scenario_overrides() -> Dictionary:
 		o["resources.bottom_jig"] = jig
 	if mover > 0 or not movers.is_empty():
 		o["gantry_cranes"] = 0
+	# 台车流水线（有 pallet 池）时，模板/浇筑/张拉/压浆是"每条线独占一套"，
+	# 容量应由台车数决定（config_fallback 的台车分支已给）——这里不能无条件覆盖，
+	# 否则会把「按线数」压成默认值 1，让浇筑/张拉/压浆先于台车成为瓶颈。
+	var has_pallet_pool := mover_pools.has("pallet") \
+		and not (mover_pools["pallet"] as Array).is_empty()
+	if has_pallet_pool:
+		# 只有用户显式配过「设备」站才用他的数
+		for k in ["form_sets", "concrete_placers", "tension_jacks", "grout_machines"]:
+			if equip.has(k):
+				o[k] = int(equip[k])
+		return o
 	o["form_sets"] = int(equip.get("form_sets", form if form > 0 else max(bed, 1)))
 	# 浇筑/张拉/压浆：设备资源不进画布，容量由这里自动带出（生产 toml 自动引用）
 	o["concrete_placers"] = int(equip.get("concrete_placers", 1))

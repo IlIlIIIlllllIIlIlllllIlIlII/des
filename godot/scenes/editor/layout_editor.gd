@@ -459,20 +459,10 @@ func _finish_rail(world: Vector2) -> void:
 	_show_toast("已铺设 %s「%s」" % [names[_rail_kind_idx], id])
 
 
-func _compute_guides() -> Vector2:
-	var ys: Array = []
-	for r in _layout.rails:
-		var rd := r as Dictionary
-		if str(rd.get("kind", "")) != "pallet":
-			continue
-		var ends: Array = rd.get("ends", [])
-		if ends.size() != 2:
-			continue
-		ys.append(float((ends[0] as Array)[1]))
-		ys.append(float((ends[1] as Array)[1]))
-	if ys.is_empty():
-		return Vector2(120.0, 360.0)
-	return Vector2(float(ys.min()), float(ys.max()))
+## 端头基准：{"axis": "x"|"y", "head": float, "tail": float}
+## 直接复用生成器的判定，保证编辑器显示与生成配置一致。
+func _compute_guides() -> Dictionary:
+	return GeneratorUtil.rail_guides(_layout)
 
 
 func _snap_y(y: float, head: float, tail: float) -> float:
@@ -510,6 +500,8 @@ func _rail_dict_for(idx: int, a: Vector2, b: Vector2) -> Dictionary:
 		3:
 			r["role"] = "xfer"
 			r["gauge_m"] = 3.0
+			r["xfer_time_min"] = GeneratorUtil.XFER_DEFAULT_TIME_MIN
+			r["xfer_count"] = GeneratorUtil.XFER_DEFAULT_COUNT
 		4:
 			r["kind"] = "gantry"
 			r["gauge_m"] = 3.0
@@ -642,7 +634,7 @@ func _refresh_from_layout() -> void:
 	_scale_spin.set_value_no_signal(1.0 / maxf(_layout.scale_m_per_px, 1e-3))
 	_track_layer.set_layout(_layout)
 	var _gv := _compute_guides()
-	_grid_layer.call("set_guides", _gv.x, _gv.y)
+	_grid_layer.call("set_guides", str(_gv["axis"]), float(_gv["head"]), float(_gv["tail"]))
 	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
 	_rebuild_rail_nodes()
 	_rebuild_station_nodes()
@@ -1344,6 +1336,27 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	_inspector_box.add_child(_label("轨距（米）"))
 	_inspector_box.add_child(gauge)
 
+	# 横移轨：端头换向装置参数（同一端的多条横移轨共享一套值，改一条即该端全部同步）
+	if str(rd.get("role", "")) == "xfer":
+		var et := SpinBox.new()
+		et.min_value = 0.0
+		et.max_value = 600.0
+		et.step = 1.0
+		et.suffix = " 分钟"
+		et.value = float(rd.get("xfer_time_min", GeneratorUtil.XFER_DEFAULT_TIME_MIN))
+		et.value_changed.connect(func(v): _set_xfer_param(rd, "xfer_time_min", float(v)))
+		_inspector_box.add_child(_label("换向时长（分钟）"))
+		_inspector_box.add_child(et)
+		var ec := SpinBox.new()
+		ec.min_value = 1
+		ec.max_value = 20
+		ec.step = 1.0
+		ec.suffix = " 台"
+		ec.value = int(rd.get("xfer_count", GeneratorUtil.XFER_DEFAULT_COUNT))
+		ec.value_changed.connect(func(v): _set_xfer_param(rd, "xfer_count", int(v)))
+		_inspector_box.add_child(_label("该端换向装置台数（多线共享）"))
+		_inspector_box.add_child(ec)
+
 	var ends0: Array = rd.get("ends", []) as Array
 	if ends0.size() == 2:
 		var a0 := Vector2(float((ends0[0] as Array)[0]), float((ends0[0] as Array)[1]))
@@ -1398,6 +1411,30 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	_inspector_box.add_child(del)
 
 
+## 同一端的横移轨共享一套换向参数：改一条 → 该端全部同步
+## （生成器按「该端各横移轨取最大值」成配置，同步后不会出现漏改的默认值）。
+func _set_xfer_param(rd: Dictionary, key: String, v) -> void:
+	rd[key] = v
+	var g := _compute_guides()
+	var mine := _xfer_end_key(rd, g)
+	for r in _layout.rails:
+		var other := r as Dictionary
+		if other == rd or str(other.get("role", "")) != "xfer":
+			continue
+		if _xfer_end_key(other, g) == mine:
+			other[key] = v
+	_rebuild_tracks()
+
+
+func _xfer_end_key(rd: Dictionary, g: Dictionary) -> String:
+	var e: Array = rd.get("ends", [])
+	if e.size() != 2:
+		return ""
+	var ai := 0 if str(g["axis"]) == "x" else 1
+	var mid := (float((e[0] as Array)[ai]) + float((e[1] as Array)[ai])) * 0.5
+	return "head" if absf(mid - float(g["head"])) <= absf(mid - float(g["tail"])) else "tail"
+
+
 func _delete_rail(rd: Dictionary) -> void:
 	for s in _layout.stations.duplicate():
 		if (s as StationDef).rail == str(rd.get("id", "")):
@@ -1429,54 +1466,140 @@ func _rail_type_index(kind: String, role: String) -> int:
 
 
 ## 属性面板改轨道类型：kind/role 立即应用并重建
-## 「自动横移」成环：把前进线/返回线的端头用垂直横移轨串成闭环。
+## 「自动横移」成环：把前进线/返回线的端头用垂直于前进线的横移轨串成闭环。
+## 可重复点击：每次先清掉上次自动生成的横移轨再重建（不会堆叠重复轨道）。
 func _on_auto_xfer() -> void:
 	var g := _compute_guides()
+	var axis := str(g["axis"])
 	var fwd: Array = []
 	var ret := {}
 	for r in _layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "pallet":
 			continue
-		var ends: Array = rd.get("ends", [])
-		if ends.size() != 2:
-			continue
-		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
-		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-		var head := p0 if absf(p0.y - g.x) <= absf(p1.y - g.x) else p1
-		var tail := p1 if head == p0 else p0
 		var role := str(rd.get("role", ""))
+		if role != "forward" and role != "return":
+			continue
+		if (rd.get("ends", []) as Array).size() != 2:
+			continue
+		var e := {
+			"rd": rd,
+			"head": GeneratorUtil.rail_end_point(rd, true, axis),
+			"tail": GeneratorUtil.rail_end_point(rd, false, axis),
+		}
 		if role == "return":
-			ret["head"] = head
-			ret["tail"] = tail
-		elif role == "forward":
-			fwd.append({"head": head, "tail": tail})
+			ret = e
+		else:
+			fwd.append(e)
 	if fwd.is_empty() or ret.is_empty():
 		_show_toast("先画并选为「台车前进线」与「台车返回线」，再点自动横移")
 		return
-	fwd.sort_custom(func(a, b): return (a["head"] as Vector2).x < (b["head"] as Vector2).x)
+	# 1) 端头对齐：各前进线端点沿轨滑到「与返回线端点的连线垂直于前进线」处，
+	#    否则横移轨是斜的（现在只有端头本来就对齐时才垂直）。
+	var moved := 0
+	for e in fwd:
+		var rd := e["rd"] as Dictionary
+		moved += _align_rail_end(rd, true, axis, ret["head"] as Vector2)
+		moved += _align_rail_end(rd, false, axis, ret["tail"] as Vector2)
+		# 端点被滑过 → 重新取，否则成链用的还是旧坐标（横移轨依然是斜的）
+		e["head"] = GeneratorUtil.rail_end_point(rd, true, axis)
+		e["tail"] = GeneratorUtil.rail_end_point(rd, false, axis)
+	# 2) 沿用上次自动横移的换向参数，再清掉旧轨（重复点击不堆叠、参数不丢）
+	var keep_time := GeneratorUtil.XFER_DEFAULT_TIME_MIN
+	var keep_count := GeneratorUtil.XFER_DEFAULT_COUNT
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) == "xfer" and bool(rd.get("auto", false)):
+			keep_time = float(rd.get("xfer_time_min", keep_time))
+			keep_count = int(rd.get("xfer_count", keep_count))
+			break
+	for r in _layout.rails.duplicate():
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) == "xfer" and bool(rd.get("auto", false)):
+			_layout.rails.erase(r)
+	# 3) 成链（按端头轴坐标排序，保证链是单调的）
+	var ai := 0 if axis == "x" else 1
+	fwd.sort_custom(func(a, b): return float((a["head"] as Vector2)[ai]) < float((b["head"] as Vector2)[ai]))
 	var heads: Array = []
 	var tails: Array = []
 	for e in fwd:
 		heads.append(e["head"] as Vector2)
 		tails.append(e["tail"] as Vector2)
-	_build_xfer_chain(ret["head"] as Vector2, heads, "xfer_head")
-	_build_xfer_chain(ret["tail"] as Vector2, tails, "xfer_tail")
+	var added := _build_xfer_chain(ret["head"] as Vector2, heads, "xfer_head", keep_time, keep_count)
+	added += _build_xfer_chain(ret["tail"] as Vector2, tails, "xfer_tail", keep_time, keep_count)
 	_rebuild_tracks()
 	_select_rail({})
-	_show_toast("自动横移：头/尾端已连 %d 条前进线 → 与返回线闭环" % fwd.size())
+	_show_toast("自动横移：头/尾端已连 %d 条前进线（新增 %d 段横移轨%s）" % [
+		fwd.size(), added, "，已对齐端头" if moved > 0 else ""])
 
 
-func _build_xfer_chain(start: Vector2, pts: Array, prefix: String) -> void:
+## 把轨道端头沿自身方向滑到「与 ref 的连线垂直于轨道」处。
+## 站点 offset 同步换算，保持站点物理位置不变。返回 1 表示端点有移动
+## （单条横移轨方向由两个端点定义，"垂直"= 两端点在轨道方向上的坐标一致）。
+func _align_rail_end(rd: Dictionary, head: bool, axis: String, ref: Vector2) -> int:
+	var ends: Array = rd.get("ends", []) as Array
+	if ends.size() != 2:
+		return 0
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var ai := 0 if axis == "x" else 1
+	var idx := 0 if (a[ai] <= b[ai]) == head else 1
+	var p := a if idx == 0 else b
+	var np := p
+	np[ai] = ref[ai]
+	if p.distance_to(np) < 0.001:
+		return 0
+	var dn := (b - a)
+	if dn.length_squared() < 1e-9:
+		return 0
+	dn = dn.normalized()
+	# 端点沿轨滑了 delta 像素 → 以 p0 为原点的站点 offset 同步换算，站点位置不变
+	if idx == 0:
+		var delta_m := (np - p).dot(dn) * _layout.scale_m_per_px
+		for s in _layout.stations:
+			var sd := s as StationDef
+			if sd.rail == str(rd.get("id", "")):
+				sd.offset_m -= delta_m
+	ends[idx] = [np.x, np.y]
+	rd["ends"] = ends
+	return 1
+
+
+func _build_xfer_chain(start: Vector2, pts: Array, prefix: String,
+		t_min: float = -1.0, cnt: int = -1) -> int:
 	var cur := start
+	var added := 0
 	for i in pts.size():
 		var nxt := pts[i] as Vector2
-		_layout.rails.append({
-			"id": _unique_rail_id(prefix),
-			"kind": "pallet", "role": "xfer", "gauge_m": 3.0,
-			"ends": [[cur.x, cur.y], [nxt.x, nxt.y]],
-		})
+		if cur.distance_to(nxt) > 0.5 and not _xfer_segment_exists(cur, nxt):
+			_layout.rails.append({
+				"id": _unique_rail_id(prefix),
+				"kind": "pallet", "role": "xfer", "gauge_m": 3.0,
+				"ends": [[cur.x, cur.y], [nxt.x, nxt.y]],
+				"xfer_time_min": t_min if t_min >= 0.0 else GeneratorUtil.XFER_DEFAULT_TIME_MIN,
+				"xfer_count": cnt if cnt >= 1 else GeneratorUtil.XFER_DEFAULT_COUNT,
+				"auto": true,
+			})
+			added += 1
 		cur = nxt
+	return added
+
+
+## 手画的横移轨（非自动生成）不重复覆盖
+func _xfer_segment_exists(a: Vector2, b: Vector2) -> bool:
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) != "xfer":
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		if (p0.distance_to(a) < 1.0 and p1.distance_to(b) < 1.0) \
+				or (p0.distance_to(b) < 1.0 and p1.distance_to(a) < 1.0):
+			return true
+	return false
 
 
 func _set_rail_type(rd: Dictionary, idx: int) -> void:
@@ -1751,11 +1874,13 @@ class GridLayer:
 	const RANGE := 2200.0
 	var _head_y := -10000.0
 	var _tail_y := -10000.0
+	var _guide_axis := "x"   # 端头轴的轴向：横向铺轨端头在左右（基准线竖直）
 	var _scale := 1.0 / 12.0  # 米/像素（默认 12px/米），刻度用它换算成米
 
-	func set_guides(head_y: float, tail_y: float) -> void:
-		_head_y = head_y
-		_tail_y = tail_y
+	func set_guides(axis: String, head_c: float, tail_c: float) -> void:
+		_guide_axis = axis
+		_head_y = head_c
+		_tail_y = tail_c
 		queue_redraw()
 
 	func set_scale_m(v: float) -> void:
@@ -1808,6 +1933,18 @@ class GridLayer:
 		# 原点标识
 		draw_circle(Vector2.ZERO, maxf(1.0, roundf(4.0 * k)), Color(0.95, 0.35, 0.35))
 		draw_string(font, Vector2(8.0, 18.0), "0m,0m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
+		# 端头/尾基准线：横向铺轨时是竖直线（端头在左右），纵向铺轨时是水平线。
+		# 吸附仍走网格顶点，这里只是"跑道头尾"的可视提示。
+		if _head_y > -9000.0:
+			var wg := maxf(1.0, roundf(1.6 * k))
+			var hc := Color(0.6, 0.78, 1.0, 0.5)
+			var gc := Color(0.5, 0.9, 0.8, 0.5)
+			if _guide_axis == "x":
+				draw_line(Vector2(_head_y, -RANGE), Vector2(_head_y, RANGE), hc, wg)
+				draw_line(Vector2(_tail_y, -RANGE), Vector2(_tail_y, RANGE), gc, wg)
+			else:
+				draw_line(Vector2(-RANGE, _head_y), Vector2(RANGE, _head_y), hc, wg)
+				draw_line(Vector2(-RANGE, _tail_y), Vector2(RANGE, _tail_y), gc, wg)
 
 	## 当前细格的世界像素间距（吸附粒度用它）：按屏幕间距选档，随缩放变细。
 	func minor_px() -> float:
@@ -1825,11 +1962,6 @@ class GridLayer:
 
 	func _m_label(px: float) -> String:
 		return str(int(roundf(px * _scale)))
-		# 端头/尾参考线（淡蓝虚感，仅提示跑道头尾；吸附走网格顶点）
-		if _head_y > -9000.0:
-			draw_line(Vector2(-RANGE, _head_y), Vector2(RANGE, _head_y), Color(0.6, 0.75, 1.0, 0.28), 1.4)
-		if _tail_y > -9000.0:
-			draw_line(Vector2(-RANGE, _tail_y), Vector2(RANGE, _tail_y), Color(0.5, 0.85, 0.8, 0.28), 1.4)
 
 
 class TrackLayer:

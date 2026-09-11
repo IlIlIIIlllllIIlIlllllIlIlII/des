@@ -1,0 +1,122 @@
+extends SceneTree
+## 「自动横移」成环工具回归：
+##   1) 端头基准随铺轨方向（横向铺轨 → 端头轴 = x，基准线是竖直线）；
+##   2) 端头对齐 —— 生成后横移轨垂直于前进线（两端点在端头轴上的坐标一致）；
+##   3) 可重复点击 —— 不堆叠重复横移轨，且用户改过的换向参数不丢。
+
+const FIX := "res://tests/fixtures/raceway_2fwd.layout.json"
+
+var _fails: PackedStringArray = []
+
+
+func _initialize() -> void:
+	var editor := ((load("res://scenes/editor/LayoutEditor.tscn") as PackedScene).instantiate() as Node)
+	root.add_child(editor)
+	await process_frame
+	await process_frame
+	await _check(editor)
+	editor.queue_free()
+	await process_frame
+	if _fails.is_empty():
+		printerr("AUTO XFER OK")
+		quit(0)
+	else:
+		printerr("AUTO XFER FAIL\n- " + "\n".join(_fails))
+		quit(1)
+
+
+func _check(editor: Node) -> void:
+	var l := LayoutIO.load(FIX)
+	if l == null:
+		_expect(false, "夹具可读")
+		return
+	l.tracks.clear()
+	l.movers.clear()
+	l.mover_pools.clear()
+	# 故意把第二条前进线画短：端头不对齐，看自动横移能否补齐
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) == "fw2":
+			rd["ends"] = [[60.0, 360.0], [380.0, 360.0]]
+	editor.set("_layout", l)
+	editor.call("_refresh_from_layout")
+	await process_frame
+
+	var g: Dictionary = editor.call("_compute_guides")
+	_expect(str(g["axis"]) == "x", "横向铺轨端头轴 = x，实际 " + str(g["axis"]))
+	_expect(absf(float(g["head"]) - 60.0) < 1.0 and absf(float(g["tail"]) - 460.0) < 1.0,
+		"端头基准 60/460，实际 %s/%s" % [g["head"], g["tail"]])
+
+	editor.call("_on_auto_xfer")
+	await process_frame
+	var n1 := _xfer_count(editor)
+	_expect(n1 >= 2, "自动横移生成横移轨，实际 %d" % n1)
+	_check_perpendicular(editor, n1)
+	_check_rail_end(editor, "fw2", 460.0)
+
+	# 改换向参数后重跑：数量不增、参数保留
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) == "xfer":
+			rd["xfer_time_min"] = 25.0
+			rd["xfer_count"] = 2
+	editor.call("_on_auto_xfer")
+	await process_frame
+	var n2 := _xfer_count(editor)
+	_expect(n2 == n1, "重复点击不堆叠（%d → %d）" % [n1, n2])
+	var kept := 0
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) == "xfer" and absf(float(rd.get("xfer_time_min", 0.0)) - 25.0) < 1e-6 \
+				and int(rd.get("xfer_count", 0)) == 2:
+			kept += 1
+	_expect(kept == n2, "重跑后换向参数保留（%d/%d）" % [kept, n2])
+	_check_perpendicular(editor, n2)
+
+
+## 横移轨垂直于前进线：两端点在端头轴（x）上的坐标一致
+func _check_perpendicular(editor: Node, expected: int) -> void:
+	var l: YardLayout = editor.get("_layout")
+	var g: Dictionary = editor.call("_compute_guides")
+	var ai := 0 if str(g["axis"]) == "x" else 1
+	var n := 0
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) != "xfer":
+			continue
+		var e: Array = rd.get("ends", [])
+		if e.size() != 2:
+			continue
+		n += 1
+		var a := float((e[0] as Array)[ai])
+		var b := float((e[1] as Array)[ai])
+		_expect(absf(a - b) < 0.01, "横移轨 %s 垂直于前进线（%f vs %f）" % [rd.get("id", ""), a, b])
+	_expect(n == expected, "横移轨条数一致（%d vs %d）" % [n, expected])
+
+
+func _check_rail_end(editor: Node, rid: String, want: float) -> void:
+	var l: YardLayout = editor.get("_layout")
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) != rid:
+			continue
+		var e: Array = rd.get("ends", [])
+		var xs := [float((e[0] as Array)[0]), float((e[1] as Array)[0])]
+		_expect(absf(float(xs.max()) - want) < 0.01,
+			"%s 端头已对齐到 %f，实际 %f" % [rid, want, xs.max()])
+		return
+	_expect(false, "找不到轨道 %s" % rid)
+
+
+func _xfer_count(editor: Node) -> int:
+	var l: YardLayout = editor.get("_layout")
+	var c := 0
+	for r in l.rails:
+		if str((r as Dictionary).get("role", "")) == "xfer":
+			c += 1
+	return c
+
+
+func _expect(cond: bool, msg: String) -> void:
+	if not cond:
+		_fails.append(msg)

@@ -185,6 +185,44 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
 - **胎架自由**：仅容量资源（top_jig/bottom_jig），不入轨道节点。
 - **龙门吊两轨体系**：gantry 轨（mover：龙门吊）+ 台车轨（mover：palletN，pool：pallet）。
 
+### 端头换向（v3.2，用户确定：只有摆渡车与龙门吊两种形式，没有转盘）
+
+**判定**（`GeneratorUtil.transfer_end_mode()`，编辑器与生成器共用）：
+- 该端有**横移轨**（`role=="xfer"`）→ `xfer_car`（横移台车/摆渡车换向）；
+- 否则有龙门吊 → `gantry`（龙门吊把台座从前进轨吊到返回轨，之后台座继续沿返回轨走）；
+- 都没有 → `none`（生成时给明确警告）。
+
+**头/尾端归属**：端头基准由**工艺线轨**（`role ∈ {forward,return}`）决定，与铺轨主方向一致 ——
+横向铺轨（`Σ|dx| ≥ Σ|dy|`）时端头在左右、基准线是**竖直线**；纵向铺轨时端头在上下。
+横移轨按其中点在端头轴上的坐标归到 head/tail 端。
+
+**摆渡车模式**（有横移轨）
+- `scenario.toml`：`resources.xfer_car_head = N`、`resources.xfer_car_tail = N`
+  （N = 该端「装置台数」，默认 1），带中文名「头部/尾部横移台车」。多线共用同一端装置 → **排队瓶颈**。
+- `process.toml`：`xfer_tail`（正线走完）、`xfer_head`（卸梁之后，空台车回起点）两步，
+  `acquire = ['xfer_car_*']`、`process_time = 换向时长(分)/60`（默认 10 分钟）。
+  **不写 `hold`** → 依据 `model.py:553-560`，步末自动释放，天然是"占用装置 → 换向 → 让出"。
+- 锁序安全：梁全程持有 `bed`(锁序 1)，换向装置是自定义资源（锁序 ≥8），递增合法。
+
+**龙门吊模式**（无横移轨）
+- `process.toml`：`xfer_tail` 是 `move` 步（`from`=正线末站，`to`=返程线首站），
+  占用龙门吊 mover → 吊运期间的其它吊运排队。
+- 前提：两个节点必须都在龙门吊环的 `positions` 内（`_build_non_pallet_rings` 投影 `SERVED` 站点）；
+  否则生成警告并跳过换向步。
+- **空台车头端回程**：后端表达不了"吊运空台车"→ 暂按沿环空驶近似（见 `TODO.md` §2）。
+
+**环几何**：两条端头边取 `XFER_DOCK_M = 1.0` 米（"换向工位上的对接位移"），
+不再用两点直线距离（那是让台车穿越空地的假边）。真实换向时间由上面的换向步承担，
+避免与环边长重复计时。
+
+**编辑器**：横移轨属性面板有「换向时长（分钟）」「该端换向装置台数（多线共享）」；
+改一条 → **同一端全部同步**。「自动横移」会把各前进线端头沿轨滑到与返回线端点垂直处
+（对齐端头基准线），并清掉上次自动生成的横移轨再重建 → **可重复点击，不堆叠**。
+
+**实测**（夹具 `tests/fixtures/raceway_xfer.layout.json` / `raceway_gantry.layout.json`）：
+两模式均后端 `run` exit 0；把换向时长调到 30h 时，尾部横移台车利用率 37%、
+队长峰值 1、p95 等待 24.6h —— 共享卡口的串行排队确实可见。
+
 ### ⚠ 后端锁序约束（移动台座实现时的关键坑，已实测）
 后端用**全局锁序**防死锁：任何一次 acquire 的资源下标必须 > 当前已持有的最大下标。
 - 内置资源下标：rebar_station(0) bed(1) form(2) concrete_placer(3) tension_jack(4)
@@ -422,7 +460,7 @@ API：
 |---|---|
 | M0 | 工程打开 0 报错；`godot --headless --script res://tests/runner.gd` 打印 M0 OK |
 | M1 | ① 重构出的 `process.toml` 与 `config/demo_ring/process.toml` 逐行一致（忽略注释）；② 兜底生成 → `python -m beamyard.main run --scenario/--process/--demand-file -r 1 --out <dir> --export-trace <trace>` **exit 0** 且 trace 生成 |
-| M2 | 手动：摆站、设容量、生成环线、保存 layout.json、重载一致；相机平移/缩放/删除正常 |
+| M2 | 手动：摆站、设容量、生成环线、保存 layout.json、重载一致；相机平移/缩放/删除正常。自动化：`tests/test_auto_xfer.gd`（端头对齐/重复点击不堆叠/参数保留）、`tests/test_transfer.gd`（两模式换向 + 端头边 = 对接位移）；两模式夹具端到端后端 `run` exit 0 |
 | M3 | 填 Key → 对话确定工艺 → 生成三段 TOML（staging）→ **试运行** exit 0 且 trace 生成；刻意让 AI 产一个坏配置 → 试运行报错 → **一键修复** → 再试运行通过；不满意可多轮修订直到用户确认 |
 | M4 | 载入 `results/demo_ring/trace.json`：龙门吊沿环插值移动（对照 `sim.gif`），占位/进度/装车正确，seek 到 t=500h 与播放到该刻状态一致 |
 | M5 | 运行完自动切动画；失败展示日志；中文渲染；1600×900；缺 python/key/网络友好提示 |

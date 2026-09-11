@@ -1,0 +1,26 @@
+{
+	"version": 2,
+	"name": "raceway_gantry",
+	"scale_m_per_px": 2.0,
+	"rails": [
+		{"id": "fw1", "kind": "pallet", "role": "forward", "ends": [[60.0, 320.0], [460.0, 320.0]]},
+		{"id": "ret1", "kind": "pallet", "role": "return", "ends": [[60.0, 220.0], [460.0, 220.0]]},
+		{"id": "gan", "kind": "gantry", "ends": [[60.0, 140.0], [460.0, 140.0]]}
+	],
+	"stations": [
+		{"id": "p1", "type": "pallet", "rail": "fw1", "offset_m": 20.0, "label": "1#台座", "params": {"speed_mps": 1.0}},
+		{"id": "f1f", "type": "form", "rail": "fw1", "offset_m": 100.0, "label": "模板"},
+		{"id": "rtt", "type": "tension", "rail": "ret1", "offset_m": 400.0, "label": "张拉"},
+		{"id": "rtg", "type": "grout", "rail": "ret1", "offset_m": 550.0, "label": "压浆"},
+		{"id": "rtc", "type": "cure", "rail": "ret1", "offset_m": 700.0, "label": "养护棚"},
+		{"id": "sto", "type": "storage", "pos_px": [300, 180], "label": "存梁台座"},
+		{"id": "tru", "type": "truck", "pos_px": [430, 180], "label": "装车台"},
+		{"id": "g1", "type": "mover", "rail": "gan", "offset_m": 380.0, "label": "龙门吊", "params": {"speed_mps": 0.5}}
+	],
+	"movers": [],
+	"mover_pools": {},
+	"demand": [
+		{"beam_type": "B32", "qty": 3, "release_time": 0.0, "install_h": 960.0}
+	],
+	"process_brief": "1 前进线 + 1 返回线，端头无横移轨 → 龙门吊把台座从前进轨吊到返回轨换向"
+}

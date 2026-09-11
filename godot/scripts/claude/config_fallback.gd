@@ -91,6 +91,16 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 			s.resource_labels[rk] = _default_label(rk)
 		if not s.resource_labels_short.has(rk):
 			s.resource_labels_short[rk] = _default_label_short(rk)
+	# 端头换向装置（横移台车/摆渡车）：有横移轨的端各一台 cap-N 共享装置。
+	# 多线共用同一端头装置 → 换向排队，瓶颈在报表利用率里可见。
+	for end_name in ["head", "tail"]:
+		if GeneratorUtil.transfer_end_mode(layout, end_name) != "xfer_car":
+			continue
+		var p: Dictionary = GeneratorUtil.xfer_end_param(layout, end_name)
+		var key := "xfer_car_" + str(end_name)
+		s.extra_resources[key] = int(p.get("count", 1))
+		s.resource_labels[key] = "头部横移台车" if str(end_name) == "head" else "尾部横移台车"
+		s.resource_labels_short[key] = "头横移" if str(end_name) == "head" else "尾横移"
 	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
 	_ensure_extra(s, warnings, "top_jig")
 	_ensure_extra(s, warnings, "bottom_jig")
@@ -273,8 +283,10 @@ static func _build_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool, h
 static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool,
 		has_rebar: bool, has_storage: bool, has_truck: bool, has_curing: bool,
 		has_mover: bool, warnings: Array) -> Array:
-	"""移动台座流水线：hold 胎架 → pallet 池登车 → 沿正向线模/浇/养/张压 → 龙门吊卸到存梁。
-	台车折返由「池选车 + 从取件点的空驶腿」自动完成（取件点在起点时沿环折返）。"""
+	"""移动台座流水线：hold 胎架 → 池登车 → 正线制梁 → 尾换向 → 返程线蒸养/张拉/压浆
+	→ 头换向 → 龙门吊卸到存梁。
+	端头换向按布局判定：有横移轨 → 摆渡车（cap-N 共享装置，换向瓶颈）；
+	无横移轨 → 龙门吊把台座从前进轨吊到返回轨。"""
 	var steps: Array = []
 	var load_id := _station_id_by_type(layout, "load")
 	var form_id := _station_id_by_type(layout, "form")
@@ -292,6 +304,20 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	var gantry_id := _gantry_id(layout)
 	if gantry_id == "":
 		warnings.append("台车流水线缺龙门吊：无法卸到存梁/装车（请在布局放置龙门吊）")
+
+	# 端头换向方式（尾=正线末→返程线首，载梁；头=返程线末→正线首，空台车）
+	var tail_mode := GeneratorUtil.transfer_end_mode(layout, "tail")
+	var head_mode := GeneratorUtil.transfer_end_mode(layout, "head")
+	var tail_p: Dictionary = GeneratorUtil.xfer_end_param(layout, "tail")
+	var head_p: Dictionary = GeneratorUtil.xfer_end_param(layout, "head")
+	if tail_mode == "none" or head_mode == "none":
+		warnings.append("台车轨端头既无横移轨也无龙门吊：无法换向（请画横移轨或放置龙门吊）")
+	elif tail_mode == "gantry" and not _on_mover_track(layout, form_id, gantry_id):
+		warnings.append("龙门吊轨未覆盖 %s：龙门吊换向无法建模，已跳过换向步" % form_id)
+		tail_mode = "none"
+	elif head_mode == "gantry" and not _on_mover_track(layout, cure_id, gantry_id):
+		warnings.append("龙门吊轨未覆盖 %s：龙门吊换向无法建模，已跳过换向步" % cure_id)
+		head_mode = "none"
 
 	# 1) 绑扎：hold 胎架，等台座（全占→胎架被占阻塞）
 	if has_jigs and has_rebar:
@@ -320,7 +346,7 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	# 登车：bed = 台车槽位（容量=台车数）；全占时在此排队（阻塞累积）
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
 
-	# 3) pallet 池沿正向线走（线首==模板时无需登车移行）
+	# 3) 正线：登车点 → 模板工位 → 浇筑/初凝/拆模
 	if gantry_id != "" and load_id != form_id:
 		steps.append(_pool_move_step("pallet_to_form", load_id, form_id))
 	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
@@ -329,8 +355,18 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	var strip := _tri_step("strip", [6.0, 7.0, 8.0], [], [])
 	strip.release = ["form"]
 	steps.append(strip)
-	if gantry_id != "":
-		steps.append(_pool_move_step("pallet_to_cure", form_id, cure_id))
+
+	# 4) 尾换向：正线末 → 返程线首（载着梁过端）
+	match tail_mode:
+		"xfer_car":
+			steps.append(_xfer_step("xfer_tail", "xfer_car_tail", tail_p))
+			steps.append(_pool_move_step("pallet_to_cure", form_id, cure_id))
+		"gantry":
+			steps.append(_move_step("xfer_tail", form_id, cure_id))  # 龙门吊吊台座换线
+		_:
+			pass
+
+	# 5) 返程线：蒸养 → 张拉 → 压浆
 	var cure := _fixed_step("cure", 72.0)
 	var ca: Array[String] = []
 	if has_curing:
@@ -339,7 +375,7 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
 	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
 
-	# 4) 龙门吊卸到存梁（到存梁后 bed 槽位在 place_storage 释放）
+	# 6) 龙门吊卸到存梁（到存梁后 bed 槽位在 place_storage 释放）
 	if gantry_id != "" and has_storage:
 		steps.append(_move_step("move", cure_id, storage_id))  # 「move」= 产成语义（入存梁区）
 	var ps := RouteStep.new()
@@ -348,6 +384,13 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	ps.hold = ["storage"]
 	ps.release = ["bed"]
 	steps.append(ps)
+
+	# 7) 头换向：空台车从返程线末端回到正线首端（紧随卸梁，别被 wait_install 拖后）
+	if head_mode == "xfer_car":
+		steps.append(_xfer_step("xfer_head", "xfer_car_head", head_p))
+	# 龙门吊模式的头端空车回程：后端 move 步只能移动"载着梁的 mover"，
+	# 表达不了"吊运空台车换线" → 暂按空台车沿环空驶近似（见 TODO.md）。
+
 	if gantry_id != "":
 		var wi := RouteStep.new()
 		wi.name = "wait_install"
@@ -360,6 +403,35 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	if gantry_id != "" and has_truck and has_storage:
 		steps.append(_move_step("to_truck", storage_id, truck_id))
 	return steps
+
+
+## 端头换向步：占用该端的横移台车（cap-N 共享）换向时长后让出。
+## acquire 未写进 hold → 后端模型在步末自动释放（beamyard/model.py 语义）。
+static func _xfer_step(step_name: String, res: String, p: Dictionary) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = step_name
+	r.process_time = maxf(float(p.get("time_h", 0.0)), 0.0)
+	r.acquire.append(res)
+	return r
+
+
+## 节点是否落在该 mover 所用轨道的 positions 内（move 步 from/to 的硬校验）
+static func _on_mover_track(layout: YardLayout, node: String, mover_id: String) -> bool:
+	if node == "":
+		return false
+	var tid := ""
+	for m in layout.movers:
+		var md := m as Dictionary
+		if str(md.get("id", "")) == mover_id:
+			tid = str(md.get("track", ""))
+			break
+	if tid == "":
+		return false
+	for t in layout.tracks:
+		var td := t as Dictionary
+		if str(td.get("id", "")) == tid:
+			return (td.get("order", []) as Array).has(node)
+	return false
 
 
 static func _pool_move_step(name: String, frm: String, to: String) -> RouteStep:
