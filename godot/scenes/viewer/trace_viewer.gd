@@ -31,7 +31,6 @@ var _playing := false
 var _speed := 1.0
 var _beam_rows: Dictionary = {}
 var _beam_colors: Dictionary = {}
-var _dragging_slider := false
 
 var _canvas_rect: SubViewportContainer
 var _vp: SubViewport
@@ -100,11 +99,13 @@ func _build_ui() -> void:
 	_slider.step = 0.01
 	_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_slider.custom_minimum_size = Vector2(200, 0)
-	_slider.value_changed.connect(func(v: float):
-		if not _dragging_slider:
-			_seek(v))
-	_slider.drag_started.connect(func(): _dragging_slider = true)
-	_slider.drag_ended.connect(func(_c): _dragging_slider = false)
+	# 拖动进度条 = 实时跳转。程序内更新一律用 set_value_no_signal（见 _seek），
+	# 所以这里不需要"拖动中"守卫 —— 加了反而会把拖动时的跳转全屏蔽掉。
+	_slider.value_changed.connect(func(v: float): _seek(v))
+	_slider.drag_started.connect(func():
+		if _playing:
+			_playing = false
+			_play_btn.text = "▶ 播放")
 	root.add_child(_slider)
 
 	var mid := HBoxContainer.new()
@@ -399,32 +400,45 @@ func _refresh() -> void:
 	_update_beam_rows()
 
 
-## 把站点对应的工序资源的占用者填到它的格位上（就地更新，绘制层共享引用）。
-## 一个站点可能对应多个资源（胎架 = 顶板胎架 + 底腹板胎架）→ 取并集。
-## 格位数 = max(站点容量, 各资源容量之和)：胎架站因此显示 2 顶板 + 2 底腹板共 4 格。
+## 占用格：**每个站点的格位数 = 它自己的容量**（一个实体站就是一格，如每个存梁台座 1 格），
+## 再把资源占用者按顺序灌进"映射到该资源的各站点"的格位里。
+## 这样 `storage`（容量 4）↔ 4 个存梁台座时，是**前 N 个台座各点亮 1 格**，
+## 而不是每个台座都画 4 格。
 func _update_slots() -> void:
 	_slot_map.clear()
 	if _rc == null or _layout == null:
 		return
+	# 资源 → 映射到它的站点（按布局声明顺序）
+	var res_stations: Dictionary = {}
 	for s in _layout.stations:
 		var sd := s as StationDef
-		var keys: Array = _res_groups.get(sd.id, [])
-		if keys.is_empty():
-			continue
-		var occ: Array = []
-		var cap := maxi(sd.capacity, 1)
-		var sum := 0
-		for k in keys:
-			occ.append_array(_rc.res_occupants(str(k)))
-			sum += _rc.doc.res_cap(str(k))
-		cap = maxi(cap, sum)
+		for rk in (_res_groups.get(sd.id, []) as Array):
+			var lst: Array = res_stations.get(str(rk), [])
+			lst.append(sd)
+			res_stations[str(rk)] = lst
+	# 每个站点的格位数 = max(1, 它各资源"分摊到本站"的格数)
+	# （storage 容量 4 摊到 4 个存梁台座 → 每个 1 格；1 个胎架站独占 jig → 1 格）
+	for s2 in _layout.stations:
+		var sd2 := s2 as StationDef
+		var cap := 1
+		for rk2 in (_res_groups.get(sd2.id, []) as Array):
+			var share := maxi((res_stations.get(str(rk2), []) as Array).size(), 1)
+			cap = maxi(cap, int(ceil(float(_rc.doc.res_cap(str(rk2))) / float(share))))
 		var arr: Array = []
 		arr.resize(cap)
 		arr.fill("")
-		for i in cap:
-			if i < occ.size():
-				arr[i] = occ[i]
-		_slot_map[sd.id] = arr
+		_slot_map[sd2.id] = arr
+	for rk3 in res_stations:
+		var occ := _rc.res_occupants(str(rk3))
+		var n := 0
+		for s3 in (res_stations[rk3] as Array):
+			var sd3 := s3 as StationDef
+			var arr3: Array = _slot_map.get(sd3.id, [])
+			for i in arr3.size():
+				if n < occ.size():
+					arr3[i] = occ[n]
+					n += 1
+			_slot_map[sd3.id] = arr3
 
 
 func _build_beam_rows() -> void:

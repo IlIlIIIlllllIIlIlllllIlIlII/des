@@ -103,6 +103,13 @@ func _initialize() -> void:
 	_expect(checked > 0, "时间轴上有移动体在行进（%d 个采样）" % checked)
 	_expect(off_rail == 0, "台车位置始终落在轨道上（偏移 %d 次）" % off_rail)
 
+	# 拖动进度条 → 直接跳转（回归：曾因多余的"拖动中"守卫导致拖不动）
+	var sl: HSlider = v.get("_slider")
+	sl.value = 400.0
+	await process_frame
+	_expect(absf(rc.h - 400.0) < 0.01, "拖进度条跳到 400h（实际 %.2f）" % rc.h)
+	_expect(sl.value > 0.0 and sl.max_value > 400.0, "滑块量程覆盖时间轴（max=%.1f）" % sl.max_value)
+
 	# 播放若干帧
 	v.set("_playing", true)
 	for i in 30:
