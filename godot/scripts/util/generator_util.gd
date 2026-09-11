@@ -189,9 +189,13 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 ## 两端隐含横移（摆渡车/龙门吊式由是否用横移轨闭合判定，此处环上以端点直连表现）。
 ## 各前进线=各一条 shared 环（共享返回段互斥），台车沿环单向流。
 static func has_raceway_roles(layout: YardLayout) -> bool:
+	# 只有存在 前进线/返回线（role=forward/return）才进跑道模式；
+	# 单独的 横移轨(role=xfer) 不触发，避免误切。
 	for r in layout.rails:
 		var rd := r as Dictionary
-		if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")).strip_edges() != "":
+		if str(rd.get("kind", "")) != "pallet":
+			continue
+		if str(rd.get("role", "")) in ["forward", "return"]:
 			return true
 	return false
 
