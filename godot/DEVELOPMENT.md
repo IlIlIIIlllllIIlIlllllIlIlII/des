@@ -170,6 +170,19 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
 | 龙门吊 | **先铺龙门吊轨道 → 再在轨道上放置龙门吊移动体**（位置/速度可调；可多台） |
 | 台车返回 | **同线折返**（v3 实现）；真·共用回环仍记 TODO |
 
+### 布局硬规则：资源不可重叠（v3，用户确定）
+
+- **判定矩形 = 画出来的框**：`StationNode.geom_rect()`（= `plan（米）× px/米`，带 **96×68 px 显示保底**）。
+  判定与显示用同一套矩形 ⇒ "看到的重叠就是违规"，不会出现"看着没叠、判定说叠了"。
+- **唯一例外**：`移动台座(pallet) × 模板(form)`、`移动台座(pallet) × 养护棚(cure)` 允许重叠 ——
+  台座沿轨道经过它们，本来就要穿过去。其余组合（含同类之间、台座×存梁台座）一律禁止。
+- **违规处理（硬约束）**：拖动中实时把框标红；松手时若仍重叠 → **回退到拖动前的位置**并提示与谁重叠。
+  放置、存梁矩阵布置、属性面板改坐标/尺寸同样拦截（矩阵是整批预检，任一格冲突则整批不铺）。
+- **保存前兜底** `_check_overlap_all()`：手写 / 旧文件可能已经重叠，只告警不阻断。
+- **连带修正**：`_place_storage_matrix` 的步长原本按真实平面尺寸算（storage 2.6m 深 = 31.2px），
+  而画出来的框有 68px 保底 → 相邻两行视觉重叠。现改用 `StationNode.geom_size_wh()`（与显示一致）+ 12px 间隙。
+- 规则的回归见 `tests/test_overlap.gd`（含"用户布局 `config/raceway_demo` 零冲突"这条防误伤断言）。
+
 **v3 编辑器数据流（轨道优先）**：`rails[]`（直线轨道，kind=gantry/pallet）为唯一几何权威 →
 站点挂在 rail+offset 上（台座/模板/养护/台车/龙门吊=移动体附轨）→ `build_tracks_from_rails()`
 推导出 DES 的 `tracks[]`（龙门吊环=多段 gantry rail 拼合；台车正线=折叠环）→ 连同 mover_pools
@@ -409,7 +422,63 @@ speed = 0.5   # 米/秒
 
 - 龙门吊移动编码：move 步内 mover（cap-1）占全程，`ring:A-B` 段连续 acquire/release，`Δt = 边长/(speed*3600)`；步名带 `@空驶` 后缀为空驶腿。
 
-### 6.2 场景构建（`scene_builder.gd`）
+### 6.1A 实现说明（M4 已落地，与设计稿的差异）
+
+实现集中在两个文件，绘制层用内层类写在 `trace_viewer.gd` 里（与编辑器同风格），
+没有单独拆 `scene_builder.gd` / 各 sprite：
+
+- `scripts/trace/trace_doc.gd`（`TraceDoc`）— 解析 + 全量索引。**两处必须全量预建**，
+  增量重放做不到：
+  - `step_intervals`（工序区间）：重放游标看不到未来的 `beam_step_end`，拿不到区间长度就没法画进度；
+  - `mover_segs`（移动体逐段行程）：同理，"正在走的那一段"还没有 `occ_release`，
+    拿不到 `t_out` 就无法内插，画面会卡在段起点。
+  - 排序必须**稳定**：`Array.sort_custom` 在 Godot 里不稳定，同一时刻的
+    `beam_step_start`/`beam_step_end` 会被打乱、配不成对 → 用下标做稳定排序。
+- `scripts/trace/replay_controller.gd`（`ReplayController`）— 资源占用格（`slots`）、
+  梁工序状态、`seek/play`、`mover_at/step_progress/current_step` 查询。段不占槽位。
+- `scenes/viewer/trace_viewer.gd|.tscn` — UI + 三个绘制层（轨道/站点/移动体）+ 梁工序侧栏。
+
+**节点名 → 坐标**：trace 里没有坐标，靠 `layout.json`：
+`轨道节点名 → 站点 id → pos_px`；`_r` 折返节点剥掉后缀回到基站点。
+**站点 id ≠ 工序资源键**（`f1f` ↔ `form`、`rtc1` ↔ `curing_shed`），
+占用格靠 `StationDef.type` 做映射（与 `yard_layout.scenario_overrides` 一致）。
+
+默认自动加载 `results/raceway_demo/trace.json` + `godot/samples/raceway_demo/layout.json`
+（见 `samples/raceway_demo/README.md`），也可用工具栏按钮手动载入。
+
+> 时间轴长度取 `max(meta.horizon_h, 最后一个事件的 t)`：`horizon_h` 是"完工口径"的时刻，
+> 装车等事件可能在其之后（样例里 horizon=512h、末尾事件 960h），只用 horizon 会截掉尾巴。
+
+### 6.1B 回放**直接按布局渲染** + 移动体沿物理轨道走线（M4 修订）
+
+**背景**：第一版回放画的是 trace 里的**仿真拓扑**——`pallet_raceway` 是多条前进线与返回线**折叠成的一条环**
+（`p1→f1f→p2→f2f→rtc2→rtc1`，其中 `f1f→p2`、`f2f→rtc2`、`rtc1→p1` 是跨线斜线）；
+`gan_loop` 的 16 个节点里有 8 个 `_r` 折返节点与前半段**同坐标**，每条边被画两遍。
+于是画面是一张网，和用户画的布局完全不像。
+
+**现在的做法**：
+- **底图直接用 `layout.json`**（零改造）：
+  - `RailLayer` 按 `rails[]` 画直线轨道（与编辑器同一套画法：轨距双线 + 枕木 + 类型徽标 + 按 kind/role 着色）。
+  - `StationLayer` 按 `stations[]` **全部**画出来，位置用 `RailPath.station_pos()` 派生、
+    尺寸用 `StationNode.geom_size()`（与编辑器同一个换算，含 96×68 保底）、标签用**站点自己的 label**。
+    （此前只有"出现在 trace 轨道节点里"的资源才画，`sto3/sto4`、`jigs` 直接看不见；
+    标签也误用了工序资源名，4 个存梁台座全叫「存梁台位」。）
+- **动态仍来自 trace**，只做一次映射：
+  - 占用：站点 type → 工序资源键（`_res_keys_for_type`），同一资源的多个站点按顺序分配占用格
+    （`storage` 容量 4 ↔ 4 个存梁台座 → 前 N 个点亮）。
+  - 移动体：`RailPath.point_at(from, to, u, kind)` —— **沿物理轨道**定位。
+- **`RailPath`**（`scripts/trace/rail_path.gd`）把布局的轨道建成平面图：
+  顶点 = 轨道端点 + 挂轨站点位置 + 吊具横摆的落点（近者合并，横移轨就是靠端点重合把两条线接起来）；
+  边 = 同一条轨道上相邻顶点之间的段 + 每个工位到龙门吊轨最近点的"吊具横摆"边。
+  **分两张图**：台车只能走台车轨；龙门吊走龙门吊轨 + 吊具横摆。路径取**最短路径**
+  （折叠环没有一致的物理方向，最短路径是唯一稳妥约定），结果一定落在轨道上。
+- 设备带（张拉/压浆/浇筑/胎架/横移台车这些没有独立站点的资源）改为**跟着内容包围盒**放在场地下方，
+  不再用固定 y 压住台车线。
+
+> 注意：这只是**渲染层**的规避。根因（工序链无法绑定到每条线自己的节点 → 只能折叠成一条环）仍在
+> `TODO.md §1`，要真解决需要"多线独立节点绑定"。
+
+### 6.2 场景构建（原设计稿，实现时按 6.1A / 6.1B 落地）
 - 站坐标：优先读配套 `layout.json` 的 `ring.order`+`pos_m`；否则按 edges 比例自动摆成封闭多边形（半径 = 总周长/2π，最小边 ≥ 60px）。
 - `StationDraw`：站名块 + cap 个容量格，格内被占梁上梁色。
 - 设备类资源（form/concrete_placer/tension_jack/grout_machine/rebar_crew/jigs/curing_shed 等非站资源）若无 layout 摆位，则停靠在场地下方设备面板（每资源一行 cap 格）。
@@ -462,7 +531,7 @@ API：
 | M1 | ① 重构出的 `process.toml` 与 `config/demo_ring/process.toml` 逐行一致（忽略注释）；② 兜底生成 → `python -m beamyard.main run --scenario/--process/--demand-file -r 1 --out <dir> --export-trace <trace>` **exit 0** 且 trace 生成 |
 | M2 | 手动：摆站、设容量、生成环线、保存 layout.json、重载一致；相机平移/缩放/删除正常。自动化：`tests/test_auto_xfer.gd`（端头对齐/重复点击不堆叠/参数保留）、`tests/test_transfer.gd`（两模式换向 + 端头边 = 对接位移）；两模式夹具端到端后端 `run` exit 0 |
 | M3 | 填 Key → 对话确定工艺 → 生成三段 TOML（staging）→ **试运行** exit 0 且 trace 生成；刻意让 AI 产一个坏配置 → 试运行报错 → **一键修复** → 再试运行通过；不满意可多轮修订直到用户确认 |
-| M4 | 载入 `results/demo_ring/trace.json`：龙门吊沿环插值移动（对照 `sim.gif`），占位/进度/装车正确，seek 到 t=500h 与播放到该刻状态一致 |
+| M4 | 载入 `results/raceway_demo/trace.json`：移动体沿各自轨道段插值（段必须首尾相接、方向沿 `positions`），站点占用格随事件变化、工序进度条正确；`seek(t)` 与 `play` 到同一时刻状态一致。自动化：`tests/test_replay.gd`（纯逻辑）+ `tests/test_viewer.gd`（场景冒烟），样例见 `samples/raceway_demo/` |
 | M5 | 运行完自动切动画；失败展示日志；中文渲染；1600×900；缺 python/key/网络友好提示 |
 
 **通用门槛**：任何被存盘的生成配置，必须能通过后端 `python -m beamyard.main run ...` 解析运行（exit 0）才算通过。

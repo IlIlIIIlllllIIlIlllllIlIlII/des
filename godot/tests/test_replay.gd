@@ -1,0 +1,149 @@
+extends SceneTree
+## 回放纯逻辑回归：TraceDoc 解析/索引 + ReplayController 的 seek/play/移动体插值/占用。
+## 主数据用 samples 跑出来的真 trace；磁盘上没有就用内置的最小合成 trace 兜底。
+
+const TRACE := "res://../results/raceway_demo/trace.json"
+
+var _fails: PackedStringArray = []
+
+
+func _initialize() -> void:
+	var doc := TraceDoc.load_file(TRACE)
+	if doc == null:
+		printerr("（磁盘上没有 results/raceway_demo/trace.json，改用合成 trace）")
+		doc = TraceDoc.from_dict(_synthetic())
+		_test_synthetic(doc)
+	else:
+		_test_real(doc)
+	if _fails.is_empty():
+		printerr("REPLAY OK")
+		quit(0)
+	else:
+		printerr("REPLAY FAIL\n- " + "\n- ".join(_fails))
+		quit(1)
+
+
+# ---------------------------------------------------------------------------
+
+func _test_real(doc: TraceDoc) -> void:
+	_expect(doc.events.size() > 1000, "事件数 > 1000，实际 %d" % doc.events.size())
+	_expect(doc.horizon_h >= 960.0, "时间轴覆盖到装车（>=960h），实际 %.1f" % doc.horizon_h)
+	_expect(doc.tracks.has("pallet_raceway") and doc.tracks.has("gan_loop"), "两条轨道都在")
+	_expect(doc.movers.size() == 3, "3 个移动体，实际 %d" % doc.movers.size())
+	_expect(doc.beams.size() == 8, "8 片梁")
+
+	# 段键解析
+	var seg := ""
+	for k in doc.resources:
+		if doc.is_segment(str(k)):
+			seg = str(k)
+			break
+	_expect(seg != "", "存在轨道段资源")
+	if seg != "":
+		_expect(doc.segment_track(seg) == "pallet_raceway" or doc.segment_track(seg) == "gan_loop",
+			"段键轨道名解析正确：%s" % seg)
+		var ends := doc.segment_ends(seg)
+		_expect(ends[0] != "" and ends[1] != "", "段键两端解析正确：%s → %s/%s" % [seg, ends[0], ends[1]])
+
+	# 工序区间
+	var iv: Array = doc.step_intervals.get("B32-001", [])
+	_expect(iv.size() > 3, "B32-001 工序区间数 > 3，实际 %d" % iv.size())
+	for it0 in iv:
+		var it := it0 as Dictionary
+		_expect(float(it["end"]) >= float(it["start"]), "工序区间 end >= start：%s" % str(it["step"]))
+
+	# seek 到 0：只有起步事件
+	var rc := ReplayController.new(doc)
+	rc.seek(0.0)
+	_expect(rc.h == 0.0, "seek(0) 后 h=0")
+	_expect(rc.active_beams().size() >= 2, "t=0 至少两条前进线在绑扎，实际 %d" % rc.active_beams().size())
+
+	# seek 到中段：占用状态与移动体位置可查
+	rc.seek(300.0)
+	_expect(absf(rc.h - 300.0) < 1e-6, "seek(300) 后 h=300")
+	var occ := rc.res_occupants("bed")
+	_expect(occ.size() > 0, "t=300 制梁台座有梁占位，实际 %d" % occ.size())
+
+	# 移动体插值：找一个它确实在走的时刻
+	var found := false
+	for t in range(0, 960, 1):
+		var p := rc.mover_at("g1", float(t))
+		if str(p["to"]) != "":
+			# 位置必须落在这条轨道的相邻节点上
+			var pos := doc.track_positions(doc.mover_track("g1"))
+			var i := pos.find(str(p["from"]))
+			_expect(i >= 0, "g1 起点 %s 在龙门吊轨 positions 内" % str(p["from"]))
+			if i >= 0:
+				_expect(str(pos[(i + 1) % pos.size()]) == str(p["to"]),
+					"g1 沿 positions 正向走：%s → %s" % [str(p["from"]), str(p["to"])])
+			_expect(float(p["u"]) >= 0.0 and float(p["u"]) <= 1.0, "插值系数 0..1")
+			found = true
+			break
+	_expect(found, "能在时间轴上找到 g1 正在行进的时刻")
+
+	# seek 与逐步播放一致（同一个时刻状态必须相同）
+	var a := ReplayController.new(doc)
+	a.seek(500.0)
+	var b := ReplayController.new(doc)
+	for i in 500:
+		b.play(1.0, 1.0)
+	_expect(absf(a.h - b.h) < 1e-6, "seek(500) 与 play 到 500 的 h 一致（%.4f vs %.4f）" % [a.h, b.h])
+	_expect(str(a.res_occupants("storage")) == str(b.res_occupants("storage")),
+		"seek 与 play 的存梁占用一致：%s vs %s" % [str(a.res_occupants("storage")), str(b.res_occupants("storage"))])
+
+	# 工序区间查询（136h 时 wait_install 仍在进行，要等到装车后才没有在途工序）
+	_expect(not doc.current_step("B32-001", 136.0).is_empty(), "B32-001 在 136h（等架梁）仍有在途工序")
+	_expect(doc.current_step("B32-001", 245.0).is_empty(), "B32-001 在 245h（装车后）没有在途工序")
+	_expect(doc.step_progress("B32-001", 200.0) > 0.0, "B32-001 在 200h 有工序进度")
+	_expect(doc.step_progress("B32-001", 245.0) == 1.0, "B32-001 完工后进度 = 1")
+
+	# 全量扫一遍时间轴不应报错，且 h 能到末尾
+	var c := ReplayController.new(doc)
+	c.seek(doc.horizon_h)
+	_expect(c.at_end(), "seek 到末尾时 at_end()")
+	_expect(str(c.beams.get("B32-001", {}).get("shipped", -1.0)) != "-1", "B32-001 最终已装车")
+
+
+func _test_synthetic(doc: TraceDoc) -> void:
+	var rc := ReplayController.new(doc)
+	rc.seek(0.5)
+	_expect(rc.h == 0.5, "seek 生效")
+	_expect(rc.res_occupants("A").size() == 1, "合成 trace：A 被占")
+	rc.seek(10.0)
+	_expect(rc.res_occupants("A").is_empty(), "合成 trace：A 已释放")
+	var p := rc.mover_at("m1", 3.0)
+	_expect(str(p["from"]) == "A" and str(p["to"]) == "B", "合成 trace：m1 正在 A→B")
+
+
+## 最小可用 trace：1 台移动体、2 个节点、2 个资源
+func _synthetic() -> Dictionary:
+	return {
+		"meta": {
+			"version": 1, "time_unit": "hour", "horizon_h": 10.0,
+			"beams": [{"id": "X-001", "type": "X", "release_time_h": 0.0, "due_h": null, "install_h": null}],
+			"resources": {
+				"A": {"cap": 1, "label": "A"}, "B": {"cap": 1, "label": "B"},
+				"m1": {"cap": 1, "label": "台车"},
+				"ring:A-B": {"cap": 1, "label": "段"},
+			},
+			"tracks": {"ring": {"kind": "ring", "positions": ["A", "B"],
+				"edges": {"A-B": 10.0, "B-A": 10.0}}},
+			"movers": {"m1": {"track": "ring", "start": "A", "speed_mps": 1.0}},
+		},
+		"events": [
+			{"t": 0.0, "type": "beam_step_start", "beam": "X-001", "step": "s1"},
+			{"t": 0.0, "type": "occ_acquire", "resource": "A", "beam": "X-001"},
+			{"t": 1.0, "type": "occ_acquire", "resource": "m1", "beam": "X-001"},
+			{"t": 2.0, "type": "occ_acquire", "resource": "ring:A-B", "beam": "X-001"},
+			{"t": 4.0, "type": "occ_release", "resource": "ring:A-B", "beam": "X-001"},
+			{"t": 5.0, "type": "occ_release", "resource": "m1", "beam": "X-001"},
+			{"t": 5.0, "type": "beam_step_end", "beam": "X-001", "step": "s1"},
+			{"t": 6.0, "type": "occ_release", "resource": "A", "beam": "X-001"},
+			{"t": 6.0, "type": "occ_acquire", "resource": "B", "beam": "X-001"},
+		],
+	}
+
+
+func _expect(cond: bool, msg: String) -> void:
+	if not cond:
+		_fails.append(msg)

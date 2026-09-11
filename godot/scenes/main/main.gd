@@ -1,7 +1,7 @@
 extends Control
 ## 主界面：三个功能模式的导航中枢（场景切换）。
 
-const HINT := "功能1：拖拽布局（位置+数量）｜ 功能2：AI 对话确定工艺并生成配置 + 试运行 ｜ 功能3：施工流程回放（M3/M4 实现中）"
+const HINT := "功能1：拖拽布局（位置+数量）｜ 功能2：AI 对话确定工艺并生成配置 + 试运行（M3，开发中）｜ 功能3：施工流程回放（读 trace.json，已可用）"
 
 var _content: Node = null
 var _toast: Label = null
@@ -28,7 +28,10 @@ func _on_mode(mode: String) -> void:
 		"generate":
 			_show_toast("工艺对话与试运行（里程碑 M3）开发中")
 		"viewer":
-			_show_toast("施工流程回放（里程碑 M4）开发中")
+			if _current_mode == "viewer":
+				return
+			_current_mode = "viewer"
+			_show_scene("res://scenes/viewer/TraceViewer.tscn")
 		"settings":
 			_show_toast("设置（API Key / 模型 / Python）——里程碑 M3 提供")
 		_:

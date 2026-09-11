@@ -11,31 +11,33 @@ func _initialize() -> void:
 	await process_frame
 	var layout: YardLayout = editor.get("_layout")
 
-	# 1) 模板放在 pallet_line（绿轨）中点附近 → 应吸附
+	# 注意：默认布局上 form@0m / pallet1@15m / cure@30m 已各有 1 个，
+	# 且资源之间不允许重叠（移动台座×模板/养护棚例外），所以落点要挑空位。
+	# 1) 模板放在 pallet_line（绿轨）上、与已有资源不重叠处 → 应吸附
 	var before := layout.stations.size()
-	editor.call("_place_template", {"type": "form", "label": "模板", "cap": 1}, Vector2(470, 328))
+	editor.call("_place_template", {"type": "form", "label": "模板", "cap": 1}, Vector2(250, 320))
 	var s: StationDef = layout.stations[layout.stations.size() - 1]
 	_expect(s.type == "form", "新放置类型 form")
 	_expect(s.rail == "pallet_line", "模板放置应吸附到 pallet_line，实际 %s" % s.rail)
 	_expect(s.offset_m > 0.0, "吸附后 offset > 0")
 
-	# 1b) 养护棚（type=cure）也吸附到台车轨
+	# 1b) 养护棚（type=cure）也吸附到台车轨（放到线尾空段）
 	before = layout.stations.size()
-	editor.call("_place_template", {"type": "cure", "label": "养护棚", "cap": 1}, Vector2(470, 324))
+	editor.call("_place_template", {"type": "cure", "label": "养护棚", "cap": 1}, Vector2(780, 324))
 	var sc: StationDef = layout.stations[layout.stations.size() - 1]
 	_expect(sc.rail == "pallet_line", "养护棚(cure)应吸附到 pallet_line，实际 %s" % sc.rail)
 
-	# 2) 不吸附资源（存梁台座）放在轨道上 → 自动推离
-	editor.call("_place_template", {"type": "storage", "label": "存梁台座", "cap": 1}, Vector2(470, 330))
+	# 2) 不吸附资源（存梁台座）不会挂轨；落点被网格吸附挪出轨面 → y 不再是 330
+	editor.call("_place_template", {"type": "storage", "label": "存梁台座", "cap": 1}, Vector2(1200, 330))
 	var s2: StationDef = layout.stations[layout.stations.size() - 1]
 	_expect(s2.rail == "", "存梁台座不应挂轨")
-	_expect(s2.pos_px.y != 330.0, "存梁台座自动被推离轨道（y≠330）")
+	_expect(s2.pos_px.y != 330.0, "存梁台座未停在轨面（y≠330，实际 %.1f）" % s2.pos_px.y)
 
-	# ③ 存梁矩阵：3×2 铺 6 个存梁台座
+	# ③ 存梁矩阵：3×2 铺 6 个存梁台座（挑下方空地）
 	var before_s := layout.stations.size()
 	(editor.get("_matrix_rows") as SpinBox).value = 3
 	(editor.get("_matrix_cols") as SpinBox).value = 2
-	editor.call("_place_storage_matrix", Vector2(200, 520))
+	editor.call("_place_storage_matrix", Vector2(240, 800))
 	_expect(layout.stations.size() == before_s + 6, "存梁矩阵铺 6 个，实际 +%d" % (layout.stations.size() - before_s))
 
 	# ④ 铺轨：拖两终点生成新轨（kind 由当前选择决定）

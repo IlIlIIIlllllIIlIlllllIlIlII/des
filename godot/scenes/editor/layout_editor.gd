@@ -48,6 +48,7 @@ var _selected: StationNode = null
 var _selected_rail: Dictionary = {}
 var _drag_node: StationNode = null
 var _drag_off := Vector2.ZERO
+var _drag_origin: Array = []   # [pos_px, offset_m]：拖动前的位置，重叠时回退用
 var _drag_rail: Dictionary = {}
 var _drag_rail_anchor := Vector2.ZERO
 var _drag_rail_origin: Array = []
@@ -96,6 +97,7 @@ func _ready() -> void:
 	else:
 		_layout = _make_default_layout()
 	_refresh_from_layout()
+	_fit_view()   # 首屏也要看得见全部（AppState 里带着的布局可能是几百米的场地）
 
 
 func _make_default_layout() -> YardLayout:
@@ -113,11 +115,12 @@ func _make_default_layout() -> YardLayout:
 	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 15.0, 1, "1#台座")
 	# 龙门吊轨：只挂龙门吊；其余资源场内自由/矩阵布置（gantry 轨道上不得挂载其它）
 	_add_rail_station(l, "gantry1", "mover", "gantry_line", 45.0, 1, "龙门吊", {"speed_mps": 0.5})
-	# 场内自由布置（不挂任何轨道）
-	_add_free(l, "rebar", "rebar", Vector2(260, 220), "钢筋加工")
-	_add_free(l, "storage", "storage", Vector2(520, 220), "存梁台座")
-	_add_free(l, "truck", "truck", Vector2(740, 220), "装车台")
-	_add_free(l, "jigs", "jigs", Vector2(140, 220), "胎架")
+	# 场内自由布置（不挂任何轨道）。摆在台车线**下方**并与轨道资源拉开：
+	# 资源之间不允许重叠（见 _overlap_pairs），默认布局自身必须是干净的。
+	_add_free(l, "jigs", "jigs", Vector2(140, 460), "胎架")
+	_add_free(l, "rebar", "rebar", Vector2(360, 460), "钢筋加工")
+	_add_free(l, "storage", "storage", Vector2(640, 460), "存梁台座")
+	_add_free(l, "truck", "truck", Vector2(820, 460), "装车台")
 	# 默认需求
 	var dr := DemandRow.new()
 	dr.beam_type = "B32"
@@ -157,7 +160,8 @@ func _add_free(l: YardLayout, id: String, type: String, pos: Vector2, label: Str
 	l.stations.append(sd)
 
 
-## 单线独占：一条正向轨道上 移动台座/模板/养护棚 各限 1 个。
+## 单线独占：一条正向轨道上 移动台座/模板 各限 1 个。
+## 养护棚不计入 —— 返程线可以很长，串联多个养护棚是正常布置（靠"资源不可重叠"保证不叠）。
 func _check_rail_constraints() -> void:
 	for r in _layout.rails:
 		var rid := str((r as Dictionary).get("id", ""))
@@ -165,11 +169,72 @@ func _check_rail_constraints() -> void:
 		for s in _layout.stations:
 			if s.rail != rid:
 				continue
-			if s.type in ["pallet", "form", "cure"]:
+			if s.type in ["pallet", "form"]:
 				counts[s.type] = int(counts.get(s.type, 0)) + 1
 		for t in counts:
 			if int(counts[t]) > 1:
-				_show_toast("⚠ 轨道 %s 上「%s」超过 1 个（单线独占：移动台座/模板/养护棚各限 1）" % [rid, t])
+				_show_toast("⚠ 轨道 %s 上「%s」超过 1 个（单线独占：移动台座/模板各限 1）" % [rid, t])
+
+
+# ---------------------------------------------------------------------------
+# 资源不可重叠
+# 唯一例外：移动台座可以从模板 / 养护棚上穿过去 —— 它沿轨道经过它们。
+# 判定用的矩形与 StationNode 画出来的框完全一致（含 96×68 保底）→ 所见即所得。
+# ---------------------------------------------------------------------------
+
+const OVERLAP_ALLOWED := [["pallet", "form"], ["pallet", "cure"]]
+
+
+func _overlap_allowed(a: String, b: String) -> bool:
+	for p in OVERLAP_ALLOWED:
+		if (p[0] == a and p[1] == b) or (p[0] == b and p[1] == a):
+			return true
+	return false
+
+
+## 把 sd 放在 pos_px 会与谁重叠？返回那个资源；不重叠返回 null。
+func _find_overlap(sd: StationDef, pos_px: Vector2) -> StationDef:
+	var r := StationNode.geom_rect(sd, pos_px, _layout.scale_m_per_px)
+	for s in _layout.stations:
+		var o := s as StationDef
+		if o == sd or _overlap_allowed(sd.type, o.type):
+			continue
+		if r.intersects(StationNode.geom_rect(o, o.pos_px, _layout.scale_m_per_px)):
+			return o
+	return null
+
+
+func _overlap_msg(sd: StationDef, other: StationDef) -> String:
+	return "「%s」与「%s」重叠" % [_disp(sd), _disp(other)]
+
+
+func _disp(sd: StationDef) -> String:
+	if sd == null:
+		return "?"
+	return sd.label if sd.label != "" else sd.id
+
+
+## 列出所有不允许的重叠对（"a × b"）；空数组 = 无重叠
+func _overlap_pairs() -> Array:
+	var bad: Array = []
+	for i in _layout.stations.size():
+		for j in range(i + 1, _layout.stations.size()):
+			var a := _layout.stations[i] as StationDef
+			var b := _layout.stations[j] as StationDef
+			if _overlap_allowed(a.type, b.type):
+				continue
+			if StationNode.geom_rect(a, a.pos_px, _layout.scale_m_per_px).intersects(
+					StationNode.geom_rect(b, b.pos_px, _layout.scale_m_per_px)):
+				bad.append("%s × %s" % [a.id, b.id])
+	return bad
+
+
+## 保存前兜底：手写 / 旧文件可能已经重叠
+func _check_overlap_all() -> void:
+	var bad := _overlap_pairs()
+	if not bad.is_empty():
+		_show_toast("⚠ 有资源重叠：%s" % ", ".join(bad))
+		printerr("资源重叠：" + ", ".join(bad))
 
 
 ## 不变量：画布上的资源必须全部来自资源模板（模板面板有的才准出现）。
@@ -208,15 +273,17 @@ func _build_ui() -> void:
 	root.add_theme_constant_override("separation", 6)
 	add_child(root)
 
-	# 顶部工具栏
-	var toolbar := HBoxContainer.new()
-	toolbar.add_theme_constant_override("separation", 8)
+	# 顶部工具栏：用 HFlowContainer 而不是 HBoxContainer ——
+	# 控件总宽会顶满 1600 逻辑宽度（窗口 aspect=expand，窗口变窄逻辑宽度也变小），
+	# HBox 不会换行，右边的按钮会被切出可视区。Flow 会自动折行，保证都点得到。
+	var toolbar := HFlowContainer.new()
+	toolbar.add_theme_constant_override("h_separation", 8)
+	toolbar.add_theme_constant_override("v_separation", 6)
 	root.add_child(toolbar)
 	toolbar.add_child(_make_button("◀ 主菜单", _on_main_menu))
 	_scenario_label = Label.new()
 	_scenario_label.text = "方案：—"
 	toolbar.add_child(_scenario_label)
-	toolbar.add_child(Control.new())  # spacer
 	var scale_lbl := Label.new()
 	scale_lbl.text = "像素/米："
 	toolbar.add_child(scale_lbl)
@@ -252,11 +319,11 @@ func _build_ui() -> void:
 	toolbar.add_child(mx)
 	_matrix_cols = _make_spin(1, 40)
 	toolbar.add_child(_matrix_cols)
-	_matrix_btn = _make_button("存梁矩阵", Callable())
+	_matrix_btn = _make_button("布置", Callable())
 	_matrix_btn.toggle_mode = true
 	_matrix_btn.toggled.connect(_on_matrix_toggled)
 	toolbar.add_child(_matrix_btn)
-	toolbar.add_child(_make_button("自动横移", _on_auto_xfer))
+	toolbar.add_child(_make_button("自动横移成环", _on_auto_xfer))
 	_mode_lbl = Label.new()
 	_mode_lbl.add_theme_font_size_override("font_size", 13)
 	toolbar.add_child(_mode_lbl)
@@ -284,7 +351,10 @@ func _build_ui() -> void:
 	for t in TEMPLATES:
 		pl.add_child(_make_template_button(t))
 	var hint := Label.new()
-	hint.text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除\n双击模板快速添加"
+	hint.text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除\n双击模板快速添加\n\n\
+台车跑道：铺「台车前进线」+「台车返回线」\n→ 点工具栏「自动横移成环」补横移轨\n\n\
+规则：资源不可重叠（拖动中会标红，松手回退）\n\
+例外：移动台座可从模板/养护棚上穿过去"
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
 	pl.add_child(hint)
@@ -527,8 +597,12 @@ func _place_storage_matrix(origin: Vector2) -> void:
 		return
 	origin = _snap_point(origin)  # 矩阵左上角对齐网格顶点
 	var plan := _default_plan("storage")
-	var px_per_m := 1.0 / maxf(_layout.scale_m_per_px, 1e-3)
-	var step := Vector2(plan.x * px_per_m + 12.0, plan.y * px_per_m + 12.0)  # 资源平面 + 12px 间隙
+	# 步长按"画出来的框"算（含 96×68 保底）而不是真实平面尺寸 ——
+	# 后者会让相邻格子视觉上叠在一起，也会被资源不可重叠规则拒掉
+	var gsz := StationNode.geom_size_wh(plan.x, plan.y, _layout.scale_m_per_px)
+	var step := gsz + Vector2(12.0, 12.0)
+	# 整批预检：既不能压到已有资源，矩阵内部也不能自相重叠（否则会铺出一片糊在一起的格子）
+	var batch: Array = []
 	for r in rows:
 		for c in cols:
 			var sd := StationDef.new()
@@ -539,11 +613,25 @@ func _place_storage_matrix(origin: Vector2) -> void:
 			sd.pos_px = origin + Vector2(c * step.x, r * step.y)
 			sd.plan_w_m = plan.x
 			sd.plan_d_m = plan.y
-			_layout.stations.append(sd)
-			var node := StationNode.new()
-			node.setup(sd, _layout.scale_m_per_px)
-			node.pick_requested.connect(_on_station_pick)
-			_stations_layer.add_child(node)
+			batch.append(sd)
+	for i in batch.size():
+		var a := batch[i] as StationDef
+		var hit := _find_overlap(a, a.pos_px)
+		if hit != null:
+			_show_toast("布置取消：%s（资源不可重叠）" % _overlap_msg(a, hit))
+			return
+		for j in range(i + 1, batch.size()):
+			var b := batch[j] as StationDef
+			if StationNode.geom_rect(a, a.pos_px, _layout.scale_m_per_px).intersects(
+					StationNode.geom_rect(b, b.pos_px, _layout.scale_m_per_px)):
+				_show_toast("布置取消：矩阵内「%s」与「%s」重叠（间距不足）" % [a.id, b.id])
+				return
+	for sd in batch:
+		_layout.stations.append(sd)
+		var node := StationNode.new()
+		node.setup(sd, _layout.scale_m_per_px)
+		node.pick_requested.connect(_on_station_pick)
+		_stations_layer.add_child(node)
 	_show_toast("已布置 %d×%d 个存梁台座" % [rows, cols])
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
 
@@ -758,6 +846,10 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 		_show_toast("已吸附到轨道 %s" % sd.rail)
 	elif not _rail_capable(sd.type):
 		_show_toast("「%s」不挂轨道，已自动移至轨外" % sd.label)
+	var hit := _find_overlap(sd, sd.pos_px)
+	if hit != null:
+		_show_toast("%s，无法放置（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
+		return
 	_layout.stations.append(sd)
 	var node := StationNode.new()
 	node.setup(sd, _layout.scale_m_per_px)
@@ -860,6 +952,7 @@ func _drag_free_station(node: StationNode) -> void:
 		return
 	node.position = _push_off_rails(raw)
 	sd.pos_px = node.position
+	_mark_overlap(node)
 
 
 ## 挂轨资源：沿轨道移动（改 offset，约束在轨内），防止被拖出轨道。
@@ -879,6 +972,39 @@ func _drag_station_on_rail(node: StationNode) -> void:
 	sd.offset_m = off_m
 	sd.pos_px = p0 + dir * (off_m / _layout.scale_m_per_px)
 	node.position = sd.pos_px
+	_mark_overlap(node)
+
+
+## 左键松开：结束拖拽。结束时若仍与别的资源重叠 → 回退到拖动前的位置（硬约束）。
+func _end_drag() -> bool:
+	var was_drag := _drag_node != null or not _drag_rail.is_empty()
+	if _drag_node != null and _drag_node.def != null:
+		var sd := _drag_node.def as StationDef
+		var hit := _find_overlap(sd, sd.pos_px)
+		if hit != null and _drag_origin.size() == 2:
+			sd.pos_px = _drag_origin[0] as Vector2
+			sd.offset_m = float(_drag_origin[1])
+			_drag_node.position = sd.pos_px
+			_show_toast("已回退：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
+		_drag_node.overlap_highlight = false
+		_drag_node.queue_redraw()
+	_drag_origin = []
+	_drag_node = null
+	_drag_rail = {}
+	if was_drag:
+		_rebuild_tracks()
+	return was_drag
+
+
+## 拖动中的实时反馈：与别的资源重叠就把框画红（松手会被回退）
+func _mark_overlap(node: StationNode) -> void:
+	var sd := node.def
+	if sd == null:
+		return
+	var bad := _find_overlap(sd, sd.pos_px) != null
+	if node.overlap_highlight != bad:
+		node.overlap_highlight = bad
+		node.queue_redraw()
 
 
 func _find_rail(rid: String) -> Dictionary:
@@ -1037,11 +1163,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 		if mb.pressed:
 			_begin_pick(world)
 		else:
-			var was_drag := _drag_node != null or not _drag_rail.is_empty()
-			_drag_node = null
-			_drag_rail = {}
-			if was_drag:
-				_rebuild_tracks()
+			_end_drag()
 
 
 func _begin_pick(world_pos: Vector2) -> void:
@@ -1061,6 +1183,9 @@ func _begin_pick(world_pos: Vector2) -> void:
 		_select_station(node)
 		_drag_node = node
 		_drag_off = node.position - world_pos
+		# 记下拖动前的位置：松手时若与别的资源重叠，要回退到这里
+		var sd := node.def as StationDef
+		_drag_origin = [sd.pos_px, sd.offset_m] as Array
 
 
 func _try_pick_rail(world_pos: Vector2) -> bool:
@@ -1090,6 +1215,38 @@ func _select_rail(r: Dictionary) -> void:
 func _screen_to_world(screen_pos: Vector2) -> Vector2:
 	var local := screen_pos - _canvas_rect.global_position
 	return _world.get_canvas_transform().affine_inverse() * local
+
+
+## 把全部站点 + 轨道端点框进视野（载入布局/启动时调一次）。
+## 场地可能是几百米（12px/米下上万像素），不自适应的话打开只看到一小块。
+func _fit_view() -> void:
+	if _world == null or _camera == null:
+		return
+	var mn := Vector2(INF, INF)
+	var mx := Vector2(-INF, -INF)
+	var any := false
+	for s in _layout.stations:
+		var sd := s as StationDef
+		mn = mn.min(sd.pos_px)
+		mx = mx.max(sd.pos_px)
+		any = true
+	for r in _layout.rails:
+		for e in ((r as Dictionary).get("ends", []) as Array):
+			var p := Vector2(float((e as Array)[0]), float((e as Array)[1]))
+			mn = mn.min(p)
+			mx = mx.max(p)
+			any = true
+	if not any:
+		return
+	var vs := Vector2(_vp.size.x, _vp.size.y)
+	if vs.x < 32.0 or vs.y < 32.0:
+		vs = Vector2(1200, 700)
+	var span := (mx - mn) + Vector2(160, 160)   # 留边，别贴屏幕边
+	_camera.position = (mn + mx) * 0.5
+	var z := minf(vs.x / maxf(span.x, 1.0), vs.y / maxf(span.y, 1.0))
+	_camera.zoom = Vector2.ONE * clampf(z, 0.2, 8.0)
+	if _grid_layer != null:
+		_grid_layer.queue_redraw()
 
 
 func _zoom(factor: float) -> void:
@@ -1142,6 +1299,7 @@ func _do_save(path: String) -> void:
 		path += ".json"
 	_check_template_invariant()
 	_check_rail_constraints()
+	_check_overlap_all()
 	_rebuild_tracks()
 	var err := LayoutIO.save(path, _layout)
 	if err == OK:
@@ -1170,6 +1328,7 @@ func _do_load(path: String) -> void:
 	_rebuild_tracks()
 	AppState.set_layout(_layout, path)
 	_refresh_from_layout()
+	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
 	_show_toast("已载入布局 → " + path)
 
 
@@ -1216,14 +1375,14 @@ func _rebuild_inspector() -> void:
 	pw.max_value = 200.0
 	pw.step = 0.1
 	pw.value = sd.plan_w_m
-	pw.value_changed.connect(func(v): sd.plan_w_m = float(v); _mark_station_dirty(sd))
+	pw.value_changed.connect(func(v): _set_plan_size(sd, float(v), sd.plan_d_m))
 	plan_row.add_child(pw)
 	var pd := SpinBox.new()
 	pd.min_value = 0.1
 	pd.max_value = 200.0
 	pd.step = 0.1
 	pd.value = sd.plan_d_m
-	pd.value_changed.connect(func(v): sd.plan_d_m = float(v); _mark_station_dirty(sd))
+	pd.value_changed.connect(func(v): _set_plan_size(sd, sd.plan_w_m, float(v)))
 	plan_row.add_child(pd)
 	_inspector_box.add_child(plan_row)
 
@@ -1356,6 +1515,12 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 		ec.value_changed.connect(func(v): _set_xfer_param(rd, "xfer_count", int(v)))
 		_inspector_box.add_child(_label("该端换向装置台数（多线共享）"))
 		_inspector_box.add_child(ec)
+		var xh := Label.new()
+		xh.text = "这两项由该端所有横移轨共享；点上方的「自动横移成环」可自动铺出横移轨。"
+		xh.add_theme_font_size_override("font_size", 11)
+		xh.add_theme_color_override("font_color", Color(0.6, 0.68, 0.8))
+		xh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_box.add_child(xh)
 
 	var ends0: Array = rd.get("ends", []) as Array
 	if ends0.size() == 2:
@@ -1653,12 +1818,18 @@ func _sync_station_node(sd: StationDef) -> void:
 
 ## 自由站：按米设置锚点（仅改一个轴，另一轴保持不变）
 func _set_station_x_m(sd: StationDef, x_m: float) -> void:
+	var old := sd.pos_px
 	sd.pos_px.x = x_m / maxf(_layout.scale_m_per_px, 1e-3)
+	if not _accept_or_revert(sd, old):
+		return
 	_sync_station_node(sd)
 
 
 func _set_station_y_m(sd: StationDef, y_m: float) -> void:
+	var old := sd.pos_px
 	sd.pos_px.y = y_m / maxf(_layout.scale_m_per_px, 1e-3)
+	if not _accept_or_revert(sd, old):
+		return
 	_sync_station_node(sd)
 
 
@@ -1672,9 +1843,42 @@ func _set_station_offset_m(sd: StationDef, off_m: float) -> void:
 	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 	var dir := (p1 - p0).normalized()
 	var rail_len_m := p0.distance_to(p1) * _layout.scale_m_per_px
+	var old_pos := sd.pos_px
+	var old_off := sd.offset_m
 	sd.offset_m = clampf(off_m, 0.0, rail_len_m)
 	sd.pos_px = p0 + dir * (sd.offset_m / maxf(_layout.scale_m_per_px, 1e-3))
+	if not _accept_or_revert(sd, old_pos, old_off):
+		return
 	_sync_station_node(sd)
+
+
+## 属性面板改位置的公共收口：与别的资源重叠就回退并提示。
+## old_off < 0 表示这个站点没有 offset（自由站）。返回 false = 已回退。
+func _accept_or_revert(sd: StationDef, old_pos: Vector2, old_off: float = -1.0) -> bool:
+	var hit := _find_overlap(sd, sd.pos_px)
+	if hit == null:
+		return true
+	sd.pos_px = old_pos
+	if old_off >= 0.0:
+		sd.offset_m = old_off
+	_show_toast("已回退：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
+	_sync_station_node(sd)
+	return false
+
+
+## 属性面板改平面尺寸：变大会压到别人 → 回退尺寸
+func _set_plan_size(sd: StationDef, w: float, d: float) -> void:
+	var ow := sd.plan_w_m
+	var od := sd.plan_d_m
+	sd.plan_w_m = w
+	sd.plan_d_m = d
+	var hit := _find_overlap(sd, sd.pos_px)
+	if hit != null:
+		sd.plan_w_m = ow
+		sd.plan_d_m = od
+		_show_toast("已回退尺寸：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
+		_sync_inspector_live()
+	_mark_station_dirty(sd)
 
 
 ## 轨道：按米改端点（idx 0..3 = 起点X/起点Y/终点X/终点Y）

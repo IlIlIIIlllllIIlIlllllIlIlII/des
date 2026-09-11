@@ -7,6 +7,7 @@ signal pick_requested(node: StationNode)
 var def: StationDef = null
 var selected := false
 var draggable := true
+var overlap_highlight := false   # 拖动中与别的资源重叠 → 画成红色（松手会被回退）
 var _scale := 1.0 / 12.0   # 米/像素（与全局换算一致，setup 传入 layout.scale_m_per_px）
 var _size := Vector2(96, 58)
 
@@ -35,10 +36,30 @@ func setup(d: StationDef, scale := 1.0) -> void:
 ## 换算与全局一致：px/米 = 1/scale_m_per_px（_scale 即 setup 传入的 scale_m_per_px），
 ## 默认 1/12 → 12 px/米，与轨道/网格同比例。
 func _geom_size() -> Vector2:
-	if def == null:
+	return geom_size(def, _scale)
+
+
+## 资源在画布上的显示尺寸（世界像素）：plan（米）× px/米，带 96×68 保底
+## （1×1 的资源也要放得下名字与尺寸标注）。
+## 静态版供编辑器做"资源是否重叠"判定 —— 判定用的矩形必须与画出来的框**完全一致**，
+## 否则会出现"看着没叠、判定说叠了"。
+static func geom_size(sd: StationDef, scale_m_per_px: float) -> Vector2:
+	if sd == null:
 		return Vector2(96, 68)
-	var px_per_m := 1.0 / maxf(_scale, 1e-3)
-	return Vector2(maxf(def.plan_w_m * px_per_m, 96.0), maxf(def.plan_d_m * px_per_m, 68.0))
+	return geom_size_wh(sd.plan_w_m, sd.plan_d_m, scale_m_per_px)
+
+
+## 只给平面尺寸（米）时的版本：批量布置（存梁矩阵）按它算步长，
+## 否则会按真实平面尺寸排间距、却画成 96×68 的保底框 → 相邻格子视觉上叠在一起。
+static func geom_size_wh(w_m: float, d_m: float, scale_m_per_px: float) -> Vector2:
+	var px_per_m := 1.0 / maxf(scale_m_per_px, 1e-3)
+	return Vector2(maxf(w_m * px_per_m, 96.0), maxf(d_m * px_per_m, 68.0))
+
+
+## 以 pos_px 为中心的占地矩形（世界像素）
+static func geom_rect(sd: StationDef, pos_px: Vector2, scale_m_per_px: float) -> Rect2:
+	var sz := geom_size(sd, scale_m_per_px)
+	return Rect2(pos_px - sz * 0.5, sz)
 
 
 func refresh() -> void:
@@ -76,6 +97,9 @@ func _draw() -> void:
 	var bg := base.darkened(0.15)
 	if selected:
 		bg = Color(1.0, 0.85, 0.3, 0.28)
+	if overlap_highlight:
+		base = Color(1.0, 0.30, 0.28)
+		bg = Color(1.0, 0.25, 0.22, 0.34)
 	draw_rect(rect, bg, true)
 	draw_rect(rect, base, false, maxf(1.0, roundf(2.0 * k)), false)   # 描边宽取整、关羽化，避免亚像素模糊
 	# 中文名标签画在矩形上方；MSDF 距离场固定字号，缩放不发糊（不再 ×1/zoom 压缩）

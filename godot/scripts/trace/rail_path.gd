@@ -1,0 +1,285 @@
+class_name RailPath
+extends RefCounted
+## 布局轨道的平面图：回答"从节点 A 到节点 B，沿轨道怎么走"。
+##
+## 为什么需要它：trace 里的轨道是**折叠环**（多条前进线 + 返回线被接成一条环），
+## 环上的段（如 `f1f→p2`）在物理上是跨到另一条线的斜线。回放要画得和布局一致，
+## 就得把这种段解释成"沿本线走到端头 → 过横移轨 → 沿另一条线走回来"。
+##
+## 做法：顶点 = 轨道端点 + 挂轨站点位置 + 自由站位置（近者合并）；
+## 边 = 同一条轨道上相邻顶点之间的段 + 自由站到最近轨道投影点的段。
+## 查询走**最短路径**（折叠环没有一致的物理方向，最短路径是唯一稳妥的约定），
+## 结果一定落在轨道上。
+
+const MERGE_EPS := 1.0   # 顶点合并容差（px）：横移轨端点与前进/返回线端点本来就重合
+
+var _verts: Array = []            # Vector2 列表
+var _adj_pallet: Array = []       # 台车：只能走台车轨（前进/返回/横移）
+var _adj_gantry: Array = []       # 龙门吊：走龙门吊轨 + 到各工位的"吊具横摆"边
+var _node_vert: Dictionary = {}   # 站点 id -> 顶点下标
+var _path_cache: Dictionary = {}
+
+
+static func build(layout: YardLayout) -> RailPath:
+	var rp := RailPath.new()
+	rp._build(layout)
+	return rp
+
+
+func has_node(node: String) -> bool:
+	return _node_vert.has(base_node(node))
+
+
+func node_pos(node: String) -> Vector2:
+	var b := base_node(node)
+	if _node_vert.has(b):
+		return _verts[int(_node_vert[b])] as Vector2
+	return Vector2.ZERO
+
+
+## `xxx_r` 是折返副本，与基站点同位置
+static func base_node(node: String) -> String:
+	return node.substr(0, node.length() - 2) if node.ends_with("_r") else node
+
+
+# ---------------------------------------------------------------------------
+
+func _build(layout: YardLayout) -> void:
+	_verts.clear()
+	_adj_pallet.clear()
+	_adj_gantry.clear()
+	_node_vert.clear()
+	_path_cache.clear()
+	if layout == null:
+		return
+
+	# 0) 轨道端点（端点重合处会被自动合并 —— 横移轨就是靠这个把两条线接起来的，
+	#    否则没挂站点的横移轨一条边都不贡献，图就是断的）
+	for r in layout.rails:
+		var ends: Array = (r as Dictionary).get("ends", [])
+		if ends.size() != 2:
+			continue
+		_add_vertex(Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1])))
+		_add_vertex(Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1])))
+
+	# 1) 站点顶点
+	for s in layout.stations:
+		var sd := s as StationDef
+		_node_vert[sd.id] = _add_vertex(station_pos(sd, layout))
+
+	# 2) 吊具横摆的**落点顶点**要先加进来 —— 它落在龙门吊轨上，
+	#    必须在下一步"串轨"之前存在，否则它在轨上是孤立点（没有边）。
+	var hoists: Array = []   # [{from: 顶点, to: 顶点}]
+	for s in layout.stations:
+		var sd := s as StationDef
+		var vi := int(_node_vert[sd.id])
+		var proj := _nearest_on_rails(layout, _verts[vi] as Vector2)
+		if proj.is_empty():
+			continue
+		hoists.append({"from": vi, "to": _add_vertex(proj["pos"] as Vector2)})
+
+	# 3) 沿每条轨道把它上面的顶点串起来，按轨道类型分到两张图
+	for r in layout.rails:
+		var rd := r as Dictionary
+		var graph := _adj_gantry if str(rd.get("kind", "")) == "gantry" else _adj_pallet
+		_chain_vertices_on_rail(layout, rd, graph)
+
+	# 4) 吊具横摆边：龙门吊沿轨走位、吊具从轨上横摆到工位取放
+	for h in hoists:
+		_add_edge(int((h as Dictionary)["from"]), int((h as Dictionary)["to"]), _adj_gantry)
+
+
+func _chain_vertices_on_rail(layout: YardLayout, rd: Dictionary, graph: Array) -> void:
+	var ends: Array = rd.get("ends", [])
+	if ends.size() != 2:
+		return
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var d := b - a
+	var ln := d.length()
+	if ln < 0.5:
+		return
+	var dn := d / ln
+	var on: Array = []
+	for i in _verts.size():
+		var v := _verts[i] as Vector2
+		var t := (v - a).dot(dn)
+		if t < -MERGE_EPS or t > ln + MERGE_EPS:
+			continue
+		if (v - a - dn * t).length() > MERGE_EPS:
+			continue
+		on.append({"i": i, "t": clampf(t, 0.0, ln)})
+	on.sort_custom(func(x, y): return float((x as Dictionary)["t"]) < float((y as Dictionary)["t"]))
+	for k in range(1, on.size()):
+		_add_edge(int((on[k - 1] as Dictionary)["i"]), int((on[k] as Dictionary)["i"]), graph)
+
+
+## 挂轨站点：pos = 轨道起点 + 方向 × (offset / 米每像素)
+static func station_pos(sd: StationDef, layout: YardLayout) -> Vector2:
+	if sd.rail == "":
+		return sd.pos_px
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) != sd.rail:
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			return sd.pos_px
+		var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		return a + (b - a).normalized() * (sd.offset_m / maxf(layout.scale_m_per_px, 1e-3))
+	return sd.pos_px
+
+
+## 自由站接到龙门吊轨上（没有龙门吊轨就退化为任意非横移轨）
+func _nearest_on_rails(layout: YardLayout, p: Vector2) -> Dictionary:
+	var best := {}
+	var bd := INF
+	for prefer_gantry in [true, false]:
+		for r in layout.rails:
+			var rd := r as Dictionary
+			if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")) == "xfer":
+				continue
+			var is_gantry := str(rd.get("kind", "")) == "gantry"
+			if prefer_gantry != is_gantry:
+				continue
+			var ends: Array = rd.get("ends", [])
+			if ends.size() != 2:
+				continue
+			var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			var foot := Geometry2D.get_closest_point_to_segment(p, a, b)
+			var d := p.distance_to(foot)
+			if d < bd:
+				bd = d
+				best = {"pos": foot, "dist": d}
+		if not best.is_empty():
+			break
+	return best
+
+
+func _add_vertex(p: Vector2) -> int:
+	for i in _verts.size():
+		if (p as Vector2).distance_to(_verts[i] as Vector2) <= MERGE_EPS:
+			return i
+	_verts.append(p)
+	_adj_pallet.append([])
+	_adj_gantry.append([])
+	return _verts.size() - 1
+
+
+func _add_edge(i: int, j: int, graph: Array) -> void:
+	if i == j:
+		return
+	var w := (_verts[i] as Vector2).distance_to(_verts[j] as Vector2)
+	for e in (graph[i] as Array):
+		if int((e as Dictionary)["to"]) == j:
+			return
+	(graph[i] as Array).append({"to": j, "w": w})
+	(graph[j] as Array).append({"to": i, "w": w})
+
+
+# ---------------------------------------------------------------------------
+# 查询
+# ---------------------------------------------------------------------------
+
+## A→B 的轨道折线（世界像素）。kind: "pallet"（台车轨）| "gantry"（龙门吊轨 + 吊具横摆）。
+## 节点不存在时返回空。
+func path(a: String, b: String, kind := "pallet") -> PackedVector2Array:
+	var ka := base_node(a)
+	var kb := base_node(b)
+	var out := PackedVector2Array()
+	if not _node_vert.has(ka) or not _node_vert.has(kb):
+		return out
+	var key := "%s|%s|%s" % [kind, ka, kb]
+	if _path_cache.has(key):
+		return _path_cache[key] as PackedVector2Array
+	var graph := _adj_gantry if kind == "gantry" else _adj_pallet
+	for i in _dijkstra(graph, int(_node_vert[ka]), int(_node_vert[kb])):
+		out.append(_verts[i] as Vector2)
+	if out.size() == 0:
+		out.append(node_pos(ka))
+	_path_cache[key] = out
+	return out
+
+
+## A→B 折线上按弧长比例 u 取点（u=0/1 正好在两端）
+func point_at(a: String, b: String, u: float, kind := "pallet") -> Vector2:
+	var pts := path(a, b, kind)
+	if pts.size() == 0:
+		return node_pos(a)
+	if pts.size() == 1:
+		return pts[0]
+	return point_on_polyline(pts, clampf(u, 0.0, 1.0))
+
+
+static func point_on_polyline(pts: PackedVector2Array, u: float) -> Vector2:
+	var total := polyline_length(pts)
+	if total <= 0.0:
+		return pts[0]
+	var want := clampf(u, 0.0, 1.0) * total
+	var acc := 0.0
+	for i in range(1, pts.size()):
+		var seg := (pts[i] as Vector2).distance_to(pts[i - 1] as Vector2)
+		if acc + seg >= want:
+			var f := 0.0 if seg <= 0.0 else (want - acc) / seg
+			return (pts[i - 1] as Vector2).lerp(pts[i] as Vector2, f)
+		acc += seg
+	return pts[pts.size() - 1]
+
+
+static func polyline_length(pts: PackedVector2Array) -> float:
+	var t := 0.0
+	for i in range(1, pts.size()):
+		t += (pts[i] as Vector2).distance_to(pts[i - 1] as Vector2)
+	return t
+
+
+## 点到最近轨道的距离（自检/测试用）
+static func dist_to_rails(layout: YardLayout, p: Vector2) -> float:
+	var best := INF
+	for r in layout.rails:
+		var ends: Array = (r as Dictionary).get("ends", [])
+		if ends.size() != 2:
+			continue
+		var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		best = minf(best, p.distance_to(Geometry2D.get_closest_point_to_segment(p, a, b)))
+	return best
+
+
+func _dijkstra(graph: Array, src: int, dst: int) -> Array:
+	var n := _verts.size()
+	var dist: Array = []
+	var prev: Array = []
+	var done: Array = []
+	dist.resize(n); prev.resize(n); done.resize(n)
+	dist.fill(INF); prev.fill(-1); done.fill(false)
+	dist[src] = 0.0
+	while true:
+		var u := -1
+		var bd := INF
+		for i in n:
+			if not bool(done[i]) and float(dist[i]) < bd:
+				bd = float(dist[i])
+				u = i
+		if u == -1 or u == dst:
+			break
+		done[u] = true
+		for e0 in (graph[u] as Array):
+			var e := e0 as Dictionary
+			var v := int(e["to"])
+			var nd := float(dist[u]) + float(e["w"])
+			if nd < float(dist[v]):
+				dist[v] = nd
+				prev[v] = u
+	var chain: Array = []
+	var cur := dst
+	while cur != -1:
+		chain.push_front(cur)
+		if cur == src:
+			break
+		cur = int(prev[cur])
+	if chain.is_empty() or int(chain[0]) != src:
+		return [src]
+	return chain

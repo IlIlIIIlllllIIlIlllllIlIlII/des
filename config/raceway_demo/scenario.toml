@@ -1,0 +1,67 @@
+# 资源数量与行为/统计参数
+
+[scenario]
+# ---- 资源数量（改下面数字即可调整规模） ----
+# name：方案名（报表标题里显示；随便起）
+name = 'raceway_demo'
+# rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
+rebar_stations = 2
+# beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
+beds = 2
+# form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
+form_sets = 2
+# concrete_placers：混凝土浇筑工位数：同时可浇筑几片梁
+concrete_placers = 2
+# tension_jacks：张拉设备数（初张拉/终张拉合并为一个工序）
+tension_jacks = 2
+# grout_machines：压浆设备数
+grout_machines = 2
+# gantry_cranes：龙门吊/提梁机数（移梁、装车共用）
+gantry_cranes = 0
+# storage_capacity：存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行
+storage_capacity = 4
+
+# ---- 行为开关 ----
+# truck_out：true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）
+truck_out = true
+# completion_event：完工口径：'storage'=移梁完成（进存梁区） / 'ship'=装车完成
+completion_event = 'storage'
+# dispatch：资源派工规则：'fcfs'=先到先做（默认，兼容旧行为）；'edd'=按架梁紧急度在线派工，install_h 越早越优先（无 install_h 用 due_h）
+dispatch = 'fcfs'
+
+# ---- 统计参数 ----
+# horizon：统计窗口(小时)；None(留空)=按本次完工时间
+#horizon = 0.0
+# seed：随机种子：固定后结果逐次可复现（不同作业用不同值）
+seed = 42
+# replications：随机复现次数：求结论用 20~30，预览 3~5
+replications = 1
+# collect_detail：记录每片梁每步明细（甘特图/JSON 需要）；省内存可设 false
+collect_detail = true
+# debug：模型不变量断言，建议保持 true（出错信息更明确）
+debug = true
+
+# ---- 可靠性故障（可选）：{资源键: [平均无故障小时, 平均修复小时]} ----
+# 启用后该资源会随机停机，进行中的工序不打断
+# ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
+resources.curing_shed = 2
+resources.rebar_crew = 2
+resources.top_jig = 2
+resources.bottom_jig = 2
+resources.xfer_car_head = 1
+resources.xfer_car_tail = 1
+
+# ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
+resource_labels.curing_shed = '蒸汽养护棚'
+resource_labels.rebar_crew = '钢筋绑扎班组'
+resource_labels.top_jig = '顶板胎架'
+resource_labels.bottom_jig = '底腹板胎架'
+resource_labels.xfer_car_head = '头部横移台车'
+resource_labels.xfer_car_tail = '尾部横移台车'
+# ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----
+resource_labels_short.curing_shed = '养护'
+resource_labels_short.rebar_crew = '班组'
+resource_labels_short.top_jig = '顶板'
+resource_labels_short.bottom_jig = '底腹板'
+resource_labels_short.xfer_car_head = '头横移'
+resource_labels_short.xfer_car_tail = '尾横移'

@@ -1,0 +1,289 @@
+class_name TraceDoc
+extends RefCounted
+## trace.json 解析 + 索引（权威：beamyard/trace.py）。
+## 只做数据层，不含任何绘制；坐标不在 trace 里，由回放场景用 layout.json 补。
+
+var path := ""
+var meta: Dictionary = {}
+var events: Array = []            # 按 t 升序（后端已排好，这里再兜一层）
+var resources: Dictionary = {}    # key -> {cap, label}
+var tracks: Dictionary = {}       # name -> {kind, positions, edges}
+var movers: Dictionary = {}       # name -> {track, start, speed_mps}
+var beams: Array = []             # [{id, type, release_time_h, due_h, install_h}]
+## 时间轴总长：meta.horizon_h 是"完工口径"的时刻，装车等事件可能在其之后，取两者最大。
+var horizon_h := 0.0
+## 工序区间：beam -> [{step, start, end}]（按 start 升序）。
+## 回放要显示"当前工序还剩多少"，而增量重放看不到未来的结束事件，
+## 所以这里一次性把成对的 start/end 配好，查询时直接查表。
+var step_intervals: Dictionary = {}
+## 移动体逐段行程：mover -> [{a, b, t_in, t_out}]（按 t_in 升序）。
+## 同样要全量预建：增量重放时"正在走的那一段"还没有 release 事件，
+## 拿不到 t_out 就没法内插，画面会卡在段起点。
+var mover_segs: Dictionary = {}
+
+
+static func load_file(p: String) -> TraceDoc:
+	if not FileAccess.file_exists(p):
+		return null
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(p))
+	if not (parsed is Dictionary):
+		return null
+	var doc := TraceDoc.new()
+	doc.path = p
+	doc.ingest(parsed as Dictionary)
+	return doc
+
+
+static func from_dict(d: Dictionary) -> TraceDoc:
+	var doc := TraceDoc.new()
+	doc.ingest(d)
+	return doc
+
+
+func ingest(d: Dictionary) -> void:
+	meta = d.get("meta", {}) as Dictionary
+	events = (d.get("events", []) as Array).duplicate()
+	resources = meta.get("resources", {}) as Dictionary
+	tracks = meta.get("tracks", {}) as Dictionary
+	movers = meta.get("movers", {}) as Dictionary
+	beams = meta.get("beams", []) as Array
+	_stable_sort_by_t()
+	horizon_h = float(meta.get("horizon_h", 0.0))
+	for e0 in events:
+		horizon_h = maxf(horizon_h, float((e0 as Dictionary).get("t", 0.0)))
+	_build_step_intervals()
+	_build_mover_segs()
+
+
+## 按 t 稳定排序（同 t 保持后端给的顺序）。
+## 必须稳定：同一时刻的 beam_step_start / beam_step_end 若被打乱，
+## 工序区间就配不成对（后端已按 (t, 类型稳定序, beam) 排好，这里只是兜底）。
+func _stable_sort_by_t() -> void:
+	var idx: Array = []
+	for i in events.size():
+		idx.append(i)
+	idx.sort_custom(func(a, b):
+		var ta := float((events[a] as Dictionary).get("t", 0.0))
+		var tb := float((events[b] as Dictionary).get("t", 0.0))
+		if ta == tb:
+			return int(a) < int(b)
+		return ta < tb)
+	var out: Array = []
+	for i in idx:
+		out.append(events[i])
+	events = out
+
+
+## 移动体逐段行程：移动体资源 acquire..release 之间，落在它自己轨道上的段 acquire/release。
+## 同一轨道可能有多台移动体（如 p1/p2 共跑 pallet_raceway），所以按"梁当前乘的那台"归属。
+func _build_mover_segs() -> void:
+	mover_segs.clear()
+	for mv in movers:
+		mover_segs[str(mv)] = []
+	var beam_mover: Dictionary = {}
+	var open: Dictionary = {}   # "res|beam" -> {mover, idx}
+	for e0 in events:
+		var e := e0 as Dictionary
+		var ty := str(e.get("type", ""))
+		var res := str(e.get("resource", ""))
+		var beam := str(e.get("beam", ""))
+		var t := float(e.get("t", 0.0))
+		if ty == "occ_acquire":
+			if is_mover(res):
+				beam_mover[beam] = res
+			elif is_segment(res):
+				var mv := str(beam_mover.get(beam, ""))
+				if mv == "" or not mover_segs.has(mv):
+					continue
+				var lst: Array = mover_segs[mv]
+				var ends := segment_ends(res)
+				lst.append({"a": ends[0], "b": ends[1], "t_in": t, "t_out": INF})
+				open["%s|%s" % [res, beam]] = {"mover": mv, "idx": lst.size() - 1}
+		elif ty == "occ_release":
+			if is_mover(res):
+				beam_mover.erase(beam)
+			elif is_segment(res):
+				var key := "%s|%s" % [res, beam]
+				var o = open.get(key)
+				if o == null:
+					continue
+				open.erase(key)
+				var od := o as Dictionary
+				var lst2: Array = mover_segs.get(str(od["mover"]), [])
+				var idx := int(od["idx"])
+				if idx >= 0 and idx < lst2.size():
+					(lst2[idx] as Dictionary)["t_out"] = t
+	# 未闭合的（trace 截断）补到时间轴末尾，否则该段永远"在进行中"
+	for key2 in open:
+		var od2 := open[key2] as Dictionary
+		var lst3: Array = mover_segs.get(str(od2["mover"]), [])
+		var i2 := int(od2["idx"])
+		if i2 >= 0 and i2 < lst3.size():
+			(lst3[i2] as Dictionary)["t_out"] = horizon_h
+
+
+## 移动体在 t 时刻的位置：{from, to, u}
+## u∈[0,1] 表示在 from→to 段内插值；to=="" 表示停在 from 不动
+func mover_at(mover_name: String, t: float) -> Dictionary:
+	var res := {"from": mover_start(mover_name), "to": "", "u": 0.0}
+	for s0 in (mover_segs.get(mover_name, []) as Array):
+		var s := s0 as Dictionary
+		var t_in := float(s["t_in"])
+		var t_out := float(s["t_out"])
+		if t < t_in:
+			break
+		if t < t_out:
+			return {"from": s["a"], "to": s["b"],
+				"u": clampf((t - t_in) / maxf(t_out - t_in, 1e-9), 0.0, 1.0)}
+		res = {"from": s["b"], "to": "", "u": 0.0}
+	return res
+
+
+func _build_step_intervals() -> void:
+	step_intervals.clear()
+	var open: Dictionary = {}   # "beam|stepname" -> {beam, step, start}
+	for e0 in events:
+		var e := e0 as Dictionary
+		var ty := str(e.get("type", ""))
+		var beam := str(e.get("beam", ""))
+		var step := str(e.get("step", ""))
+		var t := float(e.get("t", 0.0))
+		match ty:
+			"beam_step_start":
+				open["%s|%s" % [beam, step]] = {"beam": beam, "step": step, "start": t}
+			"beam_step_end":
+				var key := "%s|%s" % [beam, step]
+				var o = open.get(key)
+				if o == null:
+					continue
+				open.erase(key)
+				var od := o as Dictionary
+				var lst: Array = step_intervals.get(beam, [])
+				lst.append({"step": step, "start": float(od["start"]), "end": t})
+				step_intervals[beam] = lst
+	# 未闭合的（trace 截断）补一个到时间轴末尾的区间，避免查不到
+	for key in open:
+		var od2 := open[key] as Dictionary
+		var b := str(od2["beam"])
+		var lst2: Array = step_intervals.get(b, [])
+		lst2.append({"step": str(od2["step"]), "start": float(od2["start"]), "end": horizon_h})
+		step_intervals[b] = lst2
+	for b2 in step_intervals:
+		(step_intervals[b2] as Array).sort_custom(
+			func(x, y): return float((x as Dictionary)["start"]) < float((y as Dictionary)["start"]))
+
+
+## 该梁在 t 时刻正在进行的工序区间；没有（未开工/已完工）返回 {}
+func current_step(beam_id: String, t: float) -> Dictionary:
+	for it0 in (step_intervals.get(beam_id, []) as Array):
+		var it := it0 as Dictionary
+		if t < float(it["start"]):
+			break
+		if t < float(it["end"]):
+			return it
+	return {}
+
+
+## 工序进度：当前步按比例；当前步之前已完成的步返回 1.0；尚未开工返回 0.0
+func step_progress(beam_id: String, t: float) -> float:
+	var lst: Array = step_intervals.get(beam_id, [])
+	if lst.is_empty():
+		return 0.0
+	var last := lst[lst.size() - 1] as Dictionary
+	if t >= float(last["end"]):
+		return 1.0
+	var cur := current_step(beam_id, t)
+	if cur.is_empty():
+		return 0.0
+	var s := float(cur["start"])
+	var e := float(cur["end"])
+	return clampf((t - s) / maxf(e - s, 1e-9), 0.0, 1.0)
+
+
+# ---------------------------------------------------------------------------
+# 资源 / 轨道 / 移动体查询
+# ---------------------------------------------------------------------------
+
+func is_mover(key: String) -> bool:
+	return movers.has(key)
+
+
+## 轨道段资源键形如 "<轨道名>:<a>-<b>"（其余都是普通资源/移动体）
+func is_segment(key: String) -> bool:
+	return key.contains(":")
+
+
+func segment_track(key: String) -> String:
+	return key.split(":", true, 1)[0]
+
+
+func segment_ends(key: String) -> Array:
+	var rest := key.split(":", true, 1)[1] if key.contains(":") else key
+	var parts := rest.rsplit("-", true, 1)
+	return [parts[0], parts[1]] if parts.size() == 2 else ["", ""]
+
+
+func res_cap(key: String) -> int:
+	var r := resources.get(key, {}) as Dictionary
+	return maxi(1, int(r.get("cap", 1)))
+
+
+func res_label(key: String) -> String:
+	var r := resources.get(key, {}) as Dictionary
+	var lb := str(r.get("label", ""))
+	return lb if lb != "" else key
+
+
+func track_positions(track_name: String) -> Array:
+	var t := tracks.get(track_name, {}) as Dictionary
+	return t.get("positions", []) as Array
+
+
+func track_edges(track_name: String) -> Dictionary:
+	var t := tracks.get(track_name, {}) as Dictionary
+	return t.get("edges", {}) as Dictionary
+
+
+func mover_track(mover_name: String) -> String:
+	var m := movers.get(mover_name, {}) as Dictionary
+	return str(m.get("track", ""))
+
+
+func mover_start(mover_name: String) -> String:
+	var m := movers.get(mover_name, {}) as Dictionary
+	return str(m.get("start", ""))
+
+
+func beam_ids() -> Array:
+	var out: Array = []
+	for b in beams:
+		out.append(str((b as Dictionary).get("id", "")))
+	return out
+
+
+func beam_info(id: String) -> Dictionary:
+	for b in beams:
+		if str((b as Dictionary).get("id", "")) == id:
+			return b as Dictionary
+	return {}
+
+
+## 某条轨道上的有向段长度表 [[a, b, 米], ...]（按 positions 顺序，含末→首）
+func track_segments(track_name: String) -> Array:
+	var pos := track_positions(track_name)
+	var edg := track_edges(track_name)
+	var out: Array = []
+	for i in pos.size():
+		var a := str(pos[i])
+		var b := str(pos[(i + 1) % pos.size()])
+		out.append([a, b, float(edg.get("%s-%s" % [a, b], 0.0))])
+	return out
+
+
+## 段键集合（回放里用来高亮"当前被占用的段"）
+func segment_keys() -> Array:
+	var out: Array = []
+	for k in resources:
+		if is_segment(str(k)):
+			out.append(str(k))
+	return out

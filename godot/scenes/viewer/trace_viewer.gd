@@ -1,0 +1,702 @@
+extends Control
+## 施工流程回放（M4）：读 trace.json + layout.json → 2D 俯视回放。
+##
+## 原则：**底图直接用布局** —— 轨道按 `rails[]` 画直线、资源按站点位置与真实平面尺寸画，
+## 与编辑器里看到的一致。trace.json 只提供"动态"部分（占用、工序、移动体在哪一段）。
+##
+## 移动体的运动定义在 trace 的**折叠环**上（多条前进线被接成一条环），段是两点连线，
+## 直接画会斜穿场地。所以走行位置交给 `RailPath` 沿**物理轨道**算（同轨沿轨走、跨轨经端头横移轨绕）。
+##
+## 站点 id 与工序资源键不是一回事（f1f ↔ form、rtc1 ↔ curing_shed），
+## 靠站点 type 映射；一个资源有多个站点时（storage 4 个台座），占用者按顺序落到各站点的格位上。
+
+const DEFAULT_TRACE_REL := "results/raceway_demo/trace.json"
+const DEFAULT_LAYOUT_REL := "config/raceway_demo/layout.json"
+const BEAM_COLORS := [
+	Color(0.36, 0.65, 0.98), Color(0.98, 0.62, 0.35), Color(0.55, 0.85, 0.45),
+	Color(0.92, 0.45, 0.62), Color(0.72, 0.55, 0.95), Color(0.40, 0.85, 0.85),
+	Color(0.95, 0.82, 0.35), Color(0.65, 0.72, 0.80),
+]
+
+var _doc: TraceDoc = null
+var _rc: ReplayController = null
+var _layout: YardLayout = null
+var _rp: RailPath = null
+var _res_groups: Dictionary = {}   # 工序资源键 -> Array[StationDef]（不含移动体）
+var _band_res: Array = []          # 布局里没有对应站点的工序资源（张拉/压浆/横移台车…）
+var _slot_map: Dictionary = {}     # 站点 id -> Array[String]：该站点各格里的梁（内层类共享此引用）
+var _band_y := 0.0                 # 设备带的 y（按内容包围盒动态放）
+var _playing := false
+var _speed := 1.0
+var _beam_rows: Dictionary = {}
+var _beam_colors: Dictionary = {}
+var _dragging_slider := false
+
+var _canvas_rect: SubViewportContainer
+var _vp: SubViewport
+var _world: Node2D
+var _camera: Camera2D
+var _rail_layer: Node2D
+var _station_layer: Node2D
+var _mover_layer: Node2D
+var _slider: HSlider
+var _time_lbl: Label
+var _play_btn: Button
+var _speed_opt: OptionButton
+var _status: Label
+var _beam_box: VBoxContainer
+
+
+func _ready() -> void:
+	_build_ui()
+	var trace_path := Paths.repo_root().path_join(DEFAULT_TRACE_REL)
+	var layout_path := Paths.repo_root().path_join(DEFAULT_LAYOUT_REL)
+	if FileAccess.file_exists(trace_path):
+		_load_layout_abs(layout_path if FileAccess.file_exists(layout_path) else "")
+		_load_trace_abs(trace_path)
+
+
+# ---------------------------------------------------------------------------
+# UI
+# ---------------------------------------------------------------------------
+
+func _build_ui() -> void:
+	var root := VBoxContainer.new()
+	root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	root.add_theme_constant_override("separation", 6)
+	add_child(root)
+
+	var bar := HFlowContainer.new()
+	bar.add_theme_constant_override("h_separation", 8)
+	bar.add_theme_constant_override("v_separation", 6)
+	root.add_child(bar)
+	bar.add_child(_make_button("◀ 主菜单", func(): AppState.request_mode("main")))
+	_play_btn = _make_button("▶ 播放", _on_play_toggle)
+	bar.add_child(_play_btn)
+	var sp_lbl := Label.new()
+	sp_lbl.text = "倍速"
+	bar.add_child(sp_lbl)
+	_speed_opt = OptionButton.new()
+	for s in [0.5, 1.0, 2.0, 4.0, 8.0, 20.0]:
+		var sl := str(int(s)) if s == floorf(s) else str(s)
+		_speed_opt.add_item(sl + "×")
+	_speed_opt.selected = 1
+	_speed_opt.item_selected.connect(func(i: int): _speed = [0.5, 1.0, 2.0, 4.0, 8.0, 20.0][i])
+	bar.add_child(_speed_opt)
+	bar.add_child(_make_button("回到起点", func(): _seek(0.0)))
+	bar.add_child(_make_button("载入 trace", _on_open_trace))
+	bar.add_child(_make_button("载入 layout", _on_open_layout))
+	_time_lbl = Label.new()
+	_time_lbl.text = "—"
+	bar.add_child(_time_lbl)
+
+	_slider = HSlider.new()
+	_slider.min_value = 0.0
+	_slider.max_value = 1.0
+	_slider.step = 0.01
+	_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_slider.custom_minimum_size = Vector2(200, 0)
+	_slider.value_changed.connect(func(v: float):
+		if not _dragging_slider:
+			_seek(v))
+	_slider.drag_started.connect(func(): _dragging_slider = true)
+	_slider.drag_ended.connect(func(_c): _dragging_slider = false)
+	root.add_child(_slider)
+
+	var mid := HBoxContainer.new()
+	mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mid.add_theme_constant_override("separation", 6)
+	root.add_child(mid)
+
+	var canvas_wrap := Control.new()
+	canvas_wrap.custom_minimum_size = Vector2(400, 0)
+	canvas_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	canvas_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	mid.add_child(canvas_wrap)
+	_canvas_rect = SubViewportContainer.new()
+	_canvas_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_canvas_rect.stretch = false
+	_canvas_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas_wrap.add_child(_canvas_rect)
+	_vp = SubViewport.new()
+	_vp.transparent_bg = false
+	_vp.msaa_2d = Viewport.MSAA_4X
+	_canvas_rect.add_child(_vp)
+	_world = Node2D.new()
+	_vp.add_child(_world)
+	_camera = Camera2D.new()
+	_world.add_child(_camera)
+	_camera.make_current()
+	_rail_layer = RailLayer.new()
+	_world.add_child(_rail_layer)
+	_station_layer = StationLayer.new()
+	_world.add_child(_station_layer)
+	_mover_layer = MoverLayer.new()
+	_world.add_child(_mover_layer)
+	canvas_wrap.resized.connect(_on_canvas_resized)
+	_on_canvas_resized()
+
+	var side := PanelContainer.new()
+	side.custom_minimum_size = Vector2(300, 0)
+	mid.add_child(side)
+	var sv := VBoxContainer.new()
+	sv.add_theme_constant_override("separation", 4)
+	side.add_child(sv)
+	var t := Label.new()
+	t.text = "梁 / 当前工序"
+	sv.add_child(t)
+	_beam_box = VBoxContainer.new()
+	_beam_box.add_theme_constant_override("separation", 2)
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_beam_box)
+	sv.add_child(scroll)
+
+	_status = Label.new()
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
+	root.add_child(_status)
+
+
+func _make_button(text: String, cb: Callable) -> Button:
+	var b := Button.new()
+	b.text = text
+	if cb.is_valid():
+		b.pressed.connect(cb)
+	return b
+
+
+func _on_canvas_resized() -> void:
+	_vp.size = Vector2i(maxi(int(_canvas_rect.size.x), 16), maxi(int(_canvas_rect.size.y), 16))
+	_fit_camera()
+
+
+# ---------------------------------------------------------------------------
+# 载入
+# ---------------------------------------------------------------------------
+
+func _on_open_trace() -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.add_filter("*.json", "trace.json")
+	d.size = Vector2i(900, 600)
+	d.file_selected.connect(func(p: String): _load_trace_abs(p); d.queue_free())
+	d.canceled.connect(func(): d.queue_free())
+	add_child(d)
+	d.popup_centered()
+
+
+func _on_open_layout() -> void:
+	var d := FileDialog.new()
+	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	d.access = FileDialog.ACCESS_FILESYSTEM
+	d.add_filter("*.json", "layout.json")
+	d.size = Vector2i(900, 600)
+	d.file_selected.connect(func(p: String):
+		_load_layout_abs(p)
+		_rebuild_static()
+		_fit_camera()
+		d.queue_free())
+	d.canceled.connect(func(): d.queue_free())
+	add_child(d)
+	d.popup_centered()
+
+
+func _load_trace_abs(path: String) -> void:
+	var doc := TraceDoc.load_file(path)
+	if doc == null:
+		_push_status("trace 读取失败：%s" % path)
+		return
+	_doc = doc
+	_rc = ReplayController.new(doc)
+	_rebuild_beam_colors()
+	_playing = false
+	if _play_btn != null:
+		_play_btn.text = "▶ 播放"
+	if _slider != null:
+		_slider.max_value = maxf(doc.horizon_h, 0.01)
+	_build_res_groups()
+	_rebuild_static()
+	_build_beam_rows()
+	_seek(0.0)
+	var missing := _missing_nodes()
+	var extra := "" if missing.is_empty() else "　⚠ 布局里没有这些节点：%s" % ", ".join(missing)
+	_push_status("trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）%s" % [
+		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0, extra])
+
+
+func _load_layout_abs(path: String) -> void:
+	if path == "":
+		return
+	var l := LayoutIO.load(path)
+	if l == null:
+		_push_status("layout 读取失败：%s" % path)
+		return
+	_layout = l
+	_rp = RailPath.build(l)
+	_build_res_groups()
+
+
+## 工序资源 → 布局里的站点（按声明顺序）。一个资源有多个站点时（storage→4 个台座），
+## 占用者按顺序落到各站点的格位上。移动体（龙门吊/移动台座）不在这里画，由 MoverLayer 画。
+func _build_res_groups() -> void:
+	_res_groups.clear()
+	_band_res.clear()
+	if _layout == null:
+		return
+	for s in _layout.stations:
+		var sd := s as StationDef
+		if sd.type == "mover" or sd.type == "pallet":
+			continue
+		var keys := _res_keys_for_type(sd)
+		if keys.is_empty():
+			continue
+		var k := str(keys[0])
+		var arr: Array = _res_groups.get(k, [])
+		arr.append(sd)
+		_res_groups[k] = arr
+	if _doc != null:
+		for k in _doc.resources:
+			var key := str(k)
+			if _doc.is_segment(key) or _doc.is_mover(key) or _res_groups.has(key):
+				continue
+			_band_res.append(key)
+		_band_res.sort()
+
+
+## 站点类型 → 工序资源键（与 yard_layout.scenario_overrides 的映射一致）
+func _res_keys_for_type(sd: StationDef) -> Array:
+	match sd.type:
+		"form": return ["form"]
+		"cure", "curing": return ["curing_shed"]
+		"storage": return ["storage"]
+		"rebar": return ["rebar_station", "rebar_crew"]
+		"jigs": return ["top_jig", "bottom_jig"]
+	return []
+
+
+## trace 里有、布局里找不到的节点（会退化到别处画，提示一下）
+func _missing_nodes() -> Array:
+	var out: Array = []
+	if _doc == null or _rp == null:
+		return out
+	for tn in _doc.tracks:
+		for n0 in _doc.track_positions(str(tn)):
+			var n := str(n0)
+			if n.ends_with("_r"):
+				continue
+			if not _rp.has_node(n):
+				out.append(n)
+	for mv in _doc.movers:
+		if not _rp.has_node(str(_doc.mover_start(str(mv)))):
+			out.append(str(_doc.mover_start(str(mv))))
+	return out
+
+
+func _mover_kind(mover: String) -> String:
+	# 优先看布局里这个移动体挂在什么轨道上；退化到 trace 的轨道名
+	if _layout != null:
+		for s in _layout.stations:
+			var sd := s as StationDef
+			if sd.id != mover or sd.rail == "":
+				continue
+			for r in _layout.rails:
+				var rd := r as Dictionary
+				if str(rd.get("id", "")) == sd.rail:
+					return "gantry" if str(rd.get("kind", "")) == "gantry" else "pallet"
+	if _doc != null and str(_doc.mover_track(mover)).contains("gan"):
+		return "gantry"
+	return "pallet"
+
+
+# ---------------------------------------------------------------------------
+# 播放
+# ---------------------------------------------------------------------------
+
+func _on_play_toggle() -> void:
+	if _rc == null:
+		return
+	if _rc.at_end():
+		_seek(0.0)
+	_playing = not _playing
+	_play_btn.text = "⏸ 暂停" if _playing else "▶ 播放"
+
+
+func _seek(t: float) -> void:
+	if _rc == null:
+		return
+	_rc.seek(t)
+	_slider.set_value_no_signal(_rc.h)
+	_refresh()
+
+
+func _process(delta: float) -> void:
+	if _playing and _rc != null:
+		_rc.play(delta, _speed)
+		if _rc.at_end():
+			_playing = false
+			_play_btn.text = "▶ 播放"
+		_slider.set_value_no_signal(_rc.h)
+		_refresh()
+
+
+func _refresh() -> void:
+	if _rc == null:
+		return
+	_time_lbl.text = "t = %.1f h（第 %.0f 天）" % [_rc.h, floorf(_rc.h / 24.0) + 1.0]
+	_update_slots()
+	for n in [_rail_layer, _station_layer, _mover_layer]:
+		(n as Node2D).queue_redraw()
+	_update_beam_rows()
+
+
+## 把每个工序资源的占用者按顺序分配到它对应站点的格位上（就地更新，绘制层共享引用）
+func _update_slots() -> void:
+	_slot_map.clear()
+	if _rc == null:
+		return
+	for key in _res_groups:
+		var stations: Array = _res_groups[key]
+		var occ := _rc.res_occupants(str(key))
+		var i := 0
+		for s in stations:
+			var sd := s as StationDef
+			var arr: Array = []
+			arr.resize(maxi(sd.capacity, 1))
+			arr.fill("")
+			for k in arr.size():
+				if i < occ.size():
+					arr[k] = occ[i]
+					i += 1
+			_slot_map[sd.id] = arr
+
+
+func _build_beam_rows() -> void:
+	for c in _beam_box.get_children():
+		c.queue_free()
+	_beam_rows.clear()
+	if _doc == null:
+		return
+	for b0 in _doc.beams:
+		var b := b0 as Dictionary
+		var id := str(b.get("id", ""))
+		var row := VBoxContainer.new()
+		row.add_theme_constant_override("separation", 0)
+		var head := Label.new()
+		head.text = id
+		head.add_theme_font_size_override("font_size", 12)
+		head.add_theme_color_override("font_color", _beam_color(id))
+		row.add_child(head)
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 4)
+		var step_lbl := Label.new()
+		step_lbl.text = "—"
+		step_lbl.add_theme_font_size_override("font_size", 11)
+		step_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		step_lbl.clip_text = true
+		line.add_child(step_lbl)
+		var bar := ProgressBar.new()
+		bar.custom_minimum_size = Vector2(80, 12)
+		bar.max_value = 1.0
+		bar.show_percentage = false
+		line.add_child(bar)
+		row.add_child(line)
+		_beam_box.add_child(row)
+		_beam_rows[id] = {"step": step_lbl, "bar": bar}
+
+
+func _update_beam_rows() -> void:
+	if _doc == null or _rc == null:
+		return
+	for id in _beam_rows:
+		var r := _beam_rows[id] as Dictionary
+		var iv := _doc.current_step(id, _rc.h)
+		var step_lbl := r["step"] as Label
+		var bar := r["bar"] as ProgressBar
+		if iv.is_empty():
+			var shipped := _beam_shipped(id)
+			if shipped > 0.0 and _rc.h >= shipped:
+				step_lbl.text = "已装车（%.0f h）" % shipped
+			elif _beam_produced(id) > 0.0 and _rc.h >= _beam_produced(id):
+				step_lbl.text = "在存梁区等架梁"
+			else:
+				step_lbl.text = "—"
+			bar.value = 1.0
+		else:
+			step_lbl.text = "%s  %.0f%%" % [_clean_step(str(iv["step"])), _doc.step_progress(id, _rc.h) * 100.0]
+			bar.value = _doc.step_progress(id, _rc.h)
+
+
+func _beam_produced(id: String) -> float:
+	return float((_rc.beams.get(id, {}) as Dictionary).get("produced", -1.0))
+
+
+func _beam_shipped(id: String) -> float:
+	return float((_rc.beams.get(id, {}) as Dictionary).get("shipped", -1.0))
+
+
+func _clean_step(s: String) -> String:
+	return s.split("@", true, 1)[0] if s.contains("@") else s
+
+
+func _beam_color(id: String) -> Color:
+	return _beam_colors.get(id, Color(0.6, 0.62, 0.68)) as Color
+
+
+func _rebuild_beam_colors() -> void:
+	_beam_colors.clear()
+	if _doc == null:
+		return
+	var ids := _doc.beam_ids()
+	for i in ids.size():
+		_beam_colors[str(ids[i])] = BEAM_COLORS[i % BEAM_COLORS.size()]
+
+
+func _push_status(msg: String) -> void:
+	if _status != null:
+		_status.text = msg
+
+
+# ---------------------------------------------------------------------------
+# 静态层重建 + 相机自适应
+# ---------------------------------------------------------------------------
+
+func _rebuild_static() -> void:
+	if _layout == null:
+		return
+	_band_y = _content_bounds().end.y + 60.0
+	(_rail_layer as RailLayer).set_data(_layout)
+	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _beam_colors, _band_res, _band_y)
+	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors)
+	_update_slots()
+
+
+## 全部站点 + 轨道端点 + 设备带的包围盒
+func _content_bounds() -> Rect2:
+	var mn := Vector2(INF, INF)
+	var mx := Vector2(-INF, -INF)
+	var any := false
+	if _layout != null:
+		for s in _layout.stations:
+			var sd := s as StationDef
+			var p := RailPath.station_pos(sd, _layout)
+			var sz := StationNode.geom_size(sd, _layout.scale_m_per_px)
+			mn = mn.min(p - sz * 0.5)
+			mx = mx.max(p + sz * 0.5)
+			any = true
+		for r in _layout.rails:
+			for e in ((r as Dictionary).get("ends", []) as Array):
+				var q := Vector2(float((e as Array)[0]), float((e as Array)[1]))
+				mn = mn.min(q)
+				mx = mx.max(q)
+				any = true
+	if not any:
+		return Rect2(Vector2.ZERO, Vector2(100, 100))
+	return Rect2(mn, mx - mn)
+
+
+func _fit_camera() -> void:
+	var b := _content_bounds()
+	var center := b.position + b.size * 0.5
+	var span := b.size + Vector2(200, 220)
+	var vs := Vector2(_vp.size.x, _vp.size.y)
+	if vs.x < 32.0 or vs.y < 32.0:
+		vs = Vector2(1200, 700)
+	_camera.position = center
+	var z := minf(vs.x / maxf(span.x, 1.0), vs.y / maxf(span.y, 1.0))
+	_camera.zoom = Vector2.ONE * clampf(z, 0.05, 8.0)
+
+
+# ---------------------------------------------------------------------------
+# 绘制层
+# ---------------------------------------------------------------------------
+
+class RailLayer:
+	extends Node2D
+	## 底图轨道：直接按 layout.rails 画直线（与编辑器同一套画法）
+	var _layout: YardLayout
+
+	func set_data(layout: YardLayout) -> void:
+		_layout = layout
+		queue_redraw()
+
+	func _draw() -> void:
+		if _layout == null:
+			return
+		var font := MsdfFonts.get_font()
+		var px_per_m := 1.0 / maxf(_layout.scale_m_per_px, 1e-3)
+		for r in _layout.rails:
+			var rd := r as Dictionary
+			var ends: Array = rd.get("ends", [])
+			if ends.size() != 2:
+				continue
+			var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			var dir := p1 - p0
+			if dir.length() < 0.5:
+				continue
+			var role := str(rd.get("role", ""))
+			var kind := str(rd.get("kind", ""))
+			var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" \
+				else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" else Color(0.5, 0.7, 1.0, 0.9))
+			var gauge := float(rd.get("gauge_m", 1.0))
+			var off := maxf(gauge * 0.5 * px_per_m, 3.0)
+			var n := dir.normalized().orthogonal() * off
+			# 道砟底 + 双钢轨
+			draw_line(p0, p1, Color(0.30, 0.32, 0.38, 0.9), off * 2.0 + 6.0, true)
+			draw_line(p0 + n, p1 + n, col, maxf(off * 0.28, 1.5), true)
+			draw_line(p0 - n, p1 - n, col, maxf(off * 0.28, 1.5), true)
+			# 枕木
+			var step := 4.0 * px_per_m
+			var cnt := int(dir.length() / maxf(step, 1.0))
+			for i in cnt + 1:
+				var q := p0 + dir * (float(i) / float(maxi(cnt, 1)))
+				draw_line(q - n * 1.25, q + n * 1.25, Color(0.42, 0.45, 0.52, 0.7), maxf(off * 0.18, 1.0), true)
+			# 类型徽标
+			var badge := "龙门吊轨" if kind == "gantry" else \
+				("前进线" if role == "forward" else ("返回线" if role == "return" else ("横移轨" if role == "xfer" else "台车线")))
+			draw_string(font, (p0 + p1) * 0.5 + Vector2(-16, -off - 6), badge,
+				HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
+
+
+class StationLayer:
+	extends Node2D
+	## 资源：按布局全部画出来（位置 + 真实平面尺寸 + 站点自己的 label），
+	## 格位里填当前占用的梁 —— 与编辑器里看到的一致。
+	var _layout: YardLayout
+	var _rc: ReplayController
+	var _slots: Dictionary = {}     # 站点 id -> Array[String]（与主场景共享引用）
+	var _colors: Dictionary = {}
+	var _band: Array = []           # 无对应站点的工序资源键
+	var _band_y := 0.0              # 设备带的 y（放在内容包围盒下方，不再用固定值压住场地）
+
+	func set_data(layout: YardLayout, rc: ReplayController, slots: Dictionary, colors: Dictionary,
+			band: Array, band_y: float) -> void:
+		_layout = layout
+		_rc = rc
+		_slots = slots
+		_colors = colors
+		_band = band
+		_band_y = band_y
+		queue_redraw()
+
+	func _draw() -> void:
+		if _layout == null:
+			return
+		var font := MsdfFonts.get_font()
+		var sc := _layout.scale_m_per_px
+		var label_row := {}
+		for s in _layout.stations:
+			var sd := s as StationDef
+			if sd.type == "mover" or sd.type == "pallet":
+				continue   # 移动体由 MoverLayer 画（它是会动的）
+			var p := RailPath.station_pos(sd, _layout)
+			var sz := StationNode.geom_size(sd, sc)
+			var r := Rect2(p - sz * 0.5, sz)
+			draw_rect(r, Color(0.20, 0.22, 0.28, 0.95), true)
+			draw_rect(r, Color(0.46, 0.50, 0.58), false, 1.5, true)
+			_draw_slots(font, sd, r)
+			# 标签画在框上方；同一行已有标签则再抬一行（避免互相压住）
+			var row := int(roundf(p.y / 24.0))
+			var lv := int(label_row.get(row, 0))
+			label_row[row] = lv + 1
+			var lbl := sd.label if sd.label != "" else sd.id
+			draw_string(font, Vector2(r.position.x, r.position.y - 4.0 - lv * 13.0), lbl,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.82, 0.85, 0.92))
+		_draw_band(font)
+
+	## 设备带：张拉/压浆/浇筑/胎架/横移台车这些布局里没有独立站点的工序资源，
+	## 统一排在场地下方（位置随内容包围盒走）
+	func _draw_band(font: Font) -> void:
+		if _band.is_empty() or _rc == null:
+			return
+		var min_x := INF
+		for s in _layout.stations:
+			min_x = minf(min_x, RailPath.station_pos(s as StationDef, _layout).x)
+		var x := min_x
+		draw_string(font, Vector2(x, _band_y - 8.0), "设备资源（布局里没有独立站点）",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.68, 0.71, 0.78))
+		for k in _band:
+			var key := str(k)
+			var cap := _rc.doc.res_cap(key)
+			var label := _rc.doc.res_label(key)
+			var w := 26.0 * float(cap) + 76.0
+			draw_rect(Rect2(x, _band_y, w, 24.0), Color(0.20, 0.22, 0.27, 0.95), true)
+			draw_rect(Rect2(x, _band_y, w, 24.0), Color(0.42, 0.46, 0.54), false, 1.0, true)
+			draw_string(font, Vector2(x + 5.0, _band_y + 16.0), label,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.78, 0.81, 0.88))
+			var occ := _rc.res_occupants(key)
+			for i in cap:
+				var cell := Rect2(x + 62.0 + 26.0 * i + 1.0, _band_y + 3.0, 24.0, 18.0)
+				draw_rect(cell, Color(0.14, 0.15, 0.19), true)
+				if i < occ.size():
+					draw_rect(cell, _bcolor(str(occ[i])), true)
+			x += w + 12.0
+
+	func _draw_slots(font: Font, sd: StationDef, r: Rect2) -> void:
+		var cap := maxi(sd.capacity, 1)
+		var occ: Array = _slots.get(sd.id, [])
+		var sw := r.size.x / float(cap)
+		for i in cap:
+			var cell := Rect2(r.position.x + sw * i + 1.0, r.position.y + 1.0, sw - 2.0, r.size.y - 2.0)
+			draw_rect(cell, Color(0.14, 0.15, 0.19), true)
+			if i < occ.size() and str(occ[i]) != "":
+				draw_rect(cell, _bcolor(str(occ[i])), true)
+				draw_string(font, cell.position + Vector2(1.0, minf(cell.size.y - 2.0, 12.0)),
+					str(occ[i]).right(4), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.1, 0.1, 0.12))
+
+	func _bcolor(id: String) -> Color:
+		return _colors.get(id, Color(0.6, 0.62, 0.68)) as Color
+
+
+class MoverLayer:
+	extends Node2D
+	## 移动体：位置由 RailPath 沿物理轨道算（同轨沿轨、跨轨经端头横移轨绕）
+	var _layout: YardLayout
+	var _rp: RailPath
+	var _rc: ReplayController
+	var _colors: Dictionary = {}
+
+	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary) -> void:
+		_layout = layout
+		_rp = rp
+		_rc = rc
+		_colors = colors
+		queue_redraw()
+
+	func _draw() -> void:
+		if _rc == null or _rp == null:
+			return
+		var font := MsdfFonts.get_font()
+		for mv in _rc.doc.movers:
+			var name := str(mv)
+			var info := _rc.mover_at(name, _rc.h)
+			var kind := _kind(name)
+			var p := _rp.node_pos(str(info["from"]))
+			if str(info["to"]) != "":
+				p = _rp.point_at(str(info["from"]), str(info["to"]), float(info["u"]), kind)
+			var is_gantry := kind == "gantry"
+			var box := Vector2(34, 22) if is_gantry else Vector2(26, 16)
+			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
+			if float(info["u"]) > 0.0 and float(info["u"]) < 1.0:
+				col = col.lightened(0.3)
+			draw_rect(Rect2(p - box * 0.5, box), col, true)
+			draw_rect(Rect2(p - box * 0.5, box), col.darkened(0.45), false, 1.5, true)
+			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0),
+				("龙门吊 " + name) if is_gantry else name,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, col.lightened(0.4))
+
+	func _kind(mover: String) -> String:
+		if _layout != null:
+			for s in _layout.stations:
+				var sd := s as StationDef
+				if sd.id != mover or sd.rail == "":
+					continue
+				for r in _layout.rails:
+					var rd := r as Dictionary
+					if str(rd.get("id", "")) == sd.rail:
+						return "gantry" if str(rd.get("kind", "")) == "gantry" else "pallet"
+		if str(_rc.doc.mover_track(mover)).contains("gan"):
+			return "gantry"
+		return "pallet"

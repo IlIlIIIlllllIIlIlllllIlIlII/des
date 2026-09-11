@@ -1,0 +1,429 @@
+{
+	"demand": [
+		{
+			"beam_type": "B32",
+			"install_h": 240.0,
+			"qty": 2,
+			"release_time": 0.0
+		},
+		{
+			"beam_type": "B32",
+			"install_h": 480.0,
+			"qty": 2,
+			"release_time": 0.0
+		},
+		{
+			"beam_type": "B32",
+			"install_h": 720.0,
+			"qty": 2,
+			"release_time": 0.0
+		},
+		{
+			"beam_type": "B32",
+			"install_h": 960.0,
+			"qty": 2,
+			"release_time": 0.0
+		}
+	],
+	"mover_pools": {
+		"pallet": [
+			"p1",
+			"p2"
+		]
+	},
+	"movers": [
+		{
+			"id": "p1",
+			"kind": "pallet",
+			"speed_mps": 1.0,
+			"start": "p1",
+			"track": "pallet_raceway"
+		},
+		{
+			"id": "p2",
+			"kind": "pallet",
+			"speed_mps": 1.0,
+			"start": "p1",
+			"track": "pallet_raceway"
+		},
+		{
+			"id": "g1",
+			"kind": "gantry",
+			"speed_mps": 0.5,
+			"start": "rebar",
+			"track": "gan_loop"
+		}
+	],
+	"name": "raceway_demo",
+	"process_brief": "2 条前进线（模板/浇筑/初凝/拆模）+ 1 条共享返回线（蒸养）+ 两端横移台车换向的跑道型预制梁场；养护后由龙门吊吊到存梁台座，再装车运出。",
+	"rails": [
+		{
+			"ends": [
+				[
+					80.0,
+					160.0
+				],
+				[
+					1000.0,
+					160.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "gan",
+			"kind": "gantry"
+		},
+		{
+			"ends": [
+				[
+					80.0,
+					240.0
+				],
+				[
+					400.0,
+					240.0
+				]
+			],
+			"gauge_m": 1.0,
+			"id": "ret1",
+			"kind": "pallet",
+			"role": "return"
+		},
+		{
+			"ends": [
+				[
+					80.0,
+					360.0
+				],
+				[
+					400.0,
+					360.0
+				]
+			],
+			"gauge_m": 1.0,
+			"id": "fw1",
+			"kind": "pallet",
+			"role": "forward"
+		},
+		{
+			"ends": [
+				[
+					80.0,
+					480.0
+				],
+				[
+					400.0,
+					480.0
+				]
+			],
+			"gauge_m": 1.0,
+			"id": "fw2",
+			"kind": "pallet",
+			"role": "forward"
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					80.0,
+					240.0
+				],
+				[
+					80.0,
+					360.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "xfer_head",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					80.0,
+					360.0
+				],
+				[
+					80.0,
+					480.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "xfer_head2",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					400.0,
+					240.0
+				],
+				[
+					400.0,
+					360.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "xfer_tail",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					400.0,
+					360.0
+				],
+				[
+					400.0,
+					480.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "xfer_tail2",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		}
+	],
+	"scale_m_per_px": 0.5,
+	"stations": [
+		{
+			"capacity": 1,
+			"id": "p1",
+			"label": "1#移动台座",
+			"offset_m": 40.8253860473633,
+			"params": {
+				"speed_mps": 1.0
+			},
+			"plan_d_m": 3.0,
+			"plan_w_m": 12.0,
+			"rail": "fw1",
+			"type": "pallet"
+		},
+		{
+			"capacity": 1,
+			"id": "f1f",
+			"label": "1#模板",
+			"offset_m": 113.5078125,
+			"plan_d_m": 5.0,
+			"plan_w_m": 6.0,
+			"rail": "fw1",
+			"type": "form"
+		},
+		{
+			"capacity": 1,
+			"id": "p2",
+			"label": "2#移动台座",
+			"offset_m": 40.4365615844727,
+			"params": {
+				"speed_mps": 1.0
+			},
+			"plan_d_m": 3.0,
+			"plan_w_m": 12.0,
+			"rail": "fw2",
+			"type": "pallet"
+		},
+		{
+			"capacity": 1,
+			"id": "f2f",
+			"label": "2#模板",
+			"offset_m": 118.912231445313,
+			"plan_d_m": 5.0,
+			"plan_w_m": 6.0,
+			"rail": "fw2",
+			"type": "form"
+		},
+		{
+			"capacity": 1,
+			"id": "rtc1",
+			"label": "1#养护棚",
+			"offset_m": 47.77734375,
+			"plan_d_m": 10.0,
+			"plan_w_m": 24.0,
+			"rail": "ret1",
+			"type": "cure"
+		},
+		{
+			"capacity": 1,
+			"id": "rtc2",
+			"label": "2#养护棚",
+			"offset_m": 118.22265625,
+			"plan_d_m": 10.0,
+			"plan_w_m": 24.0,
+			"rail": "ret1",
+			"type": "cure"
+		},
+		{
+			"capacity": 1,
+			"id": "g1",
+			"label": "龙门吊",
+			"offset_m": 164.26171875,
+			"params": {
+				"speed_mps": 0.5
+			},
+			"plan_d_m": 6.0,
+			"plan_w_m": 8.0,
+			"rail": "gan",
+			"type": "mover"
+		},
+		{
+			"capacity": 2,
+			"id": "rebar",
+			"label": "钢筋加工区",
+			"plan_d_m": 10.0,
+			"plan_w_m": 16.0,
+			"pos_px": [
+				-40.0,
+				280.0
+			],
+			"type": "rebar"
+		},
+		{
+			"capacity": 2,
+			"id": "jigs",
+			"label": "胎架",
+			"plan_d_m": 6.0,
+			"plan_w_m": 8.0,
+			"pos_px": [
+				-40.0,
+				440.0
+			],
+			"type": "jigs"
+		},
+		{
+			"capacity": 1,
+			"id": "sto1",
+			"label": "存梁台座1",
+			"plan_d_m": 2.6,
+			"plan_w_m": 12.0,
+			"pos_px": [
+				480.0,
+				280.0
+			],
+			"type": "storage"
+		},
+		{
+			"capacity": 1,
+			"id": "sto2",
+			"label": "存梁台座2",
+			"plan_d_m": 2.6,
+			"plan_w_m": 12.0,
+			"pos_px": [
+				600.0,
+				280.0
+			],
+			"type": "storage"
+		},
+		{
+			"capacity": 1,
+			"id": "sto3",
+			"label": "存梁台座3",
+			"plan_d_m": 2.6,
+			"plan_w_m": 12.0,
+			"pos_px": [
+				480.0,
+				400.0
+			],
+			"type": "storage"
+		},
+		{
+			"capacity": 1,
+			"id": "sto4",
+			"label": "存梁台座4",
+			"plan_d_m": 2.6,
+			"plan_w_m": 12.0,
+			"pos_px": [
+				600.0,
+				400.0
+			],
+			"type": "storage"
+		},
+		{
+			"capacity": 1,
+			"id": "tru",
+			"label": "装车台",
+			"plan_d_m": 5.0,
+			"plan_w_m": 8.0,
+			"pos_px": [
+				880.0,
+				480.0
+			],
+			"type": "truck"
+		}
+	],
+	"tracks": [
+		{
+			"edges": {
+				"f1f-p2": 94.5484466552734,
+				"f2f-rtc2": 1.0,
+				"p1-f1f": 72.6824264526367,
+				"p2-f2f": 78.4756698608398,
+				"rtc1-p1": 1.0,
+				"rtc2-rtc1": 70.4453125
+			},
+			"id": "pallet_raceway",
+			"kind": "ring",
+			"order": [
+				"p1",
+				"f1f",
+				"p2",
+				"f2f",
+				"rtc2",
+				"rtc1"
+			]
+		},
+		{
+			"edges": {
+				"f1f-rtc2": 4.71484375,
+				"f1f_r-rtc1_r": 65.73046875,
+				"f2f-sto1": 81.0877685546875,
+				"f2f_r-rtc2_r": 0.689575195312486,
+				"rebar-rtc1": 47.77734375,
+				"rebar_r-rebar": 1.0,
+				"rtc1-f1f": 65.73046875,
+				"rtc1_r-rebar_r": 47.77734375,
+				"rtc2-f2f": 0.689575195312486,
+				"rtc2_r-f1f_r": 4.71484375,
+				"sto1-sto2": 60.0,
+				"sto1_r-f2f_r": 81.0877685546875,
+				"sto2-tru": 140.0,
+				"sto2_r-sto1_r": 60.0,
+				"tru-tru_r": 1.0,
+				"tru_r-sto2_r": 140.0
+			},
+			"id": "gan_loop",
+			"kind": "ring",
+			"order": [
+				"rebar",
+				"rtc1",
+				"f1f",
+				"rtc2",
+				"f2f",
+				"sto1",
+				"sto2",
+				"tru",
+				"tru_r",
+				"sto2_r",
+				"sto1_r",
+				"f2f_r",
+				"rtc2_r",
+				"f1f_r",
+				"rtc1_r",
+				"rebar_r"
+			]
+		}
+	],
+	"version": 2
+}
