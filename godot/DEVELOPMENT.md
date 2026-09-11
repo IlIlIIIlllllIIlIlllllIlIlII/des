@@ -111,13 +111,13 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
 
 ## 3. `layout.json` schema（v1）
 
-编辑器模型 `YardLayout`（含 `StationDef`）的持久化格式。**坐标单位：`pos_px` 为编辑空间像素；世界/米制 = `pos_px × scale_m_per_px`。**
+编辑器模型 `YardLayout`（含 `StationDef`）的持久化格式。**坐标单位：`pos_px` 为编辑空间像素；世界/米制 = `pos_px × scale_m_per_px`。** 编辑器默认 `scale_m_per_px = 1/12`（即 12 px/米），资源/轨道/网格统一用这一换算。
 
 ```json
 {
   "version": 1,
   "name": "demo_ring",              // 方案名 == 配置目录名 config/<name>/
-  "scale_m_per_px": 2.0,
+  "scale_m_per_px": 0.0833,         // 1/12：编辑器默认 12 px/米
   "stations": [
     {"id": "rebar", "type": "rebar", "pos_px": [120, 340], "capacity": 2, "label": "钢筋加工区"},
     {"id": "bed",   "type": "bed",   "pos_px": [420, 120], "capacity": 2, "label": "制梁台座"}

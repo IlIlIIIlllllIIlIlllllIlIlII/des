@@ -6,7 +6,7 @@ extends RefCounted
 const SCHEMA_VERSION := 2
 
 var name: String = "my_yard"
-var scale_m_per_px: float = 2.0
+var scale_m_per_px: float = 1.0 / 12.0   # 12 px/米：资源/轨道/网格统一用这一换算
 var stations: Array[StationDef] = []
 # 轨道：Array[ {id, kind:'ring', order:[节点id...], edges:{"a-b":米}} ]（由 rails 推导）
 var tracks: Array = []
@@ -83,7 +83,7 @@ func to_dict() -> Dictionary:
 static func from_dict(d: Dictionary) -> YardLayout:
 	var l := YardLayout.new()
 	l.name = str(d.get("name", "my_yard"))
-	l.scale_m_per_px = float(d.get("scale_m_per_px", 2.0))
+	l.scale_m_per_px = float(d.get("scale_m_per_px", 1.0 / 12.0))
 	var ver := int(d.get("version", 1))
 	var st: Variant = d.get("stations", [])
 	if st is Array:

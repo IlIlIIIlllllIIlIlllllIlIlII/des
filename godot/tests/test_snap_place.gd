@@ -40,7 +40,7 @@ func _initialize() -> void:
 
 	# ④ 铺轨：拖两终点生成新轨（kind 由当前选择决定）
 	var before_r := layout.rails.size()
-	editor.set("_rail_kind", "gantry")
+	editor.set("_rail_kind_idx", 4)  # 龙门吊轨
 	editor.set("_rail_draw_from", Vector2(60, 60))  # 应用里由"按下"设置起点，测试直接补
 	editor.call("_finish_rail", Vector2(900, 60))
 	_expect(layout.rails.size() == before_r + 1, "铺轨后 rails +1")

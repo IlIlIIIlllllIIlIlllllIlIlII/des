@@ -7,7 +7,7 @@ signal pick_requested(node: StationNode)
 var def: StationDef = null
 var selected := false
 var draggable := true
-var _scale := 1.0   # 米 → 像素
+var _scale := 1.0 / 12.0   # 米/像素（与全局换算一致，setup 传入 layout.scale_m_per_px）
 var _size := Vector2(96, 58)
 
 const TYPE_COLORS := {
@@ -31,12 +31,14 @@ func setup(d: StationDef, scale := 1.0) -> void:
 	queue_redraw()
 
 
-## 平面尺寸（米 → 像素）：保底 96×68（保证 1×1 资源也能完整显示字号），更大按 12px/米 放大。
+## 平面尺寸（米 → 像素）：保底 96×68（保证 1×1 资源也能完整显示字号）。
+## 换算与全局一致：px/米 = 1/scale_m_per_px（_scale 即 setup 传入的 scale_m_per_px），
+## 默认 1/12 → 12 px/米，与轨道/网格同比例。
 func _geom_size() -> Vector2:
 	if def == null:
 		return Vector2(96, 68)
-	const PX_PER_M := 12.0
-	return Vector2(maxf(def.plan_w_m * PX_PER_M, 96.0), maxf(def.plan_d_m * PX_PER_M, 68.0))
+	var px_per_m := 1.0 / maxf(_scale, 1e-3)
+	return Vector2(maxf(def.plan_w_m * px_per_m, 96.0), maxf(def.plan_d_m * px_per_m, 68.0))
 
 
 func refresh() -> void:
@@ -58,10 +60,16 @@ func owns_mouse(p: Vector2) -> bool:
 	return absf(p.x) <= hw and absf(p.y) <= hh
 
 
+func _zoom_scale() -> float:
+	var s := get_canvas_transform().get_scale()
+	return clampf(absf(s.x), 0.05, 50.0)
+
+
 func _draw() -> void:
 	if def == null:
 		return
 	_size = _geom_size()
+	var k := 1.0 / _zoom_scale()  # 仅描边做屏上恒定并取整；文字固定字号交给 MSDF
 	var half := _size / 2.0
 	var rect := Rect2(-half, _size)
 	var base := _get_color()
@@ -69,19 +77,19 @@ func _draw() -> void:
 	if selected:
 		bg = Color(1.0, 0.85, 0.3, 0.28)
 	draw_rect(rect, bg, true)
-	draw_rect(rect, base, false, 2.0)
-	# 中文名标签画在矩形上方（固定可读，不随矩形缩放受影响）；带暗底便于辨识
-	var font := ThemeDB.get_fallback_font()
+	draw_rect(rect, base, false, maxf(1.0, roundf(2.0 * k)), false)   # 描边宽取整、关羽化，避免亚像素模糊
+	# 中文名标签画在矩形上方；MSDF 距离场固定字号，缩放不发糊（不再 ×1/zoom 压缩）
+	var font := MsdfFonts.get_font()
 	var title := def.label if def.label != "" else def.id
-	var tpos := Vector2(-half.x + 2, -half.y - 8)
+	var tpos := Vector2(-half.x + 2.0, -half.y - 8.0)
 	var sub := str(def.id)
 	if def.type == "mover" or def.type == "pallet":
 		sub += "  %.1fm/s" % float(def.params.get("speed_mps", 1.0))
 	draw_string(font, tpos, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
-	draw_string(font, Vector2(-half.x + 2, -half.y - 8 + 17), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
+	draw_string(font, Vector2(-half.x + 2.0, -half.y + 9.0), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
 	# 尺寸标注（右下）
-	draw_string(font, Vector2(half.x, half.y + 13), "%.1f×%.1fm" % [def.plan_w_m, def.plan_d_m],
+	draw_string(font, Vector2(half.x, half.y + 13.0), "%.1f×%.1fm" % [def.plan_w_m, def.plan_d_m],
 		HORIZONTAL_ALIGNMENT_RIGHT, -1, 10, Color(0.7, 0.8, 0.9))
 	# 选中框外圈角标
 	if selected:
-		draw_rect(rect.grow(4), Color(1, 0.85, 0.3), false, 1.5)
+		draw_rect(rect.grow(4), Color(1, 0.85, 0.3), false, 2.0, false)

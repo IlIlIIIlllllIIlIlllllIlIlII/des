@@ -73,6 +73,13 @@ var _pan_last := Vector2.ZERO
 
 # 面板引用
 var _inspector_box: VBoxContainer
+# 位置输入框引用：拖拽时原地刷新数值（不重建面板，避免选中/焦点丢失）
+var _insp_pos_x: SpinBox = null
+var _insp_pos_y: SpinBox = null
+var _insp_offset: SpinBox = null
+var _insp_anchor_ro: Label = null
+var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个 SpinBox
+var _insp_rail_len: SpinBox = null
 var _demand_box: VBoxContainer
 var _brief_edit: TextEdit
 var _scale_spin: SpinBox
@@ -94,18 +101,18 @@ func _ready() -> void:
 func _make_default_layout() -> YardLayout:
 	var l := YardLayout.new()
 	l.name = "my_yard"
-	l.scale_m_per_px = 2.0
-	# 两条真实直线轨道（轨道优先）：台车正线 + 龙门吊轨
+	l.scale_m_per_px = 1.0 / 12.0   # 12 px/米（与资源默认渲染同比例）
+	# 两条真实直线轨道（轨道优先）：台车正线 + 龙门吊轨。700px ÷ 12px/米 ≈ 58.3m
 	l.rails = [
 		{"id": "pallet_line", "kind": "pallet", "gauge_m": 1.0, "ends": [[120.0, 320.0], [820.0, 320.0]]},
 		{"id": "gantry_line", "kind": "gantry", "gauge_m": 3.0, "ends": [[120.0, 140.0], [820.0, 140.0]]},
 	]
 	_add_rail_station(l, "form", "form", "pallet_line", 0.0, 1, "模板")
-	_add_rail_station(l, "cure", "cure", "pallet_line", 300.0, 1, "养护棚")
+	_add_rail_station(l, "cure", "cure", "pallet_line", 30.0, 1, "养护棚")
 	# 单线独占：一条正向轨道只能有 1 台移动台座（5 线 = 5 条轨，各挂 1 台）
-	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 40.0, 1, "1#台座")
+	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 15.0, 1, "1#台座")
 	# 龙门吊轨：只挂龙门吊；其余资源场内自由/矩阵布置（gantry 轨道上不得挂载其它）
-	_add_rail_station(l, "gantry1", "mover", "gantry_line", 700.0, 1, "龙门吊", {"speed_mps": 0.5})
+	_add_rail_station(l, "gantry1", "mover", "gantry_line", 45.0, 1, "龙门吊", {"speed_mps": 0.5})
 	# 场内自由布置（不挂任何轨道）
 	_add_free(l, "rebar", "rebar", Vector2(260, 220), "钢筋加工")
 	_add_free(l, "storage", "storage", Vector2(520, 220), "存梁台座")
@@ -211,20 +218,23 @@ func _build_ui() -> void:
 	toolbar.add_child(_scenario_label)
 	toolbar.add_child(Control.new())  # spacer
 	var scale_lbl := Label.new()
-	scale_lbl.text = "米/像素："
+	scale_lbl.text = "像素/米："
 	toolbar.add_child(scale_lbl)
 	_scale_spin = SpinBox.new()
-	_scale_spin.min_value = 0.2
-	_scale_spin.max_value = 20.0
-	_scale_spin.step = 0.1
-	_scale_spin.value = 2.0
+	_scale_spin.min_value = 1.0
+	_scale_spin.max_value = 100.0
+	_scale_spin.step = 1.0
+	_scale_spin.value = 12.0
 	_scale_spin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_scale_spin.value_changed.connect(_on_scale_changed)
 	toolbar.add_child(_scale_spin)
 	toolbar.add_child(_make_button("生成环线", _on_gen_ring))
 	_rail_kind_opt = OptionButton.new()
-	_rail_kind_opt.add_item("台车轨道")
-	_rail_kind_opt.add_item("龙门吊轨道")
+	_rail_kind_opt.add_item("台车线（普通）")
+	_rail_kind_opt.add_item("台车前进线")
+	_rail_kind_opt.add_item("台车返回线")
+	_rail_kind_opt.add_item("横移轨")
+	_rail_kind_opt.add_item("龙门吊轨")
 	_rail_kind_opt.selected = 0
 	_rail_kind_opt.item_selected.connect(_on_rail_kind_changed)
 	toolbar.add_child(_rail_kind_opt)
@@ -246,6 +256,7 @@ func _build_ui() -> void:
 	_matrix_btn.toggle_mode = true
 	_matrix_btn.toggled.connect(_on_matrix_toggled)
 	toolbar.add_child(_matrix_btn)
+	toolbar.add_child(_make_button("自动横移", _on_auto_xfer))
 	_mode_lbl = Label.new()
 	_mode_lbl.add_theme_font_size_override("font_size", 13)
 	toolbar.add_child(_mode_lbl)
@@ -273,7 +284,7 @@ func _build_ui() -> void:
 	for t in TEMPLATES:
 		pl.add_child(_make_template_button(t))
 	var hint := Label.new()
-	hint.text = "右键平移 · 滚轮缩放 · Delete 删除\n双击模板快速添加"
+	hint.text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除\n双击模板快速添加"
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
 	pl.add_child(hint)
@@ -292,7 +303,10 @@ func _build_ui() -> void:
 	_canvas_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	canvas_wrap.add_child(_canvas_rect)
 	_vp = SubViewport.new()
-	_vp.transparent_bg = true
+	# 不透明视口：网格/线条的半透明像素与不透明深灰底混合，而不是与"透明黑 (0,0,0,0)"
+	# 混合（后者会把 alpha 0.15/0.42 的浅色细线压成黑线，且与白线呈"两套网格"的错觉）
+	_vp.transparent_bg = false
+	_vp.msaa_2d = Viewport.MSAA_4X   # 2D 多采样 → 线条/几何走样消除
 	_canvas_rect.add_child(_vp)
 	_world = Node2D.new()
 	_vp.add_child(_world)
@@ -369,7 +383,8 @@ func _make_button(text: String, cb: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.flat = false
-	b.pressed.connect(cb)
+	if cb.is_valid():
+		b.pressed.connect(cb)
 	return b
 
 
@@ -382,8 +397,11 @@ func _make_spin(min_v: float, max_v: float) -> SpinBox:
 	return s
 
 
+var _rail_kind_idx := 0
+
 func _on_rail_kind_changed(idx: int) -> void:
-	_rail_kind = "gantry" if idx == 1 else "pallet"
+	_rail_kind_idx = idx
+	_rail_kind = "gantry" if idx == 4 else "pallet"
 
 
 func _on_rail_draw_toggled(pressed: bool) -> void:
@@ -391,7 +409,8 @@ func _on_rail_draw_toggled(pressed: bool) -> void:
 	if pressed:
 		_matrix_arm = false
 		_matrix_btn.set_pressed_no_signal(false)
-		_set_mode("铺轨：在画布上按下拖动、松开生成 %s（右键取消）" % ("龙门吊轨" if _rail_kind == "gantry" else "台车轨"), Color(1, 0.9, 0.4))
+		var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
+		_set_mode("铺轨：在画布上按下拖动、松开生成 %s（右键取消）" % names[_rail_kind_idx], Color(1, 0.9, 0.4))
 	else:
 		_rail_preview.visible = false
 		_set_mode()
@@ -420,18 +439,81 @@ func _finish_rail(world: Vector2) -> void:
 		_rail_preview.visible = false
 		_rail_drawing = false
 		return
-	var kind := _rail_kind
-	var base := "gantry_line" if kind == "gantry" else "pallet_line"
+	var kind := "gantry" if _rail_kind_idx == 4 else "pallet"
+	var base := "pallet_line"
+	if _rail_kind_idx == 4:
+		base = "gantry_line"
+	elif _rail_kind_idx == 3:
+		base = "xfer_line"
 	var id := _unique_rail_id(base)
-	_layout.rails.append({"id": id, "kind": kind,
-		"gauge_m": 3.0 if kind == "gantry" else 1.0,
-		"ends": [[_rail_draw_from.x, _rail_draw_from.y], [world.x, world.y]]})
+	var rail_def := _rail_dict_for(_rail_kind_idx, _rail_draw_from, world)
+	rail_def["id"] = id
+	_snap_rail_ys(rail_def)  # 端点吸附到网格顶点
+	_layout.rails.append(rail_def)
 	_rail_preview.visible = false
 	_rail_drawing = false
 	_rebuild_tracks()
 	_rail_draw_btn.set_pressed_no_signal(false)
 	_set_mode()
-	_show_toast("已铺设 %s「%s」" % ["龙门吊轨" if kind == "gantry" else "台车轨", id])
+	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
+	_show_toast("已铺设 %s「%s」" % [names[_rail_kind_idx], id])
+
+
+func _compute_guides() -> Vector2:
+	var ys: Array = []
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet":
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		ys.append(float((ends[0] as Array)[1]))
+		ys.append(float((ends[1] as Array)[1]))
+	if ys.is_empty():
+		return Vector2(120.0, 360.0)
+	return Vector2(float(ys.min()), float(ys.max()))
+
+
+func _snap_y(y: float, head: float, tail: float) -> float:
+	return head if absf(y - head) <= absf(y - tail) else tail
+
+
+## 端点吸附到网格顶点（可取对齐；所有轨道类生效）
+## 粒度 = 当前细格的屏幕间距（随 scale/缩放自适应），保证吸附点正好落在可见细格交点上。
+func _snap_point(p: Vector2) -> Vector2:
+	var g := 50.0
+	if _grid_layer != null:
+		g = maxf(float(_grid_layer.call("minor_px")), 1.0)
+	return Vector2(roundf(p.x / g) * g, roundf(p.y / g) * g)
+
+
+func _snap_rail_ys(rd: Dictionary) -> void:
+	var ends: Array = rd.get("ends", []) as Array
+	if ends.size() != 2:
+		return
+	var pa := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var pb := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	pa = _snap_point(pa)
+	pb = _snap_point(pb)
+	rd["ends"] = [[pa.x, pa.y], [pb.x, pb.y]]
+
+
+## 按铺轨下拉类型（idx）构造轨道 dict（kind/role/轨距）
+func _rail_dict_for(idx: int, a: Vector2, b: Vector2) -> Dictionary:
+	var r := {"kind": "pallet", "gauge_m": 1.0, "ends": [[a.x, a.y], [b.x, b.y]]}
+	match idx:
+		1:
+			r["role"] = "forward"
+		2:
+			r["role"] = "return"
+		3:
+			r["role"] = "xfer"
+			r["gauge_m"] = 3.0
+		4:
+			r["kind"] = "gantry"
+			r["gauge_m"] = 3.0
+	return r
 
 
 func _unique_rail_id(base: String) -> String:
@@ -451,8 +533,10 @@ func _place_storage_matrix(origin: Vector2) -> void:
 	var cols := int(_matrix_cols.value)
 	if rows < 1 or cols < 1:
 		return
+	origin = _snap_point(origin)  # 矩阵左上角对齐网格顶点
 	var plan := _default_plan("storage")
-	var step := Vector2(plan.x * 12.0 + 12.0, plan.y * 12.0 + 12.0)  # 显示=12px/米 + 间隙
+	var px_per_m := 1.0 / maxf(_layout.scale_m_per_px, 1e-3)
+	var step := Vector2(plan.x * px_per_m + 12.0, plan.y * px_per_m + 12.0)  # 资源平面 + 12px 间隙
 	for r in rows:
 		for c in cols:
 			var sd := StationDef.new()
@@ -486,6 +570,9 @@ func _make_grid() -> Node2D:
 
 func _on_canvas_resized() -> void:
 	_vp.size = Vector2i(maxi(int(_canvas_rect.size.x), 16), maxi(int(_canvas_rect.size.y), 16))
+	# 窗口拉伸会改变 canvas transform 的缩放，网格档位需重算
+	if _grid_layer != null:
+		_grid_layer.queue_redraw()
 
 
 func _on_template_gui_input(event: InputEvent, type_name: String) -> void:
@@ -552,8 +639,11 @@ func _default_plan(type: String) -> Vector2:
 func _refresh_from_layout() -> void:
 	_ui_building = true
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
-	_scale_spin.set_value_no_signal(_layout.scale_m_per_px)
+	_scale_spin.set_value_no_signal(1.0 / maxf(_layout.scale_m_per_px, 1e-3))
 	_track_layer.set_layout(_layout)
+	var _gv := _compute_guides()
+	_grid_layer.call("set_guides", _gv.x, _gv.y)
+	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
 	_rebuild_rail_nodes()
 	_rebuild_station_nodes()
 	_rebuild_demand_ui()
@@ -567,7 +657,7 @@ func _rebuild_rail_nodes() -> void:
 	_rails_layer.get_children().clear()
 	for r in _layout.rails:
 		var rn := RailNode.new()
-		rn.setup(r as Dictionary)
+		rn.setup(r as Dictionary, _layout.scale_m_per_px)
 		rn.selected = r == _selected_rail
 		_rails_layer.add_child(rn)
 
@@ -660,7 +750,9 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	if sd.type == "equipment":
 		sd.params = {"form_sets": 2, "concrete_placers": 1, "tension_jacks": 1, "grout_machines": 1}
 	# 吸附判定（模板/养护棚/移动台座→台车轨；龙门吊→龙门吊轨）；不吸附资源自动移出轨
-	var snap := _snap_or_push(sd.type, world_pos)
+	# 放置点先吸附网格顶点，再判定挂轨/推出
+	var sp := _snap_point(world_pos)
+	var snap := _snap_or_push(sd.type, sp)
 	sd.pos_px = snap["pos"]
 	if str(snap["rail"]) != "":
 		sd.rail = str(snap["rail"])
@@ -703,6 +795,8 @@ func _snap_or_push(type: String, pos: Vector2) -> Dictionary:
 	var best_dist := SNAP
 	for r in _layout.rails:
 		var rd := r as Dictionary
+		if str(rd.get("role", "")) == "xfer":
+			continue  # 横移轨不挂载资源
 		if not _rail_allows(type, str(rd.get("kind", ""))):
 			continue
 		var ends: Array = rd.get("ends", [])
@@ -763,7 +857,7 @@ func _on_station_pick(node: StationNode) -> void:
 ## 自由（未挂轨）资源拖动：靠近可挂轨道→吸附成挂轨；否则推出轨道（不得停在轨上）。
 func _drag_free_station(node: StationNode) -> void:
 	var sd := node.def
-	var raw := _mouse_world - _drag_off
+	var raw := _snap_point(_mouse_world - _drag_off)  # 自由拖动吸附网格顶点
 	var snap := _snap_or_push(sd.type, raw)
 	if str(snap["rail"]) != "" and sd.rail == "":
 		sd.rail = str(snap["rail"])
@@ -851,17 +945,20 @@ func _process(_delta: float) -> void:
 				[float(o0[0]) + delta.x, float(o0[1]) + delta.y],
 				[float(o1[0]) + delta.x, float(o1[1]) + delta.y],
 			]
+			_snap_rail_ys(_drag_rail)  # 台车线拖动时端头对齐基准线
 			GeneratorUtil.build_tracks_from_rails(_layout)
 			_track_layer.set_layout(_layout)
 			_rebuild_station_nodes()
 			_rebuild_rail_nodes()
 			_select_station(null)
+			_sync_inspector_live()
 			return
 		if _drag_node != null and _drag_node.def != null:
 			if _drag_node.def.rail != "":
 				_drag_station_on_rail(_drag_node)
 			else:
 				_drag_free_station(_drag_node)
+			_sync_inspector_live()   # 拖动中实时刷新属性面板位置数值
 		if not _template_drag.is_empty() and _ghost != null:
 			var gpos := _mouse_world
 			var ttype := str(_template_drag.get("type", ""))
@@ -874,9 +971,11 @@ func _process(_delta: float) -> void:
 			_ghost.position = gpos
 			_ghost.queue_redraw()
 		if _panning:
-			var delta := (get_global_mouse_position() - _pan_last)
-			_pan_last = get_global_mouse_position()
-			_camera.position -= delta / _camera.zoom
+			var ms := get_global_mouse_position()
+			# 平移增量按屏幕像素四舍五入 → 内容不落亚像素、不发糊
+			var ds := (ms - _pan_last).round()
+			_pan_last = ms
+			_camera.position -= ds / _camera.zoom
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -896,6 +995,15 @@ func _on_canvas_input(event: InputEvent) -> void:
 		return
 	var mb := event as InputEventMouseButton
 	var world := _world.get_canvas_transform().affine_inverse() * mb.position
+
+	# 中键（滚轮键）按住拖动 = 平移画布。全局生效，不受铺轨/矩阵模式影响
+	if mb.button_index == MOUSE_BUTTON_MIDDLE:
+		if mb.pressed:
+			_panning = true
+			_pan_last = get_global_mouse_position()
+		else:
+			_panning = false
+		return
 
 	# 铺轨模式：按下→拖动→松开生成新轨；右键取消
 	if _rail_drawing:
@@ -927,6 +1035,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 	elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 		_zoom(0.88)
 	elif mb.button_index == MOUSE_BUTTON_RIGHT:
+		# 右键按住拖动 = 平移画布（中键见上方全局分支）
 		if mb.pressed:
 			_panning = true
 			_pan_last = get_global_mouse_position()
@@ -993,6 +1102,9 @@ func _screen_to_world(screen_pos: Vector2) -> Vector2:
 
 func _zoom(factor: float) -> void:
 	_camera.zoom = (_camera.zoom * factor).clamp(Vector2(0.2, 0.2), Vector2(8, 8))
+	# 网格步长/线宽依赖屏幕缩放：zoom 变化后必须让 GridLayer 重算重绘
+	if _grid_layer != null:
+		_grid_layer.queue_redraw()
 
 
 # ---------------------------------------------------------------------------
@@ -1007,9 +1119,12 @@ func _on_gen_ring() -> void:
 	_show_toast("轨道已生成（直线轨 → 折返闭环）")
 
 
-func _on_scale_changed(v: float) -> void:
-	_layout.scale_m_per_px = v
-	_rebuild_tracks()
+func _on_scale_changed(v_px_per_m: float) -> void:
+	if _ui_building:
+		return
+	_layout.scale_m_per_px = 1.0 / maxf(v_px_per_m, 1e-3)
+	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
+	_rebuild_tracks()   # 内含 _rebuild_station_nodes()/_rebuild_rail_nodes()，资源尺寸随之更新
 
 
 # ---------------------------------------------------------------------------
@@ -1074,6 +1189,13 @@ func _rebuild_inspector() -> void:
 	for c in _inspector_box.get_children():
 		c.queue_free()
 	_inspector_box.get_children().clear()
+	# 旧控件已释放：清空引用，等重建时重新挂上
+	_insp_pos_x = null
+	_insp_pos_y = null
+	_insp_offset = null
+	_insp_anchor_ro = null
+	_insp_rail_spins = []
+	_insp_rail_len = null
 	if not _selected_rail.is_empty():
 		_build_rail_inspector(_selected_rail)
 		return
@@ -1112,6 +1234,55 @@ func _rebuild_inspector() -> void:
 	pd.value_changed.connect(func(v): sd.plan_d_m = float(v); _mark_station_dirty(sd))
 	plan_row.add_child(pd)
 	_inspector_box.add_child(plan_row)
+
+	# 锚点位置：自由站可精确输入 X/Y（米）；挂轨站位置由轨道派生 → 显示依附轨道 + 沿线偏移
+	if sd.rail == "":
+		var pm := sd.pos_m(_layout.scale_m_per_px)
+		var pos_grid := GridContainer.new()
+		pos_grid.columns = 2
+		pos_grid.add_theme_constant_override("h_separation", 6)
+		pos_grid.add_theme_constant_override("v_separation", 2)
+		pos_grid.add_child(_label("锚点 X（米）"))
+		var sx := SpinBox.new()
+		sx.min_value = -100000.0
+		sx.max_value = 100000.0
+		sx.step = 0.1
+		sx.value = pm.x
+		sx.value_changed.connect(func(v): _set_station_x_m(sd, float(v)))
+		pos_grid.add_child(sx)
+		pos_grid.add_child(_label("锚点 Y（米）"))
+		var sy := SpinBox.new()
+		sy.min_value = -100000.0
+		sy.max_value = 100000.0
+		sy.step = 0.1
+		sy.value = pm.y
+		sy.value_changed.connect(func(v): _set_station_y_m(sd, float(v)))
+		pos_grid.add_child(sy)
+		_inspector_box.add_child(pos_grid)
+		_insp_pos_x = sx
+		_insp_pos_y = sy
+	else:
+		var dep := Label.new()
+		dep.text = "依附轨道：%s" % sd.rail
+		dep.add_theme_font_size_override("font_size", 12)
+		dep.add_theme_color_override("font_color", Color(0.8, 0.82, 0.88))
+		_inspector_box.add_child(dep)
+		var off := SpinBox.new()
+		off.min_value = 0.0
+		off.max_value = 100000.0
+		off.step = 0.1
+		off.value = sd.offset_m
+		off.value_changed.connect(func(v): _set_station_offset_m(sd, float(v)))
+		_inspector_box.add_child(_label("沿线偏移（米）"))
+		_inspector_box.add_child(off)
+		var pmd := sd.pos_m(_layout.scale_m_per_px)
+		var ro := Label.new()
+		ro.text = "锚点：%.2f, %.2f m（由轨道派生，只读）" % [pmd.x, pmd.y]
+		ro.add_theme_font_size_override("font_size", 11)
+		ro.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
+		_inspector_box.add_child(ro)
+		_insp_offset = off
+		_insp_anchor_ro = ro
 
 	if sd.type == "mover" or sd.type == "pallet":
 		var sp := SpinBox.new()
@@ -1152,11 +1323,16 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 		_show_toast("轨道已改名：%s" % t))
 	_inspector_box.add_child(_label("轨道 id"))
 	_inspector_box.add_child(id_edit)
-	var kind := Label.new()
-	kind.text = "类型：%s　（%s 轨）" % [
-		str(rd.get("kind", "")), "台车流水线" if str(rd.get("kind", "")) == "pallet" else "龙门吊"]
-	kind.add_theme_color_override("font_color", Color(0.7, 0.85, 0.75))
-	_inspector_box.add_child(kind)
+	var type_opt := OptionButton.new()
+	type_opt.add_item("台车线（普通折返）")
+	type_opt.add_item("台车前进线")
+	type_opt.add_item("台车返回线")
+	type_opt.add_item("横移轨")
+	type_opt.add_item("龙门吊轨")
+	type_opt.selected = _rail_type_index(str(rd.get("kind", "")), str(rd.get("role", "")))
+	type_opt.item_selected.connect(func(idx: int): _set_rail_type(rd, idx))
+	_inspector_box.add_child(_label("轨道类型"))
+	_inspector_box.add_child(type_opt)
 	var gauge := SpinBox.new()
 	gauge.min_value = 0.1
 	gauge.max_value = 30.0
@@ -1188,6 +1364,28 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 				_rebuild_tracks())
 		_inspector_box.add_child(_label("长度（米）"))
 		_inspector_box.add_child(len_spin)
+		_insp_rail_len = len_spin
+
+		# 端点坐标（米）：起点/终点各 X/Y，用于精确摆放轨道
+		var pos_grid := GridContainer.new()
+		pos_grid.columns = 2
+		pos_grid.add_theme_constant_override("h_separation", 6)
+		pos_grid.add_theme_constant_override("v_separation", 2)
+		var snames := ["起点 X（米）", "起点 Y（米）", "终点 X（米）", "终点 Y（米）"]
+		var svals := [a0.x, a0.y, b0.x, b0.y]
+		var spins: Array = []
+		for i in 4:
+			pos_grid.add_child(_label(snames[i]))
+			var sp := SpinBox.new()
+			sp.min_value = -100000.0
+			sp.max_value = 100000.0
+			sp.step = 0.1
+			sp.value = float(svals[i]) * _layout.scale_m_per_px
+			sp.value_changed.connect(_on_rail_end_changed.bind(rd, i))
+			pos_grid.add_child(sp)
+			spins.append(sp)
+		_inspector_box.add_child(pos_grid)
+		_insp_rail_spins = spins
 
 	var hint := Label.new()
 	hint.text = "拖动轨道可整体移动，沿线站点跟随；"
@@ -1218,6 +1416,89 @@ func _label(t: String) -> Label:
 	return l
 
 
+func _rail_type_index(kind: String, role: String) -> int:
+	if kind == "gantry":
+		return 4
+	if role == "forward":
+		return 1
+	if role == "return":
+		return 2
+	if role == "xfer":
+		return 3
+	return 0
+
+
+## 属性面板改轨道类型：kind/role 立即应用并重建
+## 「自动横移」成环：把前进线/返回线的端头用垂直横移轨串成闭环。
+func _on_auto_xfer() -> void:
+	var g := _compute_guides()
+	var fwd: Array = []
+	var ret := {}
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet":
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		var head := p0 if absf(p0.y - g.x) <= absf(p1.y - g.x) else p1
+		var tail := p1 if head == p0 else p0
+		var role := str(rd.get("role", ""))
+		if role == "return":
+			ret["head"] = head
+			ret["tail"] = tail
+		elif role == "forward":
+			fwd.append({"head": head, "tail": tail})
+	if fwd.is_empty() or ret.is_empty():
+		_show_toast("先画并选为「台车前进线」与「台车返回线」，再点自动横移")
+		return
+	fwd.sort_custom(func(a, b): return (a["head"] as Vector2).x < (b["head"] as Vector2).x)
+	var heads: Array = []
+	var tails: Array = []
+	for e in fwd:
+		heads.append(e["head"] as Vector2)
+		tails.append(e["tail"] as Vector2)
+	_build_xfer_chain(ret["head"] as Vector2, heads, "xfer_head")
+	_build_xfer_chain(ret["tail"] as Vector2, tails, "xfer_tail")
+	_rebuild_tracks()
+	_select_rail({})
+	_show_toast("自动横移：头/尾端已连 %d 条前进线 → 与返回线闭环" % fwd.size())
+
+
+func _build_xfer_chain(start: Vector2, pts: Array, prefix: String) -> void:
+	var cur := start
+	for i in pts.size():
+		var nxt := pts[i] as Vector2
+		_layout.rails.append({
+			"id": _unique_rail_id(prefix),
+			"kind": "pallet", "role": "xfer", "gauge_m": 3.0,
+			"ends": [[cur.x, cur.y], [nxt.x, nxt.y]],
+		})
+		cur = nxt
+
+
+func _set_rail_type(rd: Dictionary, idx: int) -> void:
+	match idx:
+		0:
+			rd["kind"] = "pallet"
+			rd.erase("role")
+		1:
+			rd["kind"] = "pallet"
+			rd["role"] = "forward"
+		2:
+			rd["kind"] = "pallet"
+			rd["role"] = "return"
+		3:
+			rd["kind"] = "pallet"
+			rd["role"] = "xfer"
+		4:
+			rd["kind"] = "gantry"
+			rd.erase("role")
+	_rebuild_tracks()
+
+
 func _on_equip_changed(v: float, sd: StationDef, key: String) -> void:
 	sd.params[key] = int(v)
 	_redraw_selected()
@@ -1235,6 +1516,93 @@ func _mark_station_dirty(sd: StationDef) -> void:
 		if n.def == sd and is_instance_valid(n):
 			n.queue_redraw()
 			return
+
+
+## 按 StationDef 同步画布节点位置并重绘（不重建节点，避免丢失选中/输入焦点）
+func _sync_station_node(sd: StationDef) -> void:
+	for c in _stations_layer.get_children():
+		var n := c as StationNode
+		if n.def == sd and is_instance_valid(n):
+			n.position = sd.pos_px
+			n.queue_redraw()
+			return
+
+
+## 自由站：按米设置锚点（仅改一个轴，另一轴保持不变）
+func _set_station_x_m(sd: StationDef, x_m: float) -> void:
+	sd.pos_px.x = x_m / maxf(_layout.scale_m_per_px, 1e-3)
+	_sync_station_node(sd)
+
+
+func _set_station_y_m(sd: StationDef, y_m: float) -> void:
+	sd.pos_px.y = y_m / maxf(_layout.scale_m_per_px, 1e-3)
+	_sync_station_node(sd)
+
+
+## 挂轨站：按沿线偏移（米）设位置，约束在轨内；pos_px 由轨道端点派生
+func _set_station_offset_m(sd: StationDef, off_m: float) -> void:
+	var rail := _find_rail(sd.rail)
+	var ends: Array = rail.get("ends", [])
+	if ends.size() != 2:
+		return
+	var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var dir := (p1 - p0).normalized()
+	var rail_len_m := p0.distance_to(p1) * _layout.scale_m_per_px
+	sd.offset_m = clampf(off_m, 0.0, rail_len_m)
+	sd.pos_px = p0 + dir * (sd.offset_m / maxf(_layout.scale_m_per_px, 1e-3))
+	_sync_station_node(sd)
+
+
+## 轨道：按米改端点（idx 0..3 = 起点X/起点Y/终点X/终点Y）
+func _on_rail_end_changed(v_m: float, rd: Dictionary, idx: int) -> void:
+	var ends: Array = rd.get("ends", [])
+	if ends.size() != 2:
+		return
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var m := v_m / maxf(_layout.scale_m_per_px, 1e-3)
+	match idx:
+		0: a.x = m
+		1: a.y = m
+		2: b.x = m
+		3: b.y = m
+	rd["ends"] = [[a.x, a.y], [b.x, b.y]]
+	_rebuild_tracks()   # 重算 tracks 与挂轨站点位置（不重建 inspector，输入焦点保留）
+
+
+## 拖拽/移动过程中，把最新位置数值原地刷到属性面板输入框（不重建面板）。
+## 用 set_value_no_signal 避免与回写信号互相触发；面板形态不匹配时（如自由站中途吸附到轨道）才重建一次。
+func _sync_inspector_live() -> void:
+	var sc := maxf(_layout.scale_m_per_px, 1e-3)
+	if _selected != null and is_instance_valid(_selected) and _selected.def != null:
+		var sd := _selected.def
+		if sd.rail == "":
+			if _insp_pos_x == null or _insp_pos_y == null:
+				_rebuild_inspector()   # 面板形态需切换（挂轨 → 自由）
+				return
+			var pm := sd.pos_m(sc)
+			_insp_pos_x.set_value_no_signal(pm.x)
+			_insp_pos_y.set_value_no_signal(pm.y)
+		else:
+			if _insp_offset == null:
+				_rebuild_inspector()   # 面板形态需切换（自由 → 挂轨）
+				return
+			_insp_offset.set_value_no_signal(sd.offset_m)
+			if _insp_anchor_ro != null:
+				var pmd := sd.pos_m(sc)
+				_insp_anchor_ro.text = "锚点：%.2f, %.2f m（由轨道派生，只读）" % [pmd.x, pmd.y]
+	if not _selected_rail.is_empty():
+		var ends: Array = _selected_rail.get("ends", [])
+		if ends.size() == 2 and _insp_rail_spins.size() == 4:
+			var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			_insp_rail_spins[0].set_value_no_signal(a.x * sc)
+			_insp_rail_spins[1].set_value_no_signal(a.y * sc)
+			_insp_rail_spins[2].set_value_no_signal(b.x * sc)
+			_insp_rail_spins[3].set_value_no_signal(b.y * sc)
+			if _insp_rail_len != null:
+				_insp_rail_len.set_value_no_signal(a.distance_to(b) * sc)
 
 
 # ---------------------------------------------------------------------------
@@ -1304,7 +1672,7 @@ class GhostRect:
 
 	func _draw() -> void:
 		draw_rect(Rect2(-extents, extents * 2.0), color, true)
-		draw_rect(Rect2(-extents, extents * 2.0), Color(1, 1, 1, 0.8), false, 1.5)
+		draw_rect(Rect2(-extents, extents * 2.0), Color(1, 1, 1, 0.8), false, 2.0, false)
 
 
 class RailNode:
@@ -1312,9 +1680,11 @@ class RailNode:
 	## 可选中/拖动的直线轨道实体（双线+枕木；命中=点到线段距离）。
 	var rail: Dictionary = {}
 	var selected := false
+	var _scale := 1.0 / 12.0   # 米/像素（与全局一致）
 
-	func setup(r: Dictionary) -> void:
+	func setup(r: Dictionary, scale := 1.0 / 12.0) -> void:
 		rail = r
+		_scale = scale
 		queue_redraw()
 
 	func hit_point(p: Vector2, tol: float) -> bool:
@@ -1338,18 +1708,37 @@ class RailNode:
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var dir := p1 - p0
 		var gauge := float(rail.get("gauge_m", 1.0))
-		var off := maxf(gauge * 0.5 * 12.0, 4.0)  # 轨距(米)×12px/米 → 单侧平行线偏移
+		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)  # 轨距(米)→px，单侧平行线偏移
 		var n := dir.normalized().orthogonal() * off
-		var color := Color(0.5, 0.85, 0.6, 0.85) if str(rail.get("kind", "")) == "pallet" \
-			else Color(0.55, 0.72, 1.0, 0.85)
+		var color := Color(0.95, 0.6, 0.25, 0.9) if str(rail.get("role", "")) == "xfer" \
+			else (Color(0.5, 0.85, 0.6, 0.85) if str(rail.get("kind", "")) == "pallet" \
+			else Color(0.55, 0.72, 1.0, 0.85))
 		if selected:
 			color = color.lightened(0.3)
 		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, color, 2.6)   # 两条钢轨间距 = 轨距
+			draw_line(p0 + n * sgn, p1 + n * sgn, color, 3.0, false)   # 两条钢轨间距 = 轨距（宽取整、关羽化）
 		var segs := int(floor(dir.length() / 40.0))
 		for i in segs + 1:
 			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.2)
+			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
+		# 类型徽标 + 方向箭头（前进/返回）；MSDF 固定字号
+		var role := str(rail.get("role", ""))
+		var badge := "龙门" if str(rail.get("kind", "")) == "gantry" else \
+			("前进" if role == "forward" else ("返回" if role == "return" else ("横移" if role == "xfer" else "台车")))
+		var mid := (p0 + p1) * 0.5
+		draw_string(MsdfFonts.get_font(), mid + Vector2(-16, -8), badge,
+			HORIZONTAL_ALIGNMENT_CENTER, -1, 12, color.lightened(0.25))
+		if role == "forward" or role == "return":
+			var unit := (p1 - p0).normalized()
+			if role == "return":
+				unit = -unit
+			var perp := unit.orthogonal() * 3.0
+			for f: float in [0.3, 0.5, 0.7]:
+				var base: Vector2 = p0 + (p1 - p0) * f
+				var tip: Vector2 = base + unit * 9.0
+				draw_line(base, tip, color, 2.0, false)
+				draw_line(tip, tip - unit * 3.0 + perp, color, 2.0, false)
+				draw_line(tip, tip - unit * 3.0 - perp, color, 2.0, false)
 		if selected:
 			draw_circle(p0, 5.0, Color(1, 0.85, 0.3))
 			draw_circle(p1, 5.0, Color(1, 0.85, 0.3))
@@ -1357,19 +1746,90 @@ class RailNode:
 
 class GridLayer:
 	extends Node2D
-	const STEP := 40.0
+	const STEP := 50.0        # 精细网格屏幕间距下限（px，由 _nice_step 保证）
+	const MAJOR := 100.0      # 主要网格（≈ 细格 ×2，随缩放自适应取档）
 	const RANGE := 2200.0
+	var _head_y := -10000.0
+	var _tail_y := -10000.0
+	var _scale := 1.0 / 12.0  # 米/像素（默认 12px/米），刻度用它换算成米
+
+	func set_guides(head_y: float, tail_y: float) -> void:
+		_head_y = head_y
+		_tail_y = tail_y
+		queue_redraw()
+
+	func set_scale_m(v: float) -> void:
+		_scale = v
+		queue_redraw()
+
+	func _zoom_scale() -> float:
+		# 世界→屏幕缩放（含 Camera2D zoom），用于文字保持屏上恒定、不发糊
+		var s := get_canvas_transform().get_scale()
+		return clampf(absf(s.x), 0.05, 50.0)
+
 
 	func _draw() -> void:
-		var c := Color(1, 1, 1, 0.05)
-		var x := -RANGE
-		while x <= RANGE:
-			draw_line(Vector2(x, -RANGE), Vector2(x, RANGE), c, 1.0)
-			x += STEP
-		var y := -RANGE
-		while y <= RANGE:
-			draw_line(Vector2(-RANGE, y), Vector2(RANGE, y), c, 1.0)
-			y += STEP
+		var font := MsdfFonts.get_font()
+		var k := 1.0 / _zoom_scale()   # 仅线宽/半径的屏上恒定因子（取整）
+		var px_per_m := 1.0 / maxf(_scale, 1e-3)            # 世界像素/米
+		var screen_px_per_m := px_per_m * _zoom_scale()     # 屏幕像素/米（含相机缩放）
+		var mrange := RANGE * _scale                # 可视米跨度
+		# 米格按"屏幕间距"取 1m 阶梯：默认约 5m，放大逐步细化，最密 0.5m
+		var minor := _nice_step(screen_px_per_m, 0.5)
+		var major := _nice_step(screen_px_per_m, minor * 2.0)
+		# 细格（线宽取整、关羽化；坐标四舍五入到整数像素）
+		var c := Color(0.85, 0.88, 1.0, 0.15)
+		var w_fine := maxf(1.0, roundf(1.1 * k))
+		var m := ceilf(-mrange / minor) * minor   # 起点对齐步长整数倍，网格线严格过 0/±5/±10…
+		while m <= mrange:
+			var px := roundf(m * px_per_m)
+			if absf(px) > 0.5:
+				draw_line(Vector2(px, -RANGE), Vector2(px, RANGE), c, w_fine, false)
+				draw_line(Vector2(-RANGE, px), Vector2(RANGE, px), c, w_fine, false)
+			m += minor
+		# 大格（更亮粗）+ 米制刻度（固定字号 + MSDF，缩放不发糊）
+		var mc := Color(0.9, 0.93, 1.0, 0.42)
+		var tc := Color(0.9, 0.92, 1.0, 0.95)
+		var w_major := maxf(1.0, roundf(1.6 * k))
+		m = ceilf(-mrange / major) * major     # 大格同样对齐，否则刻度/轴线会整体错开数米
+		while m <= mrange:
+			var px := roundf(m * px_per_m)
+			if absf(px) > 0.5:
+				draw_line(Vector2(px, -RANGE), Vector2(px, RANGE), mc, w_major, false)
+				draw_line(Vector2(-RANGE, px), Vector2(RANGE, px), mc, w_major, false)
+				draw_string(font, Vector2(px + 4.0, 14.0), _m_label(m * px_per_m) + "m", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+				draw_string(font, Vector2(4.0, px - 5.0), _m_label(m * px_per_m) + "m", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+			m += major
+		# 坐标轴
+		var axis := Color(0.95, 0.95, 1.0, 0.9)
+		var w_axis := maxf(1.0, roundf(1.8 * k))
+		draw_line(Vector2(-RANGE, 0), Vector2(RANGE, 0), axis, w_axis, false)
+		draw_line(Vector2(0, -RANGE), Vector2(0, RANGE), axis, w_axis, false)
+		# 原点标识
+		draw_circle(Vector2.ZERO, maxf(1.0, roundf(4.0 * k)), Color(0.95, 0.35, 0.35))
+		draw_string(font, Vector2(8.0, 18.0), "0m,0m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
+
+	## 当前细格的世界像素间距（吸附粒度用它）：按屏幕间距选档，随缩放变细。
+	func minor_px() -> float:
+		var px_per_m := 1.0 / maxf(_scale, 1e-3)            # 世界像素/米
+		var screen_px_per_m := px_per_m * _zoom_scale()     # 屏幕像素/米（含相机缩放）
+		return _nice_step(screen_px_per_m, 0.5) * px_per_m
+
+	## 1m 阶梯取整：保证该格在屏幕 ≥40px（传入的是屏幕像素/米，含缩放；梯子最细 0.5m）
+	func _nice_step(screen_px_per_m: float, base: float) -> float:
+		var ladder := [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0]
+		for s in ladder:
+			if s >= base and s * screen_px_per_m >= 40.0:
+				return s
+		return 1000.0
+
+	func _m_label(px: float) -> String:
+		return str(int(roundf(px * _scale)))
+		# 端头/尾参考线（淡蓝虚感，仅提示跑道头尾；吸附走网格顶点）
+		if _head_y > -9000.0:
+			draw_line(Vector2(-RANGE, _head_y), Vector2(RANGE, _head_y), Color(0.6, 0.75, 1.0, 0.28), 1.4)
+		if _tail_y > -9000.0:
+			draw_line(Vector2(-RANGE, _tail_y), Vector2(RANGE, _tail_y), Color(0.5, 0.85, 0.8, 0.28), 1.4)
 
 
 class TrackLayer:
@@ -1377,10 +1837,12 @@ class TrackLayer:
 	var _rails: Array = []
 	var _tracks: Array = []
 	var _pos_map: Dictionary = {}
+	var _scale := 1.0 / 12.0   # 米/像素（与全局一致）
 
 	func set_layout(layout: YardLayout) -> void:
 		_rails = layout.rails
 		_tracks = layout.tracks
+		_scale = layout.scale_m_per_px
 		_pos_map.clear()
 		for s in layout.stations:
 			_pos_map[s.id] = s.pos_px
@@ -1400,17 +1862,18 @@ class TrackLayer:
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var gauge := float(r.get("gauge_m", 1.0))
-		var off := maxf(gauge * 0.5 * 12.0, 4.0)
+		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)
 		var n := (p1 - p0).normalized().orthogonal() * off
-		var color := Color(0.5, 0.85, 0.6, 0.85) if str(r.get("kind", "")) == "pallet" \
-			else Color(0.55, 0.72, 1.0, 0.85)
+		var color := Color(0.95, 0.6, 0.25, 0.9) if str(r.get("role", "")) == "xfer" \
+			else (Color(0.5, 0.85, 0.6, 0.85) if str(r.get("kind", "")) == "pallet" \
+			else Color(0.55, 0.72, 1.0, 0.85))
 		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, color, 2.2)
+			draw_line(p0 + n * sgn, p1 + n * sgn, color, 2.0, false)
 		var dir := p1 - p0
 		var segs := int(floor(dir.length() / 40.0))
 		for i in segs + 1:
 			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.2)
+			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
 
 	func _draw_track_polylines() -> void:
 		for t in _tracks:
@@ -1428,7 +1891,7 @@ class TrackLayer:
 			var closed := pts.duplicate()
 			closed.append(pts[0])
 			var is_pallet := str(td.get("id", "")).begins_with("pallet")
-			draw_polyline(closed, Color(0.6, 0.78, 1.0, 0.75) if not is_pallet else Color(0.55, 0.85, 0.6, 0.75), 2.5)
+			draw_polyline(closed, Color(0.6, 0.78, 1.0, 0.75) if not is_pallet else Color(0.55, 0.85, 0.6, 0.75), 3.0, false)
 			var edges: Dictionary = td.get("edges", {})
 			for key in edges:
 				var pair := str(key).split("-")
@@ -1437,6 +1900,6 @@ class TrackLayer:
 				var pa: Vector2 = _pos_map.get(pair[0], Vector2.ZERO)
 				var pb: Vector2 = _pos_map.get(pair[1], Vector2.ZERO)
 				var mid: Vector2 = (pa + pb) / 2.0
-				draw_string(ThemeDB.get_fallback_font(), mid + Vector2(0, -4),
+				draw_string(MsdfFonts.get_font(), mid + Vector2(0, -5),
 					str(int(float(edges[key]))) + "m", HORIZONTAL_ALIGNMENT_CENTER, -1, 10,
 					Color(0.7, 0.85, 1.0))
