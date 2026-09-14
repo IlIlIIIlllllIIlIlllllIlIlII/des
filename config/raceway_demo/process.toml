@@ -44,6 +44,11 @@ release = []
 release_at = 'end'
 
 [[routes.B32]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet', to = ['f1f', 'f2f'], bind = true, occupy = true }
+
+[[routes.B32]]
 name = 'release_jigs'
 process_time = 0.0
 acquire = []
@@ -62,8 +67,8 @@ release_at = 'end'
 [[routes.B32]]
 name = 'formwork'
 process_time = [10.0, 12.0, 14.0]
-acquire = ['form']
-hold = ['form']
+acquire = []
+hold = []
 release = []
 release_at = 'end'
 
@@ -88,8 +93,17 @@ name = 'strip'
 process_time = [6.0, 7.0, 8.0]
 acquire = []
 hold = []
-release = ['form']
+release = []
 release_at = 'end'
+
+[[routes.B32]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
 
 [[routes.B32]]
 name = 'xfer_tail'
@@ -102,12 +116,12 @@ release_at = 'end'
 [[routes.B32]]
 name = 'pallet_to_cure'
 process_time = 0
-move = { mover = 'pallet', from = ['f1f', 'f2f'], to = ['cure1', 'cure2'], bind = true }
+move = { mover = 'pallet', from = ['f1f', 'f2f'], to = ['cure1', 'cure2'], occupy = true }
 
 [[routes.B32]]
 name = 'cure'
 process_time = 72.0
-acquire = ['curing_shed']
+acquire = []
 hold = []
 release = []
 release_at = 'end'
@@ -127,6 +141,15 @@ acquire = ['grout_machine']
 hold = []
 release = []
 release_at = 'end'
+
+[[routes.B32]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
 
 [[routes.B32]]
 name = 'move'

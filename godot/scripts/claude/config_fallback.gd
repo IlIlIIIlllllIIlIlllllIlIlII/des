@@ -107,25 +107,30 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 		s.extra_resources[key] = int(p.get("count", 1))
 		s.resource_labels[key] = "头部横移台车" if str(end_name) == "head" else "尾部横移台车"
 		s.resource_labels_short[key] = "头横移" if str(end_name) == "head" else "尾横移"
-	# 存梁位：每个存梁台座注册成**独立 cap-1 资源**（键 = 站点 id）。
-	# 卸梁那一步用 move 的 to=[候选位] + occupy=true，由引擎在卸梁那一刻挑一个空闲的 ——
-	# 台座比线多时才能轮流用满，不会全挤第一个位（旧的扁平 storage 池做不到）。
-	# 只有**台车模型**才按位存梁：老式工序链是 `acquire storage`（扁平容量池），
-	# 把它改成 0 会让那条链接不到任何存梁位。
-	var storage_ids := _station_ids_by_type(layout, "storage")
-	if layout.mover_pools.has("pallet") and not storage_ids.is_empty() \
-			and GeneratorUtil.has_gantry(layout):
-		s.storage_capacity = 0            # 不再用扁平池
-		for sid in storage_ids:
-			var skey := str(sid)
-			s.extra_resources[skey] = 1
-			var slbl := _station_label(layout, skey)
-			if slbl != "":
-				s.resource_labels[skey] = slbl
-				s.resource_labels_short[skey] = slbl
+	# 台车模型：存梁台座 / 模板 / 养护棚 都注册成**独立 cap-1 资源**（键 = 站点 id）。
+	# 这样"这片梁占的是哪一台模板、哪个棚"才有**身份**。用扁平容量池的话模型只有数量、
+	# 没有归属，多线时回放只能按下标把占用摊到第一个站 —— 会出现"梁明明在 2# 线的台座上、
+	# 却被画在 1#模板"这种自相矛盾的画面（2026-09 实测 B32-002）。
+	# 老式（非台车）工序链仍是 `acquire storage/form/...` 的扁平池，不能改成 0。
+	var per_site := layout.mover_pools.has("pallet") and GeneratorUtil.has_gantry(layout)
+	if per_site:
+		for stype in ["storage", "form", "cure"]:
+			for sid in _station_ids_by_type(layout, stype):
+				var key := str(sid)
+				s.extra_resources[key] = 1
+				var lbl := _station_label(layout, key)
+				if lbl != "":
+					s.resource_labels[key] = lbl
+					s.resource_labels_short[key] = lbl
+		s.storage_capacity = 0
+		s.form_sets = 0
+		s.extra_resources.erase("curing_shed")   # 改由各养护棚站自己承担
+		s.resource_labels.erase("curing_shed")
+		s.resource_labels_short.erase("curing_shed")
 	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
 	_ensure_extra(s, warnings, "jig")
-	_ensure_extra(s, warnings, "curing_shed")
+	if not per_site:
+		_ensure_extra(s, warnings, "curing_shed")
 	_ensure_extra(s, warnings, "rebar_crew")
 	# 移动体也用布局里给的名字（否则报表/图例里只有 p1/p2/g1 这种内部 id）
 	for m in layout.movers:
@@ -371,37 +376,44 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 		rb.acquire = ["rebar_station"]
 		steps.append(rb)
 
-	# 2) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
+	# 各线工位（登车/存梁都要用，提前算）
+	var form_ids := _station_ids_by_type(layout, "form")
+	var cure_ids := _station_ids_by_type(layout, "cure")
+	var storage_ids := _station_ids_by_type(layout, "storage")
+	# 与 _build_scenario 同一个判据（台车模型才按位存梁）
+	var use_slots := gantry_id != "" and has_storage and not storage_ids.is_empty() \
+		and layout.mover_pools.has("pallet")
+
+	# 2) 登车定线：台座开到**本线**的模板位接骨架，并在这一步绑定。
+	#    现场的"胎架→台座"就是这次搬运 —— 梁此时还占着胎架，下一步才放胎架（不悬空）。
+	#    （曾经把 bind 挂在"换向"那步：梁前半段按 form 占用被画在 1# 线，登车却绑到
+	#      2# 线的台座 → 回放里"从 1# 跳到 2#"）
+	var bound_done := false
+	if gantry_id != "" and not form_ids.is_empty():
+		steps.append(_line_pool_move_step("pallet_to_form", [], form_ids, true, true))
+		bound_done = true
+
+	# 3) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
 	if has_jigs:
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
 		rj.release = ["jig"]
 		steps.append(rj)
-	# 登车：bed = 台车槽位（容量=台车数）；全占时在此排队（阻塞累积）
+	# 台车槽位名额（容量=台车数）：与刚绑定的那台台座对应，同时是锁序锚点
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
 
-	# 存梁位：每个存梁台座一个独立 cap-1 资源（键 = 站点 id），卸梁时引擎挑空闲的
-	var storage_ids := _station_ids_by_type(layout, "storage")
-	# 与 _build_scenario 同一个判据（台车模型才按位存梁）
-	var use_slots := gantry_id != "" and has_storage and not storage_ids.is_empty() \
-		and layout.mover_pools.has("pallet")
-	# 每条前进线各自的模板/养护棚：多线各自成环时，台座只在自己那条环上挑
-	var form_ids := _station_ids_by_type(layout, "form")
-	var cure_ids := _station_ids_by_type(layout, "cure")
-
-	# 3) 正线：登车点 → 模板工位 → 浇筑/初凝/拆模
-	# 本梁的第一次池 move 就是"登车"：在这一步绑定台座，之后全程用它（不换车、不跨线）
-	var bound_done := false
-	var load_ids := _station_ids_by_type(layout, "load")
-	if gantry_id != "" and load_id != form_id and not form_ids.is_empty():
-		steps.append(_line_pool_move_step("pallet_to_form", load_ids, form_ids, true))
-		bound_done = true
-	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
+	# 4) 正线：装模 → 浇筑 → 初凝 → 拆模
+	#    模板本身已在登车那一步 occupy 到**本线**那座（所以这里不再 acquire 扁平池）
+	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], [], []))
 	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
-	var strip := _tri_step("strip", [6.0, 7.0, 8.0], [], [])
-	strip.release = ["form"]
-	steps.append(strip)
+	steps.append(_tri_step("strip", [6.0, 7.0, 8.0], [], []))
+	# 拆模**做完**才放模板（独立 0 时长步：release_slot 在本步 acquire 之前执行，
+	# 挂在 strip 上会变成"一开工就放模板"，别的梁可能同时压到同一座模板上）
+	var rf := RouteStep.new()
+	rf.name = "release_form"
+	rf.release_slot = true
+	steps.append(rf)
 
 	# 4) 尾换向：正线末 → 返程线首（载着梁过端）
 	match tail_mode:
@@ -410,7 +422,9 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 			if not cure_ids.is_empty():
 				# from=各线的模板位：空台车先绕回**自己那条线**的起点接骨架，再载梁去养护棚。
 				# 这条空驶腿同时就是"台车绕返回线回到线头"的回程 —— 别省。
-				steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids, not bound_done))
+				# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）
+				steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
+					not bound_done, true))
 				bound_done = true
 		"gantry":
 			steps.append(_move_step("xfer_tail", form_id, cure_id))  # 龙门吊吊台座换线
@@ -418,13 +432,15 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 			pass
 
 	# 5) 返程线：蒸养 → 张拉 → 压浆
-	var cure := _fixed_step("cure", 72.0)
-	var ca: Array[String] = []
-	if has_curing:
-		ca.append("curing_shed")
-	steps.append(_step_like(cure, ca, []))
+	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
+	steps.append(_fixed_step("cure", 72.0))
 	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
 	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+	# 梁被吊走 → 腾出养护棚（否则那座棚一直占着，后面的梁排不进来）
+	var lc := RouteStep.new()
+	lc.name = "leave_cure"
+	lc.release_slot = true
+	steps.append(lc)
 
 	# 6) 龙门吊卸到存梁（「move」= 产成语义：入存梁区）
 	if use_slots:
@@ -515,7 +531,7 @@ static func _pool_move_step(name: String, frm: String, to: String, bind := false
 ## （多线各自成环 → 一台台座只会去自己线的那几个站，不会跨线）；
 ## 不写 from：台座就停在自己线上的当前位。
 static func _line_pool_move_step(name: String, from_nodes: Array, to_nodes: Array,
-		bind := false) -> RouteStep:
+		bind := false, occupy := false) -> RouteStep:
 	var mv := RouteStep.new()
 	mv.name = name
 	if not from_nodes.is_empty():
@@ -524,6 +540,8 @@ static func _line_pool_move_step(name: String, from_nodes: Array, to_nodes: Arra
 	mv.move["to"] = to_nodes.duplicate()
 	if bind:
 		mv.move["bind"] = true
+	if occupy:
+		mv.move["occupy"] = true     # 到站占用该工位站（模板/养护棚），拆模/吊走后 release_slot
 	return mv
 
 

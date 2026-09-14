@@ -290,8 +290,10 @@ func _build_res_groups() -> void:
 ## 站点类型 → 工序资源键（与 yard_layout.scenario_overrides 的映射一致）
 func _res_keys_for_type(sd: StationDef) -> Array:
 	match sd.type:
-		"form": return ["form"]
-		"cure", "curing": return ["curing_shed"]
+		# 台车模型下每个模板/养护棚站注册成独立 cap-1 资源（键 = 站点 id）→ 精确对应各自的格位；
+		# 老式模型仍是扁平的 form_sets / curing_shed 容量池（由 _update_slots 按容量分摊到各站）
+		"form": return [sd.id, "form"]
+		"cure", "curing": return [sd.id, "curing_shed"]
 		# 台车模型下每个存梁台座注册成独立 cap-1 资源（键 = 站点 id）→ 精确对应到各自的格位；
 		# 老式模型仍是扁平的 storage 容量池（由 _update_slots 按容量分摊到各台座）
 		"storage": return [sd.id, "storage"]

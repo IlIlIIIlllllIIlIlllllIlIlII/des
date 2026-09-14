@@ -345,7 +345,7 @@
 		{
 			"capacity": 1,
 			"id": "cure1",
-			"label": "养护棚",
+			"label": "1#养护棚",
 			"offset_m": 121.638946533203,
 			"plan_d_m": 10.0,
 			"plan_w_m": 24.0,
@@ -355,7 +355,7 @@
 		{
 			"capacity": 1,
 			"id": "cure2",
-			"label": "养护棚",
+			"label": "2#养护棚",
 			"offset_m": 122.462066650391,
 			"plan_d_m": 10.0,
 			"plan_w_m": 24.0,
