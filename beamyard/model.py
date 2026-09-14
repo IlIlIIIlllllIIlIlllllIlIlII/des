@@ -191,9 +191,29 @@ class SimulationEngine:
                         scan.append((f"parallel[{typ}.{sub_name}].{st.name}", st))
 
         for label, st in scan:
-            mv_name, to = st.move["mover"], st.move["to"]
+            mv_name = st.move["mover"]
+            to_spec = st.move["to"]
+            to_list = [to_spec] if isinstance(to_spec, str) else list(to_spec)
             pickup = st.move.get("from")
             pool = self.cfg.mover_pools.get(mv_name)
+            # bind：登车时从池里挑一台并绑定给本梁（非池名没有"挑一台"的语义）
+            if st.move.get("bind") and pool is None:
+                raise ModelConfigError(
+                    f"{label}: move.bind=true 只能用在移动体池上；"
+                    f"mover={mv_name!r} 不是池名（已定义池 {sorted(self.cfg.mover_pools)}）")
+            # occupy：到达后要占用"与目标节点同名"的资源 → 每个候选位都必须有 cap-1 资源
+            if st.move.get("occupy"):
+                for node in to_list:
+                    cap = self._caps.get(node)
+                    if cap is None:
+                        raise ModelConfigError(
+                            f"{label}: move.occupy=true 要求每个候选位都有同名资源，"
+                            f"缺少 {node!r}；请把该站点注册成独立资源"
+                            f"（process/scenario 里 resources.{node} = 1）")
+                    if cap != 1:
+                        raise ModelConfigError(
+                            f"{label}: 候选位 {node!r} 的同名资源容量为 {cap}，"
+                            f"occupy 要求每个候选位是 cap-1 资源")
             if pool is not None:
                 # 移动体池：move 步引用池名 → 池内每台车都须满足 from/to/轨道
                 if mv_name in base_keys:
@@ -209,7 +229,7 @@ class SimulationEngine:
                         raise ModelConfigError(
                             f"{label}: 移动体池 {mv_name} 引用了未定义移动体 {member!r}；"
                             f"已定义 {sorted(self.cfg.movers)}")
-                    self._check_mover_move(label, member, to, pickup)
+                    self._check_mover_move(label, member, to_list, pickup)
                 continue
             if mv_name not in self.cfg.movers:
                 raise ModelConfigError(
@@ -217,15 +237,33 @@ class SimulationEngine:
             if mv_name in base_keys:
                 raise ModelConfigError(
                     f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
-            self._check_mover_move(label, mv_name, to, pickup)
+            self._check_mover_move(label, mv_name, to_list, pickup)
+
+    def _pickup_node(self, mv_name: str, frm) -> str:
+        """取件点：单点名直接用；数组则取**本车轨道上的第一个候选**
+        （多线各自成环 → 各回各线的起点）；都没有就退回第一个。"""
+        if isinstance(frm, str):
+            return frm
+        tr = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        for t in frm:
+            if str(t) in tr:
+                return str(t)
+        return str(frm[0])
 
     def _deadhead_len(self, mover: str, to: str) -> float:
         """mover 当前位置沿环(顺时针)到 to 的边长和；已在 to 则为 0。"""
         return sum(l for _a, _b, l in self._clockwise_edges(mover, to))
 
-    def _check_mover_move(self, label: str, mv_name: str, to: str,
-                          pickup: Optional[str]) -> None:
-        """单个移动体的 move 步一致性校验（普通移动体与池成员共用）。"""
+    def _check_mover_move(self, label: str, mv_name: str, to_list: list,
+                          pickup: Optional[object]) -> None:
+        """单个移动体的 move 步一致性校验（普通移动体与池成员共用）。
+
+        to_list / pickup_list = 目标位 / 取件点候选（单个时是长度 1 的列表）。
+        多线各自成环时，一台车只能去**自己轨道上**的那几个候选 —— 所以只要有交集即可，
+        不要求每个候选都在它的轨道上。
+        """
+        pickup_list = [] if pickup is None else (
+            [pickup] if isinstance(pickup, str) else list(pickup))
         mv = self.cfg.movers[mv_name]
         td = self.cfg.tracks.get(mv.track)
         if td is None:
@@ -239,14 +277,26 @@ class SimulationEngine:
                 f"{mv.track}.positions 内 {list(positions)}")
         if mv.speed <= 0:
             raise ModelConfigError(f"{label}: 移动体 {mv_name} speed 必须 > 0，实际 {mv.speed}")
-        if to not in positions:
+        # to 为候选位数组时，只要求"每台车在**自己的轨道上**至少有一个可用候选"
+        # （多线各自成环时，一台车天然只能去本线的那几个位）
+        on_track = [t for t in to_list if t in positions]
+        if not on_track:
+            if len(to_list) == 1:
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to_list[0]!r}；"
+                    f"位置：{list(positions)}")
             raise ModelConfigError(
-                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to!r}；"
-                f"位置：{list(positions)}")
-        if pickup is not None and pickup not in positions:
+                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 to 的任何一个候选位 "
+                f"{to_list}；位置：{list(positions)}")
+        for p in pickup_list:
+            if p not in positions and len(pickup_list) == 1:
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {p!r}；"
+                    f"位置：{list(positions)}")
+        if pickup_list and not any(p in positions for p in pickup_list):
             raise ModelConfigError(
-                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {pickup!r}；"
-                f"位置：{list(positions)}")
+                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 from 的任何一个候选位 "
+                f"{pickup_list}；位置：{list(positions)}")
         for a, b, _l in self.cfg.ring_forward_edges(mv.track):
             seg = self.cfg.segment_key(mv.track, a, b)
             if seg in self._caps_base:
@@ -269,6 +319,8 @@ class SimulationEngine:
         """
         label = scope or f"route[{typ}]"
         held: set[str] = set()
+        # 注意：move.bind / move.occupy 绑定的实体**不进 held**（见 _beam_flow 的 bound 说明），
+        # 因此不参与这里的锁序检查 —— 与运行时一致。
         for step in route:
             if step.parallel:
                 if held:
@@ -283,6 +335,8 @@ class SimulationEngine:
                         f"已定义 {sorted(self.cfg.parallel.get(typ, {}))}")
                 if step.name == "move":
                     raise ModelConfigError(f"{label}.{step.name}: 并行步不能命名为 move")
+                continue
+            if step.move:
                 continue
             for k in step.release:
                 if k not in held:
@@ -471,21 +525,33 @@ class SimulationEngine:
             route = tuple(st for st in route if st.name not in ("load", "wait_install"))
 
         held: dict[str, object] = {}   # 资源键 -> request 句柄
+        # 运行时绑定给本梁的实体（move.bind 挑中的台座与池槽 / move.occupy 占住的存梁位）：
+        # 名字运行时才知道，配置里写不出来，由某个 release_bound 的步骤统一释放。
+        # 故意**不放** held —— held 里的键参与"只向更高锁序请求"的断言，
+        # 而移动体/池/存梁位都是锁序最靠后的，放进去会把后面所有 acquire 都卡死。
+        # 独占性仍由 simpy 资源本身保证（句柄一直握在手里）。
+        bound: dict[str, object] = {}
         produce_time: Optional[float] = None
         t_end = 0.0
 
         for step in route:
             if step.parallel:
                 _t_fork, t_end = yield from self._run_parallel(
-                    env, item, step, resources, collector, held)
+                    env, item, step, resources, collector, held, bound)
             elif step.move:
                 _t_start, t_end = yield from self._exec_move(
-                    env, item, step, resources, collector, held)
+                    env, item, step, resources, collector, held, bound)
             else:
                 _t_start, t_end = yield from self._exec_step(
-                    env, item, step, resources, collector, held)
+                    env, item, step, resources, collector, held, bound)
             if step.name == "move":
                 produce_time = t_end
+
+        # 兜底：路线走完仍握着的运行时绑定（配置漏了 release_* 步骤）在这里还掉，
+        # 否则监控里会留下一条永不闭合的占用。
+        for k in sorted(bound):
+            resources[k].release(bound.pop(k))
+            collector.on_release(k, beam, env.now)
 
         ship_time = t_end if route else (produce_time or 0.0)
         if produce_time is None:
@@ -495,7 +561,7 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # 单步执行体（主路线与并行子路线共用；资源状态经 held 进出）
     # ------------------------------------------------------------------
-    def _exec_step(self, env, item: BeamItem, step, resources, collector, held):
+    def _exec_step(self, env, item: BeamItem, step, resources, collector, held, bound):
         """执行一个普通工序步，返回 (t_start, t_end)。与旧 _beam_flow 循环体语义一致。"""
         beam = item.beam_id
         debug = self.cfg.scenario.debug
@@ -510,6 +576,16 @@ class SimulationEngine:
                 tgt.release(probe)  # 拿到即释放：只是探测"此刻空闲"，不算占用
             collector.on_step(beam, step.name, t_start, env.now)
             return t_start, env.now
+        # 0.5) release_bound：释放本梁运行时绑定的实体（bind 的台座 / occupy 的存梁位）。
+        # 必须发生在任何 acquire 之前 —— 这些键在锁序里靠后，留着会挡住后面的获取
+        # （例如 place_storage 要 acquire storage，而台座的锁序更高）。
+        # 按类型释放：release_bound 只管移动体（含池槽），release_slot 只管目标位资源
+        if step.release_bound or step.release_slot:
+            for k in sorted(bound):
+                is_moverish = k in self.cfg.movers or k in self.cfg.mover_pools
+                if (is_moverish and step.release_bound) or (not is_moverish and step.release_slot):
+                    resources[k].release(bound.pop(k))
+                    collector.on_release(k, beam, env.now)
         # 1) release_at="start"：本步获取前先释放
         if step.release_at == "start":
             for k in step.release:
@@ -568,22 +644,25 @@ class SimulationEngine:
     def _run_sub_route(self, env, item, route, sub_name, resources, collector):
         """执行一条并行子路线：独立 held（空开始，结束必须为空）。"""
         held: dict[str, object] = {}
+        bound: dict[str, object] = {}
         for step in route:
             if step.move:
-                yield from self._exec_move(env, item, step, resources, collector, held)
+                yield from self._exec_move(env, item, step, resources, collector, held, bound)
             else:
-                yield from self._exec_step(env, item, step, resources, collector, held)
-        if held:  # 静态校验已保证；运行期兜底
+                yield from self._exec_step(env, item, step, resources, collector, held, bound)
+        if held or bound:  # 静态校验已保证；运行期兜底
             raise ModelConfigError(
-                f"[{item.beam_id}] 并行子工序 {sub_name} 结束仍持有资源 {sorted(held)}")
+                f"[{item.beam_id}] 并行子工序 {sub_name} 结束仍持有资源 "
+                f"{sorted(set(held) | set(bound))}")
         return env.now
 
-    def _run_parallel(self, env, item, step, resources, collector, held):
+    def _run_parallel(self, env, item, step, resources, collector, held, bound):
         """fork/join：同时启动各子路线进程，全部完成后合拢返回 (t_fork, t_join)。"""
         beam = item.beam_id
-        if held:  # 静态校验已保证主路线到此 held 为空；运行期兜底
+        if held or bound:  # 静态校验已保证主路线到此为空；运行期兜底
             raise ModelConfigError(
-                f"[{beam}] {step.name}: 并行步进入时仍持有资源 {sorted(held)}")
+                f"[{beam}] {step.name}: 并行步进入时仍持有资源 "
+                f"{sorted(set(held) | set(bound))}")
         t_fork = env.now
         sub_map = self.cfg.parallel[item.beam_type]
         procs = [
@@ -616,30 +695,45 @@ class SimulationEngine:
             i = (i + 1) % n
         return out
 
-    def _exec_move(self, env, item, step, resources, collector, held):
+    def _exec_move(self, env, item, step, resources, collector, held, bound):
         """纯移动步：独占移动体 → 逐腿逐边占段走行 → 到位。
 
         带 from（取件点）：先"空驶"从移动体实际位置到 from，再到 to——
         空驶按实际当前位置实时算，多梁并发无需写死调度。
         无 from：单腿（当前位置→to），与旧语义逐字节等价。
-        期间 held 不做任何增删 ⇒ 普通资源（若前步持有）跨 move 自动延续。
+        期间 held 一般不做增删（普通资源跨 move 自动延续），两个例外：
+
+        - `bind=true`（mover 必须是池名）：登车时派工挑一台空闲台车并**绑定给本梁**
+          （句柄进 held + bound），本梁后续 move 直接复用，不再重新派工、不再占池槽；
+        - `to` 为数组：目标从候选位里挑一个**当前空闲**的（取第一个同名资源未占满的），
+          `occupy=true` 时到站后占用该同名资源（cap-1）并进 held + bound。
+        两者都由某个 `release_bound` 的普通步释放（名字运行时才知道，配置里写不出来）。
+
         段/移动体资源键见 full_capacity_registry；段键 = 轨道名:A-B。
         """
         beam = item.beam_id
         pool_name = step.move["mover"]
-        to = step.move["to"]
+        to_spec = step.move["to"]
+        want_bind = bool(step.move.get("bind"))
+        want_occupy = bool(step.move.get("occupy"))
         t_start = env.now
 
-        # ⓐ 移动体池：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车
+        # ⓐ 选移动体：本梁已绑定的 → 直接复用；否则池派工；再否则就是具体移动体名
         pool = self.cfg.mover_pools.get(pool_name)
         req_pool = None
+        mv_name: Optional[str] = None
         if pool is not None:
+            for member in pool:
+                if member in bound:
+                    mv_name = member   # 全程沿用本梁登车时绑定的那台
+                    break
+        if mv_name is None and pool is not None:
+            # 池派工：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车
             collector.on_wait_start(pool_name, beam, step.name, env.now)
             req_pool = self._req(resources, pool_name, item)
             yield req_pool
             collector.on_acquire(pool_name, beam, env.now)
             pickup0 = step.move.get("from")
-            mv_name: Optional[str] = None
             if pickup0 is None:
                 # 无取件点：任取第一台空闲车
                 for member in pool:
@@ -653,7 +747,8 @@ class SimulationEngine:
                 for member in pool:
                     if resources[member].count != 0:
                         continue
-                    dist = self._deadhead_len(member, pickup0)
+                    # 每台车按**自己轨道上**的取件点算空驶（多线各自成环时才有意义）
+                    dist = self._deadhead_len(member, self._pickup_node(member, pickup0))
                     if best_member is None or dist < best_dist - 1e-9:
                         best_dist = dist
                         best_member = member
@@ -666,18 +761,54 @@ class SimulationEngine:
             if mv_name is None:
                 raise ModelConfigError(
                     f"移动体池 {pool_name} 无空闲台车（池容量与成员数不一致）")
-        else:
+        elif mv_name is None:
             mv_name = pool_name
 
-        # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）
-        collector.on_wait_start(mv_name, beam, step.name, env.now)
-        req_m = self._req(resources, mv_name, item)
-        yield req_m
-        collector.on_acquire(mv_name, beam, env.now)
+        # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）。
+        #    已绑定的那台句柄在 bound 里：不再请求，也不在本步末尾释放。
+        keep_mover = mv_name in bound
+        req_m = None
+        if not keep_mover:
+            collector.on_wait_start(mv_name, beam, step.name, env.now)
+            req_m = self._req(resources, mv_name, item)
+            yield req_m
+            collector.on_acquire(mv_name, beam, env.now)
+        if want_bind and not keep_mover:
+            # 绑定：台车与池槽都记进 bound（池槽是"我占着一台"的令牌，保持一致才好让
+            # 后来的梁在池上排队），到 release_bound 时一起还。
+            bound[mv_name] = req_m
+            req_m = None
+            keep_mover = True
+            if req_pool is not None:
+                bound[pool_name] = req_pool
+                req_pool = None
 
-        # ② 拿到的这一刻才读实际位置，规划腿：(StepRecord名, 目标位)
+        # ② 目标：单点名直接用；数组则**只挑本车所在轨道上的**候选位，再取其中第一个空闲的
+        #    （多线各自成环时，"只在本环上挑"这一条就挡住了跨线；全忙取第一个，到了再排队）
+        if isinstance(to_spec, str):
+            to = to_spec
+        else:
+            var_on_track = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+            cand = [str(t) for t in to_spec if str(t) in var_on_track] \
+                or [str(t) for t in to_spec]
+            to = cand[0]
+            for node in cand:
+                r = resources.get(node)
+                if r is None or r.count < r.capacity:
+                    to = node
+                    break
+
+        # ③ 拿到的这一刻才读实际位置，规划腿：(StepRecord名, 目标位)
         origin = self._mover_pos[mv_name]
-        pickup = step.move.get("from", origin)
+        if step.move.get("from_bound"):
+            # 取件点 = 本梁绑定台座当前所在节点（梁就在那台车上）——
+            # 多线各棚时"去哪个养护棚取梁"只有运行时才知道，写不进配置
+            binder = next((k for k in bound if k in self.cfg.movers), None)
+            pickup = self._mover_pos[binder] if binder else origin
+        elif "from" in step.move:
+            pickup = self._pickup_node(mv_name, step.move["from"])
+        else:
+            pickup = origin
         legs = []
         if pickup != origin:
             legs.append((f"{step.name}@空驶", pickup))  # 空驶腿：当前位置→取件点
@@ -707,11 +838,20 @@ class SimulationEngine:
                 self._mover_stats[mv_name][0] += 1
             collector.on_step(beam, rec_name, t_leg, env.now)
 
-        # ③ 到位、释放移动体（池则连容量槽一起释放）
+        # ④ 到位：只有"本步临时取的"才释放（绑定的那台要留给后续 move 用）
         self._mover_pos[mv_name] = to
-        resources[mv_name].release(req_m)
-        collector.on_release(mv_name, beam, env.now)
+        if not keep_mover:
+            resources[mv_name].release(req_m)
+            collector.on_release(mv_name, beam, env.now)
         if req_pool is not None:
             resources[pool_name].release(req_pool)
             collector.on_release(pool_name, beam, env.now)
+
+        # ⑤ occupy：到站占用"与目标同名"的资源（如存梁位），持有到 release_bound 释放
+        if want_occupy:
+            collector.on_wait_start(to, beam, step.name, env.now)
+            rq = self._req(resources, to, item)
+            yield rq
+            collector.on_acquire(to, beam, env.now)
+            bound[to] = rq
         return t_start, env.now

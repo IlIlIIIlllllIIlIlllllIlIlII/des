@@ -77,7 +77,13 @@ class StepDef:
     wait_until: str = ""       # ""(默认) | "install"，见模块 docstring
     wait_free: str = ""        # ""(默认) | 资源键：等待该资源空闲（不占用），期间已持有保持
     parallel: tuple[str, ...] = ()  # 并行子工序名列表（fork/join，引用 RunConfig.parallel）
-    move: dict = field(default_factory=dict)  # {'mover':名, 'to':位置}；非空=纯移动步
+    move: dict = field(default_factory=dict)  # 见下方 move 键说明；非空=纯移动步
+    # 释放"运行时绑定的实体"（名字运行时才知道，配置里写不出来）：
+    #   release_bound = 释放 move.bind 绑定的**移动体**（连它占的池槽一起）
+    #   release_slot  = 释放 move.occupy 占住的**目标位资源**（如存梁位）
+    # 两者时机通常不同：卸梁那一刻放台座，架子梁放行时才腾存梁位。
+    release_bound: bool = False
+    release_slot: bool = False
 
     def __post_init__(self) -> None:
         if self.release_at not in ("end", "start"):
@@ -108,21 +114,66 @@ class StepDef:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
                     f"hold/release/release_at/wait_until/parallel/wait_free（纯移动步）")
-            allowed = {"mover", "to", "from"}
+            allowed = {"mover", "to", "from", "from_bound", "bind", "occupy"}
             missing = {"mover", "to"} - set(self.move)
             unknown = set(self.move) - allowed
             if missing or unknown:
                 raise ValueError(
-                    f"StepDef['{self.name}'].move 需含 mover 与 to（可选 from=取件点），"
+                    f"StepDef['{self.name}'].move 需含 mover 与 to"
+                    f"（可选 from=取件点、bind=绑定台座、occupy=占用目标位资源），"
                     f"实际 {self.move}")
             if not self.move.get("mover") or not self.move.get("to"):
                 raise ValueError(
                     f"StepDef['{self.name}'].move 的 mover/to 不能为空")
-            if "from" in self.move and (not isinstance(self.move["from"], str)
-                                        or not self.move["from"].strip()):
+            if "from" in self.move:
+                frm = self.move["from"]
+                if isinstance(frm, str):
+                    ok = bool(frm.strip())
+                elif isinstance(frm, (list, tuple)):
+                    ok = bool(frm) and all(isinstance(t, str) and t.strip() for t in frm)
+                else:
+                    ok = False
+                if not ok:
+                    raise ValueError(
+                        f"StepDef['{self.name}'].move 的 from 必须是非空位置名"
+                        f"（或位置名数组：多线各自成环时只在本车轨道上挑），"
+                        f"实际 {frm!r}")
+            to_spec = self.move["to"]
+            if isinstance(to_spec, str):
+                if not to_spec.strip():
+                    raise ValueError(f"StepDef['{self.name}'].move 的 to 不能为空串")
+            elif isinstance(to_spec, (list, tuple)):
+                if not to_spec or any(not isinstance(t, str) or not t.strip() for t in to_spec):
+                    raise ValueError(
+                        f"StepDef['{self.name}'].move 的 to 若为数组，必须是非空的非空位置名列表，"
+                        f"实际 {to_spec!r}")
+                if len(set(to_spec)) != len(to_spec):
+                    raise ValueError(
+                        f"StepDef['{self.name}'].move 的 to 数组不能有重复位置：{to_spec!r}")
+            else:
                 raise ValueError(
-                    f"StepDef['{self.name}'].move 的 from 必须是非空位置名，"
-                    f"实际 {self.move.get('from')!r}")
+                    f"StepDef['{self.name}'].move 的 to 必须是位置名或位置名数组，"
+                    f"实际 {to_spec!r}")
+            for flag in ("bind", "occupy", "from_bound"):
+                if flag in self.move and not isinstance(self.move[flag], bool):
+                    raise ValueError(
+                        f"StepDef['{self.name}'].move 的 {flag} 必须是 true/false，"
+                        f"实际 {self.move[flag]!r}")
+            if self.move.get("from_bound") and "from" in self.move:
+                raise ValueError(
+                    f"StepDef['{self.name}']: move 的 from 与 from_bound 不能同时给"
+                    f"（from_bound = 取件点取本梁绑定台座当前所在的位置）")
+            if self.move.get("occupy") and isinstance(to_spec, str):
+                raise ValueError(
+                    f"StepDef['{self.name}']: occupy 只用于 to 为数组（在候选位里挑一个空闲的）")
+        for flag in ("release_bound", "release_slot"):
+            if getattr(self, flag):
+                if self.move:
+                    raise ValueError(
+                        f"StepDef['{self.name}']: {flag} 用于普通步（释放本梁运行时绑定的实体），"
+                        f"不能与 move 同时出现")
+                if self.parallel:
+                    raise ValueError(f"StepDef['{self.name}']: {flag} 不能与 parallel 同时出现")
         if not set(self.hold).issubset(set(self.acquire)):
             raise ValueError(
                 f"StepDef['{self.name}'].hold={self.hold} 超出其 acquire={self.acquire}；"
@@ -532,6 +583,8 @@ def _parse_routes(raw: dict) -> dict:
                 release_at=st.get("release_at", "end"),
                 wait_until=st.get("wait_until", ""),
                     wait_free=st.get("wait_free", ""),
+                release_bound=bool(st.get("release_bound", False)),
+                release_slot=bool(st.get("release_slot", False)),
             ))
         routes[typ] = tuple(route)
     return routes
@@ -561,6 +614,8 @@ def _parse_parallel(raw: dict) -> dict:
                     release_at=st.get("release_at", "end"),
                     wait_until=st.get("wait_until", ""),
                     wait_free=st.get("wait_free", ""),
+                    release_bound=bool(st.get("release_bound", False)),
+                    release_slot=bool(st.get("release_slot", False)),
                 ))
             out[typ][subname] = tuple(route)
     return out
@@ -828,13 +883,9 @@ def _build_routes_lines(routes) -> list[str]:
                       f"parallel = {list(st.parallel)!r}", ""]
                 continue
             if st.move:
-                parts = [f"mover = {st.move['mover']!r}"]
-                if "from" in st.move:
-                    parts.append(f"from = {st.move['from']!r}")
-                parts.append(f"to = {st.move['to']!r}")
                 L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
                       "process_time = 0",
-                      f"move = {{ {', '.join(parts)} }}", ""]
+                      f"move = {{ {_move_body(st.move)} }}", ""]
                 continue
             pt = (
                 f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
@@ -843,12 +894,31 @@ def _build_routes_lines(routes) -> list[str]:
             L += [f"[[routes.{typ}]]", f'name = {st.name!r}', f"process_time = {pt}",
                   f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
                   f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+            if st.release_bound:
+                L.append("release_bound = true")
+            if st.release_slot:
+                L.append("release_slot = true")
             if st.wait_until:
                 L.append(f"wait_until = {st.wait_until!r}")
             if st.wait_free:
                 L.append(f"wait_free = {st.wait_free!r}")
             L.append("")
     return L
+
+
+def _move_body(move: dict) -> str:
+    """move 行内表的正文：mover, from?, to(可为数组), bind?, occupy?（键序固定）。"""
+    parts = [f"mover = {move['mover']!r}"]
+    if "from" in move:
+        parts.append(f"from = {move['from']!r}")
+    parts.append(f"to = {move['to']!r}")
+    if move.get("from_bound"):
+        parts.append("from_bound = true")
+    if move.get("bind"):
+        parts.append("bind = true")
+    if move.get("occupy"):
+        parts.append("occupy = true")
+    return ", ".join(parts)
 
 
 def _build_parallel_lines(parallel) -> list[str]:
@@ -865,13 +935,9 @@ def _build_parallel_lines(parallel) -> list[str]:
         for subname, route in subs.items():
             for st in route:
                 if st.move:
-                    parts = [f"mover = {st.move['mover']!r}"]
-                    if "from" in st.move:
-                        parts.append(f"from = {st.move['from']!r}")
-                    parts.append(f"to = {st.move['to']!r}")
                     L += [f"[[parallel.{typ}.{subname}]]", f'name = {st.name!r}',
                           "process_time = 0",
-                          f"move = {{ {', '.join(parts)} }}", ""]
+                          f"move = {{ {_move_body(st.move)} }}", ""]
                     continue
                 pt = (
                     f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
@@ -881,10 +947,14 @@ def _build_parallel_lines(parallel) -> list[str]:
                       f"process_time = {pt}",
                       f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
                       f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+                if st.release_bound:
+                    L.append("release_bound = true")
+                if st.release_slot:
+                    L.append("release_slot = true")
                 if st.wait_until:
                     L.append(f"wait_until = {st.wait_until!r}")
-            if st.wait_free:
-                L.append(f"wait_free = {st.wait_free!r}")
+                if st.wait_free:
+                    L.append(f"wait_free = {st.wait_free!r}")
                 L.append("")
     return L
 

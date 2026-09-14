@@ -28,7 +28,13 @@ func _initialize() -> void:
 func _test_real(doc: TraceDoc) -> void:
 	_expect(doc.events.size() > 1000, "事件数 > 1000，实际 %d" % doc.events.size())
 	_expect(doc.horizon_h >= 960.0, "时间轴覆盖到装车（>=960h），实际 %.1f" % doc.horizon_h)
-	_expect(doc.tracks.has("pallet_raceway") and doc.tracks.has("gan_loop"), "两条轨道都在")
+	# 每条前进线各自一条台车环 + 一条龙门吊环
+	var pallet_rings := 0
+	for k in doc.tracks:
+		if str(k).begins_with("pallet_raceway"):
+			pallet_rings += 1
+	_expect(pallet_rings >= 1 and doc.tracks.has("gan_loop"),
+		"台车环 %d 条 + 龙门吊环都在" % pallet_rings)
 	_expect(doc.movers.size() == 3, "3 个移动体，实际 %d" % doc.movers.size())
 	_expect(doc.beams.size() == 8, "8 片梁")
 

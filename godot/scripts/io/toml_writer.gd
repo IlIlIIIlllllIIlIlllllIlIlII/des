@@ -191,6 +191,10 @@ static func _routes_lines(routes: Dictionary) -> Array:
 				L.append("hold = %s" % _arr(s.hold))
 				L.append("release = %s" % _arr(s.release))
 				L.append("release_at = %s" % repr_str(s.release_at))
+				if s.release_bound:
+					L.append("release_bound = true")
+				if s.release_slot:
+					L.append("release_slot = true")
 				if s.wait_until != "":
 					L.append("wait_until = %s" % repr_str(s.wait_until))
 				if s.wait_free != "":
@@ -217,6 +221,10 @@ static func _parallel_lines(parallel: Dictionary) -> Array:
 				L.append("hold = %s" % _arr(s.hold))
 				L.append("release = %s" % _arr(s.release))
 				L.append("release_at = %s" % repr_str(s.release_at))
+				if s.release_bound:
+					L.append("release_bound = true")
+				if s.release_slot:
+					L.append("release_slot = true")
 				if s.wait_until != "":
 					L.append("wait_until = %s" % repr_str(s.wait_until))
 				if s.wait_free != "":
@@ -260,8 +268,22 @@ static func _movers_lines(movers: Dictionary) -> Array:
 static func _move_body(move: Dictionary) -> String:
 	var parts: PackedStringArray = ["mover = %s" % repr_str(str(move.get("mover", "")))]
 	if move.has("from"):
-		parts.append("from = %s" % repr_str(str(move["from"])))
-	parts.append("to = %s" % repr_str(str(move.get("to", ""))))
+		var frm: Variant = move["from"]
+		if frm is Array:
+			parts.append("from = %s" % repr_list(frm as Array))
+		else:
+			parts.append("from = %s" % repr_str(str(frm)))
+	var to_spec: Variant = move.get("to", "")
+	if to_spec is Array:
+		parts.append("to = %s" % repr_list(to_spec as Array))
+	else:
+		parts.append("to = %s" % repr_str(str(to_spec)))
+	if bool(move.get("from_bound", false)):
+		parts.append("from_bound = true")
+	if bool(move.get("bind", false)):
+		parts.append("bind = true")
+	if bool(move.get("occupy", false)):
+		parts.append("occupy = true")
 	return ", ".join(parts)
 
 
@@ -455,13 +477,28 @@ static func validate_route(routes: Array) -> PackedStringArray:
 				errs.append("步骤 %s：move 步不允许 wait_until/wait_free" % st.name)
 			if not st.move.has("mover") or str(st.move.get("mover", "")).is_empty():
 				errs.append("步骤 %s：move 缺 mover" % st.name)
-			if not st.move.has("to") or str(st.move.get("to", "")).is_empty():
+			var to_spec: Variant = st.move.get("to", "")
+			if to_spec is Array:
+				if (to_spec as Array).is_empty():
+					errs.append("步骤 %s：move 的 to 数组不能为空" % st.name)
+				for node in (to_spec as Array):
+					if str(node).is_empty():
+						errs.append("步骤 %s：move 的 to 数组含空位置名" % st.name)
+			elif str(to_spec).is_empty():
 				errs.append("步骤 %s：move 缺 to" % st.name)
 			for key in st.move:
-				if key not in ["mover", "to", "from"]:
+				if key not in ["mover", "to", "from", "from_bound", "bind", "occupy"]:
 					errs.append("步骤 %s：move 含未知键 %s" % [st.name, str(key)])
-			if st.move.has("from") and str(st.move.get("from", "")).is_empty():
+			var frm_spec: Variant = st.move.get("from", "")
+			if frm_spec is Array:
+				if (frm_spec as Array).is_empty():
+					errs.append("步骤 %s：move 的 from 数组不能为空" % st.name)
+			elif st.move.has("from") and str(frm_spec).is_empty():
 				errs.append("步骤 %s：move 的 from 必须为非空位置名" % st.name)
+			if bool(st.move.get("from_bound", false)) and st.move.has("from"):
+				errs.append("步骤 %s：move 的 from 与 from_bound 不能同时给" % st.name)
+			if bool(st.move.get("occupy", false)) and not (to_spec is Array):
+				errs.append("步骤 %s：move 的 occupy 只用于 to 为数组" % st.name)
 		else:
 			for h in st.hold:
 				if h not in st.acquire:

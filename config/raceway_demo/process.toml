@@ -102,7 +102,7 @@ release_at = 'end'
 [[routes.B32]]
 name = 'pallet_to_cure'
 process_time = 0
-move = { mover = 'pallet', from = 'f1f', to = 'cure1' }
+move = { mover = 'pallet', from = ['f1f', 'f2f'], to = ['cure1', 'cure2'], bind = true }
 
 [[routes.B32]]
 name = 'cure'
@@ -131,15 +131,16 @@ release_at = 'end'
 [[routes.B32]]
 name = 'move'
 process_time = 0
-move = { mover = 'g1', from = 'cure1', to = 'sto1' }
+move = { mover = 'g1', to = ['sto1', 'sto2', 'sto3', 'sto4'], from_bound = true, occupy = true }
 
 [[routes.B32]]
 name = 'place_storage'
 process_time = 0.0
-acquire = ['storage']
-hold = ['storage']
+acquire = []
+hold = []
 release = ['bed']
 release_at = 'end'
+release_bound = true
 
 [[routes.B32]]
 name = 'xfer_head'
@@ -163,13 +164,14 @@ name = 'leave_storage'
 process_time = 0.0
 acquire = []
 hold = []
-release = ['storage']
+release = []
 release_at = 'end'
+release_slot = true
 
 [[routes.B32]]
 name = 'to_truck'
 process_time = 0
-move = { mover = 'g1', from = 'sto1', to = 'tru' }
+move = { mover = 'g1', to = 'tru' }
 
 
 # ============================================================
@@ -197,20 +199,25 @@ release_at = 'end'
 
 
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
-[tracks.pallet_raceway]
+[tracks.pallet_raceway_fw1]
 kind = 'ring'
-positions = ['p1', 'f1f', 'cure1', 'p2', 'f2f', 'cure2']
+positions = ['p1', 'f1f', 'cure1']
 # 相邻边长度（米）
 edges.'p1-f1f' = 0.49019622802734
 edges.'f1f-cure1' = 80.8135604858398
-edges.'cure1-p2' = 217.924491882324
+edges.'cure1-p1' = 359.18643951416
+
+[tracks.pallet_raceway_fw2]
+kind = 'ring'
+positions = ['p2', 'f2f', 'cure2']
+# 相邻边长度（米）
 edges.'p2-f2f' = 0.55425262451172
 edges.'f2f-cure2' = 81.4712524414063
-edges.'cure2-p1' = 418.363319396973
+edges.'cure2-p2' = 477.974494934082
 
 [tracks.gan_loop]
 kind = 'ring'
-positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'tru', 'tru_r', 'sto2_r', 'sto1_r', 'rebar_r', 'cure2_r', 'cure1_r', 'f1f_r', 'f2f_r']
+positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'sto3', 'sto4', 'tru', 'tru_r', 'sto4_r', 'sto3_r', 'sto2_r', 'sto1_r', 'rebar_r', 'cure2_r', 'cure1_r', 'f1f_r', 'f2f_r']
 # 相邻边长度（米）
 edges.'f2f-f1f' = 0.32476806640625
 edges.'f1f-cure1' = 80.3233642578125
@@ -218,9 +225,13 @@ edges.'cure1-cure2' = 0.82312011718751
 edges.'cure2-rebar' = 37.5379333496094
 edges.'rebar-sto1' = 40.0
 edges.'sto1-sto2' = 60.0
-edges.'sto2-tru' = 140.0
+edges.'sto2-sto3' = 60.0
+edges.'sto3-sto4' = 60.0
+edges.'sto4-tru' = 60.0
 edges.'tru-tru_r' = 1.0
-edges.'tru_r-sto2_r' = 140.0
+edges.'tru_r-sto4_r' = 60.0
+edges.'sto4_r-sto3_r' = 60.0
+edges.'sto3_r-sto2_r' = 60.0
 edges.'sto2_r-sto1_r' = 60.0
 edges.'sto1_r-rebar_r' = 40.0
 edges.'rebar_r-cure2_r' = 37.5379333496094
@@ -232,12 +243,12 @@ edges.'f2f_r-f2f' = 1.0
 
 # ---- 轨道移动体（龙门吊/轨道小车等）----
 [movers.p1]
-track = 'pallet_raceway'
+track = 'pallet_raceway_fw1'
 start = 'p1'
 speed = 1.0   # 米/秒
 
 [movers.p2]
-track = 'pallet_raceway'
+track = 'pallet_raceway_fw2'
 start = 'p2'
 speed = 1.0   # 米/秒
 

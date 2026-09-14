@@ -30,16 +30,24 @@ func _initialize() -> void:
 
 	GeneratorUtil.build_tracks_from_rails(l)
 
+	# 每条前进线**各自一条闭环**（曾经折叠成一条共享环，导致台座每圈都要穿过别的线）
 	var rings := {}
 	for t in l.tracks:
 		if str((t as Dictionary).get("id", "")).begins_with("pallet_raceway"):
 			rings[str((t as Dictionary).get("id", ""))] = t
-	_expect(rings.size() == 1, "单条共享台车环，实际 %d" % rings.size())
+	_expect(rings.size() == 2, "每条前进线一条台车环，实际 %d" % rings.size())
+	_expect(rings.has("pallet_raceway_fw1") and rings.has("pallet_raceway_fw2"),
+		"环 id 按前进线命名，实际 %s" % str(rings.keys()))
 	for key in rings:
 		var t := rings[key] as Dictionary
 		var order: Array = t.get("order", [])
-		_expect(order.has("rt1") and order.has("rt2"), "%s 含返回线站" % key)
-		_expect(order.has("f1f") and order.has("f2f"), "%s 含两条前进线首站" % key)
+		# 一条环上只有本线的站，不能混进另一条线的
+		if key.ends_with("fw1"):
+			_expect(order.has("f1f") and order.has("p1"), "%s 含本线站" % key)
+			_expect(not order.has("f2f") and not order.has("p2"), "%s 不含另一条线的站" % key)
+		else:
+			_expect(order.has("f2f") and order.has("p2"), "%s 含本线站" % key)
+			_expect(not order.has("f1f") and not order.has("p1"), "%s 不含另一条线的站" % key)
 		for k in t.get("edges", {}):
 			_expect(float(t["edges"][k]) > 0.0, "%s 边>0" % key)
 	_expect((l.mover_pools.get("pallet", []) as Array).size() == 2, "台车池=2")

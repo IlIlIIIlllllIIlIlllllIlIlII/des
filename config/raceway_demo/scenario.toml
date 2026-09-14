@@ -19,7 +19,7 @@ grout_machines = 2
 # gantry_cranes：龙门吊/提梁机数（移梁、装车共用）
 gantry_cranes = 0
 # storage_capacity：存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行
-storage_capacity = 4
+storage_capacity = 0
 
 # ---- 行为开关 ----
 # truck_out：true=装车运出；false=不装车（梁留在存梁区，存梁位不释放）
@@ -49,6 +49,10 @@ resources.rebar_crew = 1
 resources.jig = 1
 resources.xfer_car_head = 1
 resources.xfer_car_tail = 1
+resources.sto1 = 1
+resources.sto2 = 1
+resources.sto3 = 1
+resources.sto4 = 1
 
 # ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
 resource_labels.bed = '移动台座'
@@ -58,6 +62,10 @@ resource_labels.rebar_crew = '钢筋绑扎班组'
 resource_labels.jig = '胎架'
 resource_labels.xfer_car_head = '头部横移台车'
 resource_labels.xfer_car_tail = '尾部横移台车'
+resource_labels.sto1 = '存梁台座1'
+resource_labels.sto2 = '存梁台座2'
+resource_labels.sto3 = '存梁台座3'
+resource_labels.sto4 = '存梁台座4'
 resource_labels.p1 = '1#移动台座'
 resource_labels.p2 = '2#移动台座'
 resource_labels.g1 = '龙门吊'
@@ -69,6 +77,10 @@ resource_labels_short.rebar_crew = '班组'
 resource_labels_short.jig = '胎架'
 resource_labels_short.xfer_car_head = '头横移'
 resource_labels_short.xfer_car_tail = '尾横移'
+resource_labels_short.sto1 = '存梁台座1'
+resource_labels_short.sto2 = '存梁台座2'
+resource_labels_short.sto3 = '存梁台座3'
+resource_labels_short.sto4 = '存梁台座4'
 resource_labels_short.p1 = '1#移动台座'
 resource_labels_short.p2 = '2#移动台座'
 resource_labels_short.g1 = '龙门吊'

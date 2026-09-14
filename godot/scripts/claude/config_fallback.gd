@@ -107,6 +107,22 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 		s.extra_resources[key] = int(p.get("count", 1))
 		s.resource_labels[key] = "头部横移台车" if str(end_name) == "head" else "尾部横移台车"
 		s.resource_labels_short[key] = "头横移" if str(end_name) == "head" else "尾横移"
+	# 存梁位：每个存梁台座注册成**独立 cap-1 资源**（键 = 站点 id）。
+	# 卸梁那一步用 move 的 to=[候选位] + occupy=true，由引擎在卸梁那一刻挑一个空闲的 ——
+	# 台座比线多时才能轮流用满，不会全挤第一个位（旧的扁平 storage 池做不到）。
+	# 只有**台车模型**才按位存梁：老式工序链是 `acquire storage`（扁平容量池），
+	# 把它改成 0 会让那条链接不到任何存梁位。
+	var storage_ids := _station_ids_by_type(layout, "storage")
+	if layout.mover_pools.has("pallet") and not storage_ids.is_empty() \
+			and GeneratorUtil.has_gantry(layout):
+		s.storage_capacity = 0            # 不再用扁平池
+		for sid in storage_ids:
+			var skey := str(sid)
+			s.extra_resources[skey] = 1
+			var slbl := _station_label(layout, skey)
+			if slbl != "":
+				s.resource_labels[skey] = slbl
+				s.resource_labels_short[skey] = slbl
 	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
 	_ensure_extra(s, warnings, "jig")
 	_ensure_extra(s, warnings, "curing_shed")
@@ -364,9 +380,22 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	# 登车：bed = 台车槽位（容量=台车数）；全占时在此排队（阻塞累积）
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
 
+	# 存梁位：每个存梁台座一个独立 cap-1 资源（键 = 站点 id），卸梁时引擎挑空闲的
+	var storage_ids := _station_ids_by_type(layout, "storage")
+	# 与 _build_scenario 同一个判据（台车模型才按位存梁）
+	var use_slots := gantry_id != "" and has_storage and not storage_ids.is_empty() \
+		and layout.mover_pools.has("pallet")
+	# 每条前进线各自的模板/养护棚：多线各自成环时，台座只在自己那条环上挑
+	var form_ids := _station_ids_by_type(layout, "form")
+	var cure_ids := _station_ids_by_type(layout, "cure")
+
 	# 3) 正线：登车点 → 模板工位 → 浇筑/初凝/拆模
-	if gantry_id != "" and load_id != form_id:
-		steps.append(_pool_move_step("pallet_to_form", load_id, form_id))
+	# 本梁的第一次池 move 就是"登车"：在这一步绑定台座，之后全程用它（不换车、不跨线）
+	var bound_done := false
+	var load_ids := _station_ids_by_type(layout, "load")
+	if gantry_id != "" and load_id != form_id and not form_ids.is_empty():
+		steps.append(_line_pool_move_step("pallet_to_form", load_ids, form_ids, true))
+		bound_done = true
 	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
 	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
@@ -378,7 +407,11 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	match tail_mode:
 		"xfer_car":
 			steps.append(_xfer_step("xfer_tail", "xfer_car_tail", tail_p))
-			steps.append(_pool_move_step("pallet_to_cure", form_id, cure_id))
+			if not cure_ids.is_empty():
+				# from=各线的模板位：空台车先绕回**自己那条线**的起点接骨架，再载梁去养护棚。
+				# 这条空驶腿同时就是"台车绕返回线回到线头"的回程 —— 别省。
+				steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids, not bound_done))
+				bound_done = true
 		"gantry":
 			steps.append(_move_step("xfer_tail", form_id, cure_id))  # 龙门吊吊台座换线
 		_:
@@ -393,13 +426,18 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
 	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
 
-	# 6) 龙门吊卸到存梁（到存梁后 bed 槽位在 place_storage 释放）
-	if gantry_id != "" and has_storage:
-		steps.append(_move_step("move", cure_id, storage_id))  # 「move」= 产成语义（入存梁区）
+	# 6) 龙门吊卸到存梁（「move」= 产成语义：入存梁区）
+	if use_slots:
+		steps.append(_slot_move_step("move", storage_ids))
+	elif gantry_id != "" and has_storage:
+		steps.append(_move_step("move", cure_id, storage_id))
 	var ps := RouteStep.new()
 	ps.name = "place_storage"
-	ps.acquire = ["storage"]
-	ps.hold = ["storage"]
+	if use_slots:
+		ps.release_bound = true        # 梁已落到存梁位 → 台座可以放走了（存梁位留着）
+	else:
+		ps.acquire = ["storage"]
+		ps.hold = ["storage"]
 	ps.release = ["bed"]
 	steps.append(ps)
 
@@ -416,10 +454,21 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 		steps.append(wi)
 	var ls := RouteStep.new()
 	ls.name = "leave_storage"
-	ls.release = ["storage"]
+	if use_slots:
+		ls.release_slot = true         # 架梁放行：这才腾出存梁位
+	else:
+		ls.release = ["storage"]
 	steps.append(ls)
 	if gantry_id != "" and has_truck and has_storage:
-		steps.append(_move_step("to_truck", storage_id, truck_id))
+		if use_slots:
+			# 梁在哪个存梁位是运行时才知道的 → 不写 from（从龙门吊当前位置出发；
+			# 它刚把梁放到那个位，所以就在那儿）。代价：中间被别的梁借用过会少一段空驶。
+			var tt := RouteStep.new()
+			tt.name = "to_truck"
+			tt.move = {"mover": "gantry1", "to": truck_id}
+			steps.append(tt)
+		else:
+			steps.append(_move_step("to_truck", storage_id, truck_id))
 	return steps
 
 
@@ -452,11 +501,47 @@ static func _on_mover_track(layout: YardLayout, node: String, mover_id: String) 
 	return false
 
 
-static func _pool_move_step(name: String, frm: String, to: String) -> RouteStep:
+## 池 move：bind=true 时"登车"并绑定这台台座，本梁后续 move 全程沿用（不再重新派工）
+static func _pool_move_step(name: String, frm: String, to: String, bind := false) -> RouteStep:
 	var mv := RouteStep.new()
 	mv.name = name
 	mv.move = {"mover": "pallet", "from": frm, "to": to}
+	if bind:
+		mv.move["bind"] = true
 	return mv
+
+
+## 本线内的池 move：目标用"候选位数组"，引擎只在**本车所在那条环**上挑
+## （多线各自成环 → 一台台座只会去自己线的那几个站，不会跨线）；
+## 不写 from：台座就停在自己线上的当前位。
+static func _line_pool_move_step(name: String, from_nodes: Array, to_nodes: Array,
+		bind := false) -> RouteStep:
+	var mv := RouteStep.new()
+	mv.name = name
+	if not from_nodes.is_empty():
+		mv.move["from"] = from_nodes.duplicate()
+	mv.move["mover"] = "pallet"
+	mv.move["to"] = to_nodes.duplicate()
+	if bind:
+		mv.move["bind"] = true
+	return mv
+
+
+## 卸梁 move：目标是一组存梁位，引擎挑一个空闲的并占用它（到 leave_storage 才腾）。
+## from_bound = 取件点取"本梁绑定台座当前所在节点"——梁在哪个养护棚只有运行时才知道。
+static func _slot_move_step(name: String, slots: Array) -> RouteStep:
+	var mv := RouteStep.new()
+	mv.name = name
+	mv.move = {"mover": "gantry1", "from_bound": true, "to": slots.duplicate(), "occupy": true}
+	return mv
+
+
+static func _station_ids_by_type(layout: YardLayout, t: String) -> Array:
+	var out: Array = []
+	for s in layout.stations:
+		if (s as StationDef).type == t:
+			out.append((s as StationDef).id)
+	return out
 
 
 static func _station_id_by_type(layout: YardLayout, t: String) -> String:

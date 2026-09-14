@@ -292,7 +292,9 @@ func _res_keys_for_type(sd: StationDef) -> Array:
 	match sd.type:
 		"form": return ["form"]
 		"cure", "curing": return ["curing_shed"]
-		"storage": return ["storage"]
+		# 台车模型下每个存梁台座注册成独立 cap-1 资源（键 = 站点 id）→ 精确对应到各自的格位；
+		# 老式模型仍是扁平的 storage 容量池（由 _update_slots 按容量分摊到各台座）
+		"storage": return [sd.id, "storage"]
 		"rebar": return ["rebar_station", "rebar_crew"]
 		"jigs": return ["jig"]         # 一个胎架站 = 一个胎架（不再拆顶板/底腹板）
 		"bed": return ["bed"]          # 真正的「制梁台座」布局（台车模型下 bed 由移动台座体现）
@@ -782,7 +784,6 @@ class MoverLayer:
 			var name := str(it["name"])
 			var kind := str(it["kind"])
 			var info := it["info"] as Dictionary
-			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * 16.0)
 			var is_gantry := kind == "gantry"
 			# 框按**它自己的平面尺寸**画（与站点框同一套换算），不然台座只有一个小点
 			var box := Vector2(38, 24) if is_gantry else Vector2(30, 18)
@@ -792,6 +793,8 @@ class MoverLayer:
 					if sd.id == name:
 						box = StationNode.geom_size(sd, _layout.scale_m_per_px)
 						break
+			# 同一位置的移动体**按整框高错开**（错得太少会被 96px 宽的框盖住，看着还是叠的）
+			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * (box.y + 6.0))
 			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
 			# 载着梁 → 用梁的颜色填充，一眼看出哪台车上有梁
 			var riders := _rc.res_occupants(name)

@@ -575,6 +575,25 @@ API：
 
 ## 附录 A：后端关键引用（实现时对照）
 - `beamyard/config.py` — `ScenarioParams`/`StepDef`/`TrackDef`/`MoverDef`/`RunConfig`；`_parse_*` 与 `_build_*_lines`；`build_resource_capacities`（复数→单数锁序）；`full_capacity_registry`。
+  **StepDef（2026-09 新增）**：`release_bound` / `release_slot` 两个布尔字段；
+  `move` 字典允许键 `{mover, to, from, from_bound, bind, occupy}`，其中 `to`/`from`
+  可以是位置名**或位置名数组**（数组 = 候选位，运行时挑）。
+- `beamyard/model.py` — `_exec_move` / `_exec_step` / `_beam_flow`。
+  **多线独立节点绑定（2026-09 新增）**：
+  - 每梁一份 `bound: dict[str, object]`（运行时绑定的实体 → request 句柄）。
+    **故意不进 `held`** —— `held` 的键参与"只向更高锁序请求"的运行时断言，
+    而移动体/池/存梁位都是锁序最靠后的，放进去会把后面所有 acquire 都卡死；
+    独占性由 simpy 资源本身保证。
+  - `move.bind=true`（mover 须是池名）：登车时派工选一台并记进 `bound`（连同池槽），
+    本梁后续 move 直接复用，不再重新派工；
+  - `move.to` / `move.from` 为数组时：静态校验放宽为"每台车在**自己的轨道上**至少有一个候选"
+    （`_check_mover_move`），运行时 `_pickup_node` / 目标挑选也只在**本车轨道**的候选里选 ——
+    这一条就是"多线各自成环、一台台座只走自己那条线"的实现；
+  - `move.occupy=true`：到站占用与目标节点**同名**的 cap-1 资源（存梁位按位注册成独立资源）；
+  - `move.from_bound=true`：取件点 = 本梁绑定移动体当前所在节点；
+  - `StepDef.release_bound` / `release_slot`：在**任何 acquire 之前**分别释放绑定的移动体 /
+    占用的目标位资源（时机通常不同：卸梁放台座、架梁放行才腾存梁位）；
+  - `_beam_flow` 末尾兜底释放未还的绑定，避免监控里留下永不闭合的占用。
 - `beamyard/data.py` — `BeamItem`/`BeamDemand`（demand 字段）。
 - `beamyard/trace.py` — `build_trace`/`_meta`/`_events`，`_EVENT_ORDER` 稳定序，未闭合 occ 以 makespan 补终点。
 - `beamyard/main.py` — `build_parser`（run 子命令 flags）、`_load_base`（自动发现 `config/{scenario,process,demand}.toml`）。

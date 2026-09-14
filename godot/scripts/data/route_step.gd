@@ -11,7 +11,11 @@ var release_at: String = "end"         # "end" | "start"
 var wait_until: String = ""            # "" | "install"
 var wait_free: String = ""             # "" | 资源 key
 var parallel: Array[String] = []       # 非空 = 并行 fork 步
-var move: Dictionary = {}              # 非空 = 移梁步 {mover,to,from?}
+var move: Dictionary = {}              # 非空 = 移梁步 {mover,to,from?,bind?,occupy?}
+                                       #   to 可为单点名或点数组（数组=在候选位里挑空闲的）
+                                       #   bind=绑定台座（mover 须是池名）；occupy=到站占用同名资源
+var release_bound := false             # 本步释放本梁绑定的移动体（台座，含池槽）
+var release_slot := false              # 本步释放本梁占用的目标位资源（存梁位）
 
 
 func is_parallel() -> bool:
@@ -43,6 +47,10 @@ func to_dict() -> Dictionary:
 		d["release"] = release.duplicate()
 	if release_at != "end":
 		d["release_at"] = release_at
+	if release_bound:
+		d["release_bound"] = true
+	if release_slot:
+		d["release_slot"] = true
 	if wait_until != "":
 		d["wait_until"] = wait_until
 	if wait_free != "":
@@ -58,6 +66,8 @@ static func from_dict(d: Dictionary) -> RouteStep:
 	_assign_str_array(r.hold, d.get("hold", []))
 	_assign_str_array(r.release, d.get("release", []))
 	r.release_at = str(d.get("release_at", "end"))
+	r.release_bound = bool(d.get("release_bound", false))
+	r.release_slot = bool(d.get("release_slot", false))
 	r.wait_until = str(d.get("wait_until", ""))
 	r.wait_free = str(d.get("wait_free", ""))
 	_assign_str_array(r.parallel, d.get("parallel", []))

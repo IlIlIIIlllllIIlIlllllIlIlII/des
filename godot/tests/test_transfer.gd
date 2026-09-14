@@ -122,12 +122,19 @@ func _test_no_xfer_regression() -> void:
 
 # ---------------------------------------------------------------------------
 
-func _raceway_ring(l: YardLayout) -> Dictionary:
+## 一条前进线一条环；这里取全部台车环（单线夹具只有一条）
+func _raceway_rings(l: YardLayout) -> Array:
+	var out: Array = []
 	for t in l.tracks:
 		var td := t as Dictionary
 		if str(td.get("id", "")).begins_with("pallet_raceway"):
-			return td
-	return {}
+			out.append(td)
+	return out
+
+
+func _raceway_ring(l: YardLayout) -> Dictionary:
+	var rs := _raceway_rings(l)
+	return rs[0] as Dictionary if not rs.is_empty() else {}
 
 
 ## 边长必须按"沿物理轨道的真实路径"算（不是两点直线）：
@@ -135,8 +142,8 @@ func _raceway_ring(l: YardLayout) -> Dictionary:
 func _check_ring_edges(ring: Dictionary, layout: YardLayout) -> void:
 	var order: Array = ring.get("order", [])
 	var edges: Dictionary = ring.get("edges", {})
-	if order.size() < 3:
-		_expect(false, "环节点 < 3，无法校验边长")
+	if order.size() < 2:
+		_expect(false, "环节点 < 2，无法校验边长")
 		return
 	for k in edges:
 		_expect(float(edges[k]) > 0.0, "边 %s 为正（%.2f）" % [k, float(edges[k])])
