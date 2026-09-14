@@ -93,21 +93,31 @@ hold = []
 release = []
 release_at = 'end'
 
-# ---- 轨道（环形；positions 顺时针，末位连回首位的边也要给）----
-[tracks.gan_loop]
+# ---- 轨道 ----
+# 两种 kind：
+#   'ring' = 闭环（台车跑道／循环流水线）—— 单向绕圈，**末位→首位那条边必须给**；
+#   'path' = 开放轨（直线，如龙门吊轨）—— 可往返，**没有末位→首位那条边**。
+[tracks.pallet_raceway_fw1]
 kind = 'ring'
-positions = ['cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'sto1_r', 'cure1_r']
+positions = ['p1', 'f1f', 'cure1']
+edges.'p1-f1f' = 40.0
+edges.'f1f-cure1' = 60.0
+edges.'cure1-p1' = 418.0      # ← 末位→首位（回程），必须给且 > 0
+
+[tracks.gan_line]
+kind = 'path'
+positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2']
+edges.'f2f-f1f' = 20.0
+edges.'f1f-cure1' = 40.0
 edges.'cure1-cure2' = 60.0
 edges.'cure2-rebar' = 40.0
 edges.'rebar-sto1' = 80.0
 edges.'sto1-sto2' = 60.0
-edges.'sto2-sto1_r' = 60.0
-edges.'sto1_r-cure1_r' = 80.0
-edges.'cure1_r-cure1' = 1.0    # 末位→首位，必须 > 0
+# ← 到此为止。不要补 'sto2-f2f'（开放轨没有这一条）
 
 # ---- 移动体 ----
 [movers.g1]
-track = 'gan_loop'
+track = 'gan_line'
 start = 'rebar'      # 必须是该轨道 positions 里的一个
 speed = 0.5          # 米/秒
 
@@ -147,7 +157,12 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
   写反 → 班组会被占着**空等**胎架（实测利用率 76% 里 90 小时是空转）。
 
 ### 3.2 轨道
-`kind` 只能是 `'ring'`；`positions` ≥ 2 且不重复；**每个相邻对（含末位→首位）的边都要给且 > 0**。
+`kind ∈ {'ring', 'path'}`；`positions` ≥ 2 且不重复。边：
+- `'ring'`：**每个相邻对（含末位→首位）都要给且 > 0** —— 闭环，移动体单向绕圈；
+- `'path'`：**只给相邻对，不要给末位→首位的边** —— 开放轨，移动体可往返
+  （目标在右边向右走、在左边向左走，走到端点为止）。
+  **凡是"返回/回程"靠这条轨自己往回荡的（如龙门吊轨），一律用 `path`；
+  凡是台车要绕圈的（跑道型循环流水线），用 `ring`。**
 
 ### 3.3 move 步
 - 只允许键 `{mover, to, from, from_bound, bind, occupy}`；**不能**带

@@ -463,30 +463,24 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 		if entries.size() < 2:
 			continue
 		var positions: Array = []
+		# 龙门吊沿**一条直线轨**来回走 —— 这是**开放轨**（kind='path'），不是环：
+		# 不造 `_r` 副本、也不补两端的 1 米"换向边"。
+		# 以前硬掰成环，导致同一个物理位置有两个节点（X 与 X_r），龙门吊只能在两端换道 ——
+		# 目标在环顺序里靠前时不会掉头走近路，只能绕一整圈（实测空驶多走 16 段、白跑 0.4h）。
 		var edg := {}
-		var prev_off := 0.0
 		for i in entries.size():
 			positions.append(str(entries[i]["id"]))
 			if i > 0:
 				edg["%s-%s" % [str(entries[i - 1]["id"]), str(entries[i]["id"])]] = \
-					absf(float(entries[i]["offs"]) - float(entries[i - 1]["offs"]))
-		var last := str(entries[entries.size() - 1]["id"])
-		positions.append(last + "_r")
-		edg["%s-%s" % [last, last + "_r"]] = 1.0
-		for i in range(entries.size() - 2, -1, -1):
-			var a := str(entries[i + 1]["id"]) + "_r"
-			var b := str(entries[i]["id"]) + "_r"
-			positions.append(b)
-			edg["%s-%s" % [a, b]] = absf(float(entries[i + 1]["offs"]) - float(entries[i]["offs"]))
+					maxf(absf(float(entries[i]["offs"]) - float(entries[i - 1]["offs"])), 0.01)
 		var first := str(entries[0]["id"])
-		edg["%s-%s" % [first + "_r", first]] = 1.0
-		layout.tracks.append({"id": rid + "_loop", "kind": "ring", "order": positions, "edges": edg})
+		layout.tracks.append({"id": rid + "_line", "kind": "path", "order": positions, "edges": edg})
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
 			if sd.rail != rid or sd.type != "mover":
 				continue
 			layout.movers.append({
-				"id": sd.id, "kind": "gantry", "track": rid + "_loop", "start": first,
+				"id": sd.id, "kind": "gantry", "track": rid + "_line", "start": first,
 				"speed_mps": float(sd.params.get("speed_mps", 0.5)),
 			})
 

@@ -209,9 +209,9 @@ edges.'p2-f2f' = 0.55425262451172
 edges.'f2f-cure2' = 81.4712524414063
 edges.'cure2-p2' = 477.974494934082
 
-[tracks.gan_loop]
-kind = 'ring'
-positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'sto3', 'sto4', 'tru', 'tru_r', 'sto4_r', 'sto3_r', 'sto2_r', 'sto1_r', 'rebar_r', 'cure2_r', 'cure1_r', 'f1f_r', 'f2f_r']
+[tracks.gan_line]
+kind = 'path'
+positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'sto3', 'sto4', 'tru']
 # 相邻边长度（米）
 edges.'f2f-f1f' = 0.32476806640625
 edges.'f1f-cure1' = 80.3233642578125
@@ -222,17 +222,6 @@ edges.'sto1-sto2' = 60.0
 edges.'sto2-sto3' = 60.0
 edges.'sto3-sto4' = 60.0
 edges.'sto4-tru' = 60.0
-edges.'tru-tru_r' = 1.0
-edges.'tru_r-sto4_r' = 60.0
-edges.'sto4_r-sto3_r' = 60.0
-edges.'sto3_r-sto2_r' = 60.0
-edges.'sto2_r-sto1_r' = 60.0
-edges.'sto1_r-rebar_r' = 40.0
-edges.'rebar_r-cure2_r' = 37.5379333496094
-edges.'cure2_r-cure1_r' = 0.82312011718751
-edges.'cure1_r-f1f_r' = 80.3233642578125
-edges.'f1f_r-f2f_r' = 0.32476806640625
-edges.'f2f_r-f2f' = 1.0
 
 
 # ---- 轨道移动体（龙门吊/轨道小车等）----
@@ -247,7 +236,7 @@ start = 'p2'
 speed = 1.0   # 米/秒
 
 [movers.g1]
-track = 'gan_loop'
+track = 'gan_line'
 start = 'f2f'
 speed = 0.5   # 米/秒
 

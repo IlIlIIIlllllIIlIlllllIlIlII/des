@@ -28,13 +28,16 @@ func _initialize() -> void:
 func _test_real(doc: TraceDoc) -> void:
 	_expect(doc.events.size() > 1000, "事件数 > 1000，实际 %d" % doc.events.size())
 	_expect(doc.horizon_h >= 960.0, "时间轴覆盖到装车（>=960h），实际 %.1f" % doc.horizon_h)
-	# 每条前进线各自一条台车环 + 一条龙门吊环
-	var pallet_rings := 0
+	# 每条前进线各自一条台车**环**（kind=ring，单向绕圈）+ 龙门吊**直线轨**（kind=path，可往返）
+	var rings := 0
+	var paths := 0
 	for k in doc.tracks:
-		if str(k).begins_with("pallet_raceway"):
-			pallet_rings += 1
-	_expect(pallet_rings >= 1 and doc.tracks.has("gan_loop"),
-		"台车环 %d 条 + 龙门吊环都在" % pallet_rings)
+		var kind := str(((doc.tracks[k] as Dictionary).get("kind", "")))
+		if kind == "ring":
+			rings += 1
+		elif kind == "path":
+			paths += 1
+	_expect(rings >= 1 and paths >= 1, "台车环 %d 条 + 开放轨 %d 条" % [rings, paths])
 	_expect(doc.movers.size() == 3, "3 个移动体，实际 %d" % doc.movers.size())
 	_expect(doc.beams.size() == 8, "8 片梁")
 
@@ -46,8 +49,8 @@ func _test_real(doc: TraceDoc) -> void:
 			break
 	_expect(seg != "", "存在轨道段资源")
 	if seg != "":
-		_expect(doc.segment_track(seg) == "pallet_raceway" or doc.segment_track(seg) == "gan_loop",
-			"段键轨道名解析正确：%s" % seg)
+		_expect(doc.tracks.has(doc.segment_track(seg)),
+			"段键里的轨道名能在 tracks 里找到：%s" % seg)
 		var ends := doc.segment_ends(seg)
 		_expect(ends[0] != "" and ends[1] != "", "段键两端解析正确：%s → %s/%s" % [seg, ends[0], ends[1]])
 

@@ -193,18 +193,18 @@ class TrackDef:
     使不同轨道上的移动体在同名同段上互斥——用于多前进线共用同一条返回/横移轨。
     """
 
-    kind: str = "ring"
+    kind: str = "ring"     # 'ring'=闭环（跑道路线，单向绕圈） | 'path'=开放轨（直线，可往返）
     positions: tuple[str, ...] = ()
     edges: dict[str, float] = field(default_factory=dict)  # "A-B" -> 长度(米)
     shared: bool = False  # True = 轨道段键全局共享（多轨同段互斥）
 
     def __post_init__(self) -> None:
-        if self.kind != "ring":
-            raise ValueError(f"tracks 仅支持 kind='ring'，实际 {self.kind!r}")
+        if self.kind not in ("ring", "path"):
+            raise ValueError(f"tracks 仅支持 kind='ring'|'path'，实际 {self.kind!r}")
         if len(self.positions) < 2:
-            raise ValueError(f"ring 轨道至少 2 个位置，实际 {len(self.positions)}")
+            raise ValueError(f"{self.kind} 轨道至少 2 个位置，实际 {len(self.positions)}")
         if len(set(self.positions)) != len(self.positions):
-            raise ValueError(f"ring 位置不能重复：{self.positions}")
+            raise ValueError(f"{self.kind} 位置不能重复：{self.positions}")
 
 
 @dataclass(frozen=True)
@@ -366,16 +366,24 @@ class RunConfig:
     mover_pools: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 池名 -> 成员移动体名
 
     # ------------------------------------------------------------------
-    def ring_forward_edges(self, track: str) -> list:
-        """返回轨道相邻边 [(a, b, 长度米), ...]，含末位→首位；边长缺失/非正即报错。"""
+    def track_forward_edges(self, track: str) -> list:
+        """返回轨道相邻边 [(a, b, 长度米), ...]；边长缺失/非正即报错。
+
+        - `ring`：含末位→首位那条（闭环）；
+        - `path`：**不含**闭环边（直线轨有尽头，"最后一站回第一站"这条边不存在）。
+        """
         td = self.tracks[track]
         n = len(td.positions)
+        pairs = [(td.positions[i], td.positions[(i + 1) % n]) for i in range(n)]
+        if td.kind == "path":
+            pairs = pairs[: n - 1]     # 不闭环：去掉末位→首位
         out = []
-        for i in range(n):
-            a, b = td.positions[i], td.positions[(i + 1) % n]
+        for a, b in pairs:
             key = f"{a}-{b}"
             if key not in td.edges:
-                raise ValueError(f"轨道 {track} 缺边长度 {key!r}（相邻位置必须给全，含末位→首位）")
+                raise ValueError(
+                    f"轨道 {track}({td.kind}) 缺边长度 {key!r}"
+                    + ("（相邻位置必须给全，含末位→首位）" if td.kind == "ring" else ""))
             if float(td.edges[key]) <= 0:
                 raise ValueError(f"轨道 {track}: 边 '{key}' 长度必须 > 0")
             out.append((a, b, float(td.edges[key])))
@@ -383,6 +391,11 @@ class RunConfig:
 
     def segment_key(self, track: str, a: str, b: str) -> str:
         td = self.tracks.get(track)
+        if td is not None and td.kind == "path":
+            # 直线轨可往返：同一条物理段的两个方向必须**互斥**（否则会撞车），
+            # 所以键与方向无关（两个节点名排序后拼）。
+            x, y = sorted((str(a), str(b)))
+            return f"{track}:{x}-{y}"
         if td is not None and td.shared:
             return f"{a}-{b}"  # 全局共享键：跨轨道互斥
         return f"{track}:{a}-{b}"
@@ -425,7 +438,7 @@ class RunConfig:
             if mv is None:  # 未定义移动体由 _validate_moves 报清晰错误，这里跳过
                 continue
             caps.setdefault(name, 1)
-            for a, b, _l in self.ring_forward_edges(mv.track):
+            for a, b, _l in self.track_forward_edges(mv.track):
                 caps.setdefault(self.segment_key(mv.track, a, b), 1)
         # 移动体池：容量 = 成员数（move 引用池名时先在此排队/派工）
         for pname, members in self.mover_pools.items():

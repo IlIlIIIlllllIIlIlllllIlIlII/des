@@ -252,7 +252,7 @@ class SimulationEngine:
 
     def _deadhead_len(self, mover: str, to: str) -> float:
         """mover 当前位置沿环(顺时针)到 to 的边长和；已在 to 则为 0。"""
-        return sum(l for _a, _b, l in self._clockwise_edges(mover, to))
+        return sum(l for _a, _b, l in self._route_edges(mover, to))
 
     def _check_mover_move(self, label: str, mv_name: str, to_list: list,
                           pickup: Optional[object]) -> None:
@@ -268,8 +268,8 @@ class SimulationEngine:
         td = self.cfg.tracks.get(mv.track)
         if td is None:
             raise ModelConfigError(f"{label}: 移动体 {mv_name} 引用了未定义轨道 {mv.track!r}")
-        # 边长完整性/正性（ring_forward_edges 内部抛错）
-        self.cfg.ring_forward_edges(mv.track)
+        # 边长完整性/正性（track_forward_edges 内部抛错）
+        self.cfg.track_forward_edges(mv.track)
         positions = td.positions
         if mv.start not in positions:
             raise ModelConfigError(
@@ -297,7 +297,7 @@ class SimulationEngine:
             raise ModelConfigError(
                 f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 from 的任何一个候选位 "
                 f"{pickup_list}；位置：{list(positions)}")
-        for a, b, _l in self.cfg.ring_forward_edges(mv.track):
+        for a, b, _l in self.cfg.track_forward_edges(mv.track):
             seg = self.cfg.segment_key(mv.track, a, b)
             if seg in self._caps_base:
                 raise ModelConfigError(f"{label}: 段键 {seg!r} 与资源键冲突")
@@ -369,7 +369,7 @@ class SimulationEngine:
         if members is not None:
             return max(self._track_worst_move(m) for m in members)
         mv = self.cfg.movers[mover]
-        total_m = sum(l for _a, _b, l in self.cfg.ring_forward_edges(mv.track))
+        total_m = sum(l for _a, _b, l in self.cfg.track_forward_edges(mv.track))
         return total_m / (mv.speed * 3600.0)
 
     def _worst_move_h(self, step) -> float:
@@ -678,8 +678,14 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     # 轨道移动（move 步）
     # ------------------------------------------------------------------
-    def _clockwise_edges(self, mover: str, to: str) -> list:
-        """固定顺时针单圈内：从移动体当前位沿 positions 前向走到 to。start==to 返回 []。"""
+    def _route_edges(self, mover: str, to: str) -> list:
+        """从移动体当前位走到 to 的段序列 [(a, b, 米), ...]；start==to 返回 []。
+
+        - `ring`：**单向绕圈**（固定沿 positions 前向走，至多一圈，会绕回起点那条闭环边）。
+          跑道型循环流水线的语义就是单向，不能抄近路往回。
+        - `path`：**直线轨，可往返** —— 目标在右边就向右走、在左边就向左走，
+          走到端点为止（没有闭环边）。龙门吊轨就是这种。
+        """
         mv = self.cfg.movers[mover]
         td = self.cfg.tracks[mv.track]
         positions = td.positions
@@ -687,6 +693,14 @@ class SimulationEngine:
         i, j = positions.index(cur), positions.index(to)
         if i == j:
             return []
+        if td.kind == "path":
+            if i < j:   # 向右
+                return [(positions[k], positions[k + 1],
+                         float(td.edges[f"{positions[k]}-{positions[k + 1]}"]))
+                        for k in range(i, j)]
+            return [(positions[k], positions[k - 1],   # 向左
+                     float(td.edges[f"{positions[k - 1]}-{positions[k]}"]))
+                    for k in range(i, j, -1)]
         out, n = [], len(positions)
         while i != j:
             b = positions[(i + 1) % n]
@@ -819,7 +833,7 @@ class SimulationEngine:
         speed_h = mv.speed * 3600.0  # 米/小时
         for rec_name, leg_to in legs:
             t_leg = env.now
-            leg_edges = self._clockwise_edges(mv_name, leg_to)
+            leg_edges = self._route_edges(mv_name, leg_to)
             for a, b, length_m in leg_edges:
                 ek = self.cfg.segment_key(mv.track, a, b)
                 collector.on_wait_start(ek, beam, rec_name, env.now)
