@@ -44,8 +44,8 @@ debug = true
 # ---- 可靠性故障（可选）：{资源键: [平均无故障小时, 平均修复小时]} ----
 # 启用后该资源会随机停机，进行中的工序不打断
 # ---- 自定义资源：键名=工序里 acquire/hold/release 的代号 ----
-resources.rebar_crew = 1
 resources.jig = 1
+resources.rebar_crew = 1
 resources.xfer_car_head = 1
 resources.xfer_car_tail = 1
 resources.sto1 = 1

@@ -132,6 +132,17 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 	if not per_site:
 		_ensure_extra(s, warnings, "curing_shed")
 	_ensure_extra(s, warnings, "rebar_crew")
+	# 锁序：把 jig 排到 rebar_crew 前面。`rebar_bind` 的 acquire 是**按锁序**发起的，
+	# 胎架在前就意味着"先占住胎架这个位置、再叫班组" —— 班组只在真正作业时才被占用。
+	# 反过来（班组在前）会出现"占着班组干等胎架"：实测 B32-004 从 46.6h 占到 152.98h，
+	# 其中 90 小时是空转，报表里看着像一直在绑扎。
+	# 锁序 = 资源注册顺序；只对台车模型做（老式链要逐行对齐 demo_ring，不动）。
+	if layout.mover_pools.has("pallet") and s.extra_resources.has("jig"):
+		var reordered: Dictionary = {"jig": s.extra_resources["jig"]}
+		for k in s.extra_resources:
+			if str(k) != "jig":
+				reordered[k] = s.extra_resources[k]
+		s.extra_resources = reordered
 	# 移动体也用布局里给的名字（否则报表/图例里只有 p1/p2/g1 这种内部 id）
 	for m in layout.movers:
 		var mid := str((m as Dictionary).get("id", ""))
