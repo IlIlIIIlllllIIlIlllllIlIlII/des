@@ -463,19 +463,21 @@ func _build_beam_rows() -> void:
 		row.add_theme_constant_override("separation", 0)
 		var head := Label.new()
 		head.text = id
-		head.add_theme_font_size_override("font_size", 12)
+		head.add_theme_font_size_override("font_size", 14)
 		head.add_theme_color_override("font_color", _beam_color(id))
 		row.add_child(head)
 		var line := HBoxContainer.new()
-		line.add_theme_constant_override("separation", 4)
+		line.add_theme_constant_override("separation", 8)
 		var step_lbl := Label.new()
 		step_lbl.text = "—"
-		step_lbl.add_theme_font_size_override("font_size", 11)
-		step_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		step_lbl.clip_text = true
+		step_lbl.add_theme_font_size_override("font_size", 13)
+		# 文字紧挨进度条：标签只占它自己的宽度，**进度条吃掉剩下的空间**。
+		# （反过来让标签 EXPAND 会把条推到最右边，中间留一大片空白）
+		step_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 		line.add_child(step_lbl)
 		var bar := ProgressBar.new()
-		bar.custom_minimum_size = Vector2(80, 12)
+		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.custom_minimum_size = Vector2(60, 14)
 		bar.max_value = 1.0
 		bar.show_percentage = false
 		line.add_child(bar)
@@ -492,18 +494,21 @@ func _update_beam_rows() -> void:
 		var iv := _doc.current_step(id, _rc.h)
 		var step_lbl := r["step"] as Label
 		var bar := r["bar"] as ProgressBar
-		if iv.is_empty():
+		# **排队优先于工序进度**：后端 StepRecord.start 记的是"发起请求的时刻"（**含等待**），
+		# 于是等班组的梁，它的 rebar_bind 区间从 0 就开始、与正在绑扎的梁完全重叠 ——
+		# 不先判排队，面板会把 8 片梁全显示成"绑扎 xx%"（实测如此）。
+		# 排队事件自带 step 名，与当前工序对得上才算"卡在这一步上等"。
+		var w: Dictionary = _rc.waiting.get(id, {}) as Dictionary
+		var queued := not w.is_empty() and (iv.is_empty() or str(iv.get("step", "")) == str(w.get("step", "")))
+		if queued:
+			step_lbl.text = "等「%s」" % _doc.res_label(str(w.get("resource", "")))
+			bar.value = 0.0
+		elif iv.is_empty():
 			var shipped := _beam_shipped(id)
 			if shipped > 0.0 and _rc.h >= shipped:
 				step_lbl.text = "已装车（%.0f h）" % shipped
 			elif _beam_produced(id) > 0.0 and _rc.h >= _beam_produced(id):
 				step_lbl.text = "在存梁区等架梁"
-			elif _rc.waiting.has(id):
-				# 排队中（"等台座"实测能长达 87h）。这段在 trace 里不构成工序区间，
-				# 不显示出来就会看到一整片"—"，像梁又悬空了。
-				step_lbl.text = "等「%s」" % _doc.res_label(str(_rc.waiting[id]))
-				bar.value = 0.0
-				continue
 			else:
 				step_lbl.text = "—"
 			bar.value = 1.0

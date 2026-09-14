@@ -113,7 +113,8 @@ func _apply(e: Dictionary) -> void:
 		"beam_shipped":
 			_beam(str(e.get("beam", "")))["shipped"] = float(e.get("t", 0.0))
 		"wait_queued":
-			waiting[str(e.get("beam", ""))] = str(e.get("resource", ""))
+			waiting[str(e.get("beam", ""))] = {
+				"resource": str(e.get("resource", "")), "step": str(e.get("step", ""))}
 		"wait_served":
 			waiting.erase(str(e.get("beam", "")))
 		_:
