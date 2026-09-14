@@ -22,6 +22,11 @@ var _pos_cache: Dictionary = {}
 ## 持有次数：res -> {beam: 次数}（同一根梁同一时刻可能先放后取）
 var _hold: Dictionary = {}
 
+## 正在排队的梁：beam -> 资源键（wait_queued 记入、wait_served 消掉）。
+## 面板要用它显示"在等什么" —— 否则"等台座"这段（实测可长达 87h）会显示成空白，
+## 看起来就像"梁又悬空了"。
+var waiting: Dictionary = {}
+
 var _i := 0
 
 
@@ -39,6 +44,7 @@ func _reset() -> void:
 	_i = 0
 	slots.clear()
 	beams.clear()
+	waiting.clear()
 	_pos_cache.clear()
 	_hold.clear()
 	for k in doc.resources:
@@ -106,8 +112,12 @@ func _apply(e: Dictionary) -> void:
 			_beam(str(e.get("beam", "")))["produced"] = float(e.get("t", 0.0))
 		"beam_shipped":
 			_beam(str(e.get("beam", "")))["shipped"] = float(e.get("t", 0.0))
+		"wait_queued":
+			waiting[str(e.get("beam", ""))] = str(e.get("resource", ""))
+		"wait_served":
+			waiting.erase(str(e.get("beam", "")))
 		_:
-			pass  # wait_queued / wait_served：当前只做数据，不改变状态
+			pass
 
 
 func _beam(id: String) -> Dictionary:

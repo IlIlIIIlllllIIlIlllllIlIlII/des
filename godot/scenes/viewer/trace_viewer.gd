@@ -152,8 +152,13 @@ func _build_ui() -> void:
 	sv.add_child(t)
 	_beam_box = VBoxContainer.new()
 	_beam_box.add_theme_constant_override("separation", 2)
+	# ScrollContainer 默认只把子节点撑到**最小宽度**，不撑满可视宽度 ——
+	# 那样每行会被压成"进度条 80px + 工序文字剩 4px"，文字全被 clip_text 裁掉
+	# （用户看到的就是每行只有一个色块加一个小点）。关掉横向滚动即可让它撑满。
+	_beam_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.add_child(_beam_box)
 	sv.add_child(scroll)
 
@@ -493,11 +498,17 @@ func _update_beam_rows() -> void:
 				step_lbl.text = "已装车（%.0f h）" % shipped
 			elif _beam_produced(id) > 0.0 and _rc.h >= _beam_produced(id):
 				step_lbl.text = "在存梁区等架梁"
+			elif _rc.waiting.has(id):
+				# 排队中（"等台座"实测能长达 87h）。这段在 trace 里不构成工序区间，
+				# 不显示出来就会看到一整片"—"，像梁又悬空了。
+				step_lbl.text = "等「%s」" % _doc.res_label(str(_rc.waiting[id]))
+				bar.value = 0.0
+				continue
 			else:
 				step_lbl.text = "—"
 			bar.value = 1.0
 		else:
-			step_lbl.text = "%s  %.0f%%" % [_clean_step(str(iv["step"])), _doc.step_progress(id, _rc.h) * 100.0]
+			step_lbl.text = "%s  %.0f%%" % [_step_cn(str(iv["step"])), _doc.step_progress(id, _rc.h) * 100.0]
 			bar.value = _doc.step_progress(id, _rc.h)
 
 
@@ -511,6 +522,29 @@ func _beam_shipped(id: String) -> float:
 
 func _clean_step(s: String) -> String:
 	return s.split("@", true, 1)[0] if s.contains("@") else s
+
+
+## 兜底模板里的步骤名 → 中文（只在面板上显示；AI 生成的其它名字原样显示）
+const STEP_CN := {
+	"bind_top": "绑顶板", "bind_bottom": "绑底腹板", "rebar_bind": "绑扎",
+	"hold_jigs": "上胎架", "release_jigs": "下胎架",
+	"mount_pallet": "登车", "pallet_to_form": "台座就位", "pallet_to_cure": "转养护棚",
+	"formwork": "装模", "pour": "浇筑", "wait_initial": "初凝", "strip": "拆模",
+	"release_form": "拆模完", "cure": "蒸养", "tension": "张拉", "grout": "压浆",
+	"leave_cure": "出养护棚", "move": "移梁入存梁", "place_storage": "落存梁位",
+	"wait_install": "等架梁", "leave_storage": "出存梁区", "to_truck": "装车",
+	"xfer_tail": "尾端换向", "xfer_head": "头端换向",
+	"rebar_parallel": "绑扎(并行)",
+}
+
+
+func _step_cn(s: String) -> String:
+	var base := _clean_step(s)
+	var cn := str(STEP_CN.get(base, ""))
+	if cn == "":
+		return base
+	# 空驶腿（move 步里"去取件点"那一段）单独标出来，否则看不出在跑空车
+	return cn + "·空驶" if s.contains("@") else cn
 
 
 func _beam_color(id: String) -> Color:
