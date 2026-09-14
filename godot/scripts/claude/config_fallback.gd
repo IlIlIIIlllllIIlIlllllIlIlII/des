@@ -469,13 +469,9 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 		wi.name = "wait_install"
 		wi.wait_until = "install"
 		steps.append(wi)
-	var ls := RouteStep.new()
-	ls.name = "leave_storage"
-	if use_slots:
-		ls.release_slot = true         # 架梁放行：这才腾出存梁位
-	else:
-		ls.release = ["storage"]
-	steps.append(ls)
+	# 装车**在前**、腾存梁位**在后**：龙门吊把梁吊走的那一刻梁还在存梁位上，
+	# 先放位会让梁在"等龙门吊过来"的这段时间里**手里什么都没有**（实测 B32-002 有 0.1h 空档，
+	# 被 tests/test_no_floating.py 的不变量抓出来）。
 	if gantry_id != "" and has_truck and has_storage:
 		if use_slots:
 			# 梁在哪个存梁位是运行时才知道的 → 不写 from（从龙门吊当前位置出发；
@@ -486,6 +482,13 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 			steps.append(tt)
 		else:
 			steps.append(_move_step("to_truck", storage_id, truck_id))
+	var ls := RouteStep.new()
+	ls.name = "leave_storage"
+	if use_slots:
+		ls.release_slot = true         # 吊走了：这才腾出存梁位
+	else:
+		ls.release = ["storage"]
+	steps.append(ls)
 	return steps
 
 

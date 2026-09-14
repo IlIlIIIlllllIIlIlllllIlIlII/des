@@ -178,6 +178,11 @@ release_at = 'end'
 wait_until = 'install'
 
 [[routes.B32]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'g1', to = 'tru' }
+
+[[routes.B32]]
 name = 'leave_storage'
 process_time = 0.0
 acquire = []
@@ -185,11 +190,6 @@ hold = []
 release = []
 release_at = 'end'
 release_slot = true
-
-[[routes.B32]]
-name = 'to_truck'
-process_time = 0
-move = { mover = 'g1', to = 'tru' }
 
 
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
