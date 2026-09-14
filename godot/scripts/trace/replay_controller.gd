@@ -13,14 +13,15 @@ extends RefCounted
 var doc: TraceDoc
 var h := 0.0
 
-## 资源占用：res -> Array[String]（长度 = cap，"" 表示空位）
-var slots: Dictionary = {}
+## 资源占用（唯一事实来源）：res -> {beam: 持有次数}。
+## 用**计数**而不是"cap 长度的格子数组"：同一根梁在同一时刻可能对同一资源
+## 先释放又获取（零时长 move），也可能两片梁在同一瞬间交接（一片刚放、另一片立刻拿）——
+## 格子数组对这两种情况不能同时正确（格满就丢人 / 先放后取会把刚拿到的格又清掉）。
+var _hold: Dictionary = {}
 ## 梁状态：id -> {step, step_start(INF 表示进行中), step_end, produced, shipped, last_t}
 var beams: Dictionary = {}
 ## 移动体位置缓存（按 (mover, t) 惰性算，_apply_until 时整体失效）
 var _pos_cache: Dictionary = {}
-## 持有次数：res -> {beam: 次数}（同一根梁同一时刻可能先放后取）
-var _hold: Dictionary = {}
 
 ## 正在排队的梁：beam -> 资源键（wait_queued 记入、wait_served 消掉）。
 ## 面板要用它显示"在等什么" —— 否则"等台座"这段（实测可长达 87h）会显示成空白，
@@ -42,19 +43,10 @@ func _init(p_doc: TraceDoc) -> void:
 func _reset() -> void:
 	h = 0.0
 	_i = 0
-	slots.clear()
 	beams.clear()
 	waiting.clear()
 	_pos_cache.clear()
 	_hold.clear()
-	for k in doc.resources:
-		var key := str(k)
-		if doc.is_segment(key):
-			continue   # 段不占槽位（行程走 mover_segs）
-		var arr: Array = []
-		arr.resize(doc.res_cap(key))
-		arr.fill("")
-		slots[key] = arr
 
 
 func seek(t: float) -> void:
@@ -75,22 +67,15 @@ func at_end() -> bool:
 func _apply_until(t: float) -> void:
 	h = maxf(h, t)
 	_pos_cache.clear()
-	# 走 doc.replay_order（同 t 时 occ_release 在前），不是 events 的原始顺序 ——
-	# 见 TraceDoc.replay_order 的注释：cap-1 资源同一瞬间交接时，原始顺序会错格。
-	var order: Array = doc.replay_order if not doc.replay_order.is_empty() else _fallback_order()
-	while _i < order.size():
-		var e := doc.events[int(order[_i])] as Dictionary
+	# 按 trace 的原始顺序重放。占用用**计数**记账（见 _hold），
+	# 所以"同刻交接"和"同片梁同刻先放后取"两种顺序都能得到正确结果，
+	# 不需要（也不能）在这里对同刻事件重排队。
+	while _i < doc.events.size():
+		var e := doc.events[_i] as Dictionary
 		if float(e.get("t", 0.0)) > h:
 			break
 		_i += 1
 		_apply(e)
-
-
-func _fallback_order() -> Array:
-	var out: Array = []
-	for i in doc.events.size():
-		out.append(i)
-	return out
 
 
 func _apply(e: Dictionary) -> void:
@@ -140,12 +125,8 @@ func _on_acquire(res: String, beam: String, t: float) -> void:
 	# 按"持有次数"记账：同一根梁在同一时刻可能对同一资源先 release 再 acquire
 	# （并行子路线交接，见下），只按梁号清格位会把刚取到的格又清掉。
 	var m: Dictionary = _hold.get(res, {})
-	var n := int(m.get(beam, 0)) + 1
-	m[beam] = n
+	m[beam] = int(m.get(beam, 0)) + 1
 	_hold[res] = m
-	if n > 1:
-		return   # 已经在格位里了
-	_place_in_slot(res, beam)
 
 
 func _on_release(res: String, beam: String, t: float) -> void:
@@ -155,37 +136,20 @@ func _on_release(res: String, beam: String, t: float) -> void:
 	var n := int(m.get(beam, 0)) - 1
 	if n > 0:
 		m[beam] = n
-		_hold[res] = m
-		return
-	m.erase(beam)
+	else:
+		m.erase(beam)
 	_hold[res] = m
-	var arr: Array = slots.get(res, [])
-	for i in arr.size():
-		if str(arr[i]) == beam:
-			arr[i] = ""
-			slots[res] = arr
-			return
-
-
-func _place_in_slot(res: String, beam: String) -> void:
-	var arr: Array = slots.get(res, [])
-	for i in arr.size():
-		if str(arr[i]) == "":
-			arr[i] = beam
-			slots[res] = arr
-			return
 
 
 # ---------------------------------------------------------------------------
 # 查询（绘制用）
 # ---------------------------------------------------------------------------
 
-## 该梁当前所在的资源（第一个命中的占用槽）
+## 该梁当前占用的资源
 func beam_resources(beam: String) -> Array:
 	var out: Array = []
-	for k in slots:
-		var arr: Array = slots[k]
-		if arr.has(beam):
+	for k in _hold:
+		if (_hold[k] as Dictionary).has(beam):
 			out.append(str(k))
 	return out
 
@@ -210,9 +174,8 @@ func current_step(beam: String, t: float) -> Dictionary:
 ## 该资源在时刻 t 被哪些梁占用
 func res_occupants(res: String) -> Array:
 	var out: Array = []
-	for b in (slots.get(res, []) as Array):
-		if str(b) != "":
-			out.append(str(b))
+	for b in (_hold.get(res, {}) as Dictionary):
+		out.append(str(b))
 	return out
 
 
@@ -229,11 +192,9 @@ func mover_at(mover: String, t: float) -> Dictionary:
 ## 当前被占用的资源集合（绘制高亮用）
 func busy_resources() -> Dictionary:
 	var out := {}
-	for k in slots:
-		for b in (slots[k] as Array):
-			if str(b) != "":
-				out[str(k)] = true
-				break
+	for k in _hold:
+		if not (_hold[k] as Dictionary).is_empty():
+			out[str(k)] = true
 	return out
 
 
