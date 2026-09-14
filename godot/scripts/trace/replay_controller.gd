@@ -69,12 +69,22 @@ func at_end() -> bool:
 func _apply_until(t: float) -> void:
 	h = maxf(h, t)
 	_pos_cache.clear()
-	while _i < doc.events.size():
-		var e := doc.events[_i] as Dictionary
+	# 走 doc.replay_order（同 t 时 occ_release 在前），不是 events 的原始顺序 ——
+	# 见 TraceDoc.replay_order 的注释：cap-1 资源同一瞬间交接时，原始顺序会错格。
+	var order: Array = doc.replay_order if not doc.replay_order.is_empty() else _fallback_order()
+	while _i < order.size():
+		var e := doc.events[int(order[_i])] as Dictionary
 		if float(e.get("t", 0.0)) > h:
 			break
 		_i += 1
 		_apply(e)
+
+
+func _fallback_order() -> Array:
+	var out: Array = []
+	for i in doc.events.size():
+		out.append(i)
+	return out
 
 
 func _apply(e: Dictionary) -> void:

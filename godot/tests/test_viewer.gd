@@ -84,23 +84,26 @@ func _initialize() -> void:
 				lit += 1
 	_expect(lit > 0, "有站点格位被点亮（%d）" % lit)
 
-	# 移动体沿物理轨道定位：位置必须落在轨道上（或在"吊具横摆"段内）
+	# 移动体沿物理轨道定位：位置必须落在轨道上。
+	# 直接取每段行程的**中点**检查（台车单步常常只有几分钟，按整点采样碰不上）
 	var doc: TraceDoc = v.get("_doc")
 	var off_rail := 0
 	var checked := 0
-	for t in range(0, 960):
-		for mv in doc.movers:
-			var info := rc.mover_at(str(mv), float(t))
+	for mv in doc.movers:
+		var kind := "gantry" if str(doc.mover_track(str(mv))).contains("gan") else "pallet"
+		if kind != "pallet":
+			continue   # 龙门吊去存梁台座时末段是"吊具横摆"（本就离开轨道）
+		for s0 in (doc.mover_segs.get(str(mv), []) as Array):
+			var s := s0 as Dictionary
+			var mid := (float(s["t_in"]) + float(s["t_out"])) * 0.5
+			var info := rc.mover_at(str(mv), mid)
 			if str(info["to"]) == "":
 				continue
-			var kind := "gantry" if str(doc.mover_track(str(mv))).contains("gan") else "pallet"
-			if kind != "pallet":
-				continue   # 龙门吊去存梁台座时末段是"吊具横摆"（本就离开轨道）
 			checked += 1
 			var p := rp.point_at(str(info["from"]), str(info["to"]), float(info["u"]), kind)
 			if RailPath.dist_to_rails(layout, p) > 0.5:
 				off_rail += 1
-	_expect(checked > 0, "时间轴上有移动体在行进（%d 个采样）" % checked)
+	_expect(checked > 0, "时间轴上有移动体在行进（%d 段行程采样）" % checked)
 	_expect(off_rail == 0, "台车位置始终落在轨道上（偏移 %d 次）" % off_rail)
 
 	# 拖动进度条 → 直接跳转（回归：曾因多余的"拖动中"守卫导致拖不动）

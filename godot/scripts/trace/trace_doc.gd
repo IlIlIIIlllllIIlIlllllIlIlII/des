@@ -20,6 +20,12 @@ var step_intervals: Dictionary = {}
 ## 同样要全量预建：增量重放时"正在走的那一段"还没有 release 事件，
 ## 拿不到 t_out 就没法内插，画面会卡在段起点。
 var mover_segs: Dictionary = {}
+## 回放顺序（events 的下标数组）：同一时刻把 occ_release 排在 occ_acquire **之前**。
+## 后端 _EVENT_ORDER 是"先 acquire 后 release"，这对 cap-1 资源的**同一瞬间交接**
+## （一片梁刚放掉、另一片梁立刻拿到）会让回放的格子错乱 —— acquire 撞上还没释放的格子，
+## 找不到空位就被丢掉，紧接着的 release 又把格子清空 → 明明有人占着却显示空。
+## SimPy 的真实语义是"先释放才可能被授予"，所以回放按 release→acquire 的顺序重放。
+var replay_order: Array = []
 
 
 static func load_file(p: String) -> TraceDoc:
@@ -53,6 +59,26 @@ func ingest(d: Dictionary) -> void:
 		horizon_h = maxf(horizon_h, float((e0 as Dictionary).get("t", 0.0)))
 	_build_step_intervals()
 	_build_mover_segs()
+	_build_replay_order()
+
+
+## 回放顺序：按 (t, occ_release 优先, 原下标) 稳定排序。
+## 见成员注释：同 t 的 acquire/release 交接，回放要按"先释放后获取"重放才不会错格。
+func _build_replay_order() -> void:
+	var idx: Array = []
+	for i in events.size():
+		idx.append(i)
+	idx.sort_custom(func(a, b):
+		var ta := float((events[a] as Dictionary).get("t", 0.0))
+		var tb := float((events[b] as Dictionary).get("t", 0.0))
+		if ta != tb:
+			return ta < tb
+		var ra := 0 if str((events[a] as Dictionary).get("type", "")) == "occ_release" else 1
+		var rb := 0 if str((events[b] as Dictionary).get("type", "")) == "occ_release" else 1
+		if ra != rb:
+			return ra < rb
+		return int(a) < int(b))
+	replay_order = idx
 
 
 ## 按 t 稳定排序（同 t 保持后端给的顺序）。

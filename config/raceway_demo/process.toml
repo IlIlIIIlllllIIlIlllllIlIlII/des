@@ -207,7 +207,7 @@ move = { mover = 'g1', to = 'tru' }
 [[parallel.B32.bind_top]]
 name = 'bind_top'
 process_time = [10.0, 12.0, 14.0]
-acquire = ['jig', 'rebar_crew']
+acquire = ['rebar_crew']
 hold = []
 release = []
 release_at = 'end'
@@ -215,7 +215,7 @@ release_at = 'end'
 [[parallel.B32.bind_bottom]]
 name = 'bind_bottom'
 process_time = [12.0, 16.0, 20.0]
-acquire = ['jig', 'rebar_crew']
+acquire = ['rebar_crew']
 hold = []
 release = []
 release_at = 'end'

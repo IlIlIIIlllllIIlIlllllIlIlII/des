@@ -206,7 +206,8 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 
 	# 并行子路线
 	if has_jigs:
-		cfg.parallel["B32"] = _build_parallel(layout)
+		# 台车模型：子步不占胎架（交给 hold_jigs，避免绑完被抢走）；老式链保持原样
+		cfg.parallel["B32"] = _build_parallel(layout, not has_pallet)
 
 	# 轨道（v2：layout.tracks[] 多条）
 	for t in layout.tracks:
@@ -577,16 +578,22 @@ static func _gantry_id(layout: YardLayout) -> String:
 	return ""
 
 
-static func _build_parallel(layout: YardLayout) -> Dictionary:
+## 并行绑扎子路线。include_jig=false（台车模型）时子步只占钢筋班组：
+## 子路线结束必须把手里的资源全放掉（后端 require_empty_at_end 的硬约束），
+## 胎架若在这里占，绑完就会被放掉，紧接着的 hold_jigs 变成"重新申请"——
+## 同一瞬间被别的梁按 FIFO 抢走，这台梁就丢了位子（实测 B32-001 悬空 11.5h）。
+## 台车模型里胎架统一交给 fork 之后的 hold_jigs 一次性占住。
+## 老式工序链保持原样（要逐行对齐 config/demo_ring/process.toml）。
+static func _build_parallel(layout: YardLayout, include_jig := true) -> Dictionary:
 	var sub := {}
 	var top := RouteStep.new()
 	top.name = "bind_top"
 	top.process_time = [10.0, 12.0, 14.0]
-	top.acquire = ["jig", "rebar_crew"]
+	top.acquire.assign(["jig", "rebar_crew"] if include_jig else ["rebar_crew"])
 	var bottom := RouteStep.new()
 	bottom.name = "bind_bottom"
 	bottom.process_time = [12.0, 16.0, 20.0]
-	bottom.acquire = ["jig", "rebar_crew"]
+	bottom.acquire.assign(["jig", "rebar_crew"] if include_jig else ["rebar_crew"])
 	sub["bind_top"] = [top]
 	sub["bind_bottom"] = [bottom]
 	return sub
