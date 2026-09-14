@@ -27,8 +27,13 @@ var _res_groups: Dictionary = {}   # 工序资源键 -> Array[StationDef]（不�
 var _band_res: Array = []          # 布局里没有对应站点的工序资源（张拉/压浆/横移台车…）
 var _slot_map: Dictionary = {}     # 站点 id -> Array[String]：该站点各格里的梁（内层类共享此引用）
 var _band_y := 0.0                 # 设备带的 y（按内容包围盒动态放）
+## 动作慢放：有移动体在走时把播放速度压到 SLOW_MOVE_SPEED，看得见它走。
+## 一次移动只有几分钟（相对几百小时的时间轴），不压就完全是"瞬移"。
+const SLOW_MOVE_SPEED := 0.05
+
 var _playing := false
 var _speed := 1.0
+var _slow_moves := true
 var _beam_rows: Dictionary = {}
 var _beam_colors: Dictionary = {}
 
@@ -87,6 +92,12 @@ func _build_ui() -> void:
 	bar.add_child(_speed_opt)
 	bar.add_child(_make_button("回到起点", func(): _seek(0.0)))
 	bar.add_child(_make_button("⏭ 下一个动作", _on_jump_next))
+	var slow := CheckBox.new()
+	slow.text = "动作慢放"
+	slow.button_pressed = _slow_moves
+	slow.tooltip_text = "有移动体在走时把播放速度压到 0.05×（否则一次走行只占几分钟，看着像瞬移）"
+	slow.toggled.connect(func(on: bool): _slow_moves = on)
+	bar.add_child(slow)
 	bar.add_child(_make_button("载入 trace", _on_open_trace))
 	bar.add_child(_make_button("载入 layout", _on_open_layout))
 	_time_lbl = Label.new()
@@ -391,7 +402,13 @@ func _seek(t: float) -> void:
 
 func _process(delta: float) -> void:
 	if _playing and _rc != null:
-		_rc.play(delta, _speed)
+		# 动作慢放：一次移动只占 0.0x 小时（龙门吊一趟 ~150m / 0.5 m·s⁻¹ ≈ 5 分钟），
+		# 而时间轴动辄几百小时 —— 按选定倍速播就是"瞬移"。所以**有移动体在走时把速度压下来**
+		# （等待快进、动作慢放），走完立刻恢复，否则整条时间轴会播不完。
+		var sp := _speed
+		if _slow_moves and not _rc.moving_movers().is_empty():
+			sp = minf(_speed, SLOW_MOVE_SPEED)
+		_rc.play(delta, sp)
 		if _rc.at_end():
 			_playing = false
 			_play_btn.text = "▶ 播放"
