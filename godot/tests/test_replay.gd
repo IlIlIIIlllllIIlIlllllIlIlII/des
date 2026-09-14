@@ -73,22 +73,39 @@ func _test_real(doc: TraceDoc) -> void:
 	var occ := rc.res_occupants("bed")
 	_expect(occ.size() > 0, "t=300 制梁台座有梁占位，实际 %d" % occ.size())
 
-	# 移动体插值：找一个它确实在走的时刻
-	var found := false
-	for t in range(0, 960, 1):
-		var p := rc.mover_at("g1", float(t))
-		if str(p["to"]) != "":
-			# 位置必须落在这条轨道的相邻节点上
-			var pos := doc.track_positions(doc.mover_track("g1"))
+	# 移动体行程：**每段都必须闭合**（t_out 有限）且**首尾相接**（上一段终点 == 下一段起点）。
+	# 曾经用"单条目"做 (段键|梁) 的配对，同一片梁对同一段键连续取两次时会覆盖前一次 →
+	# 前一段永远拿不到 t_out → 位置卡在那段的起点（实测龙门吊"卡在 2#养护棚"不动）。
+	for mv in doc.movers:
+		var prev := doc.mover_start(str(mv))
+		var segs: Array = doc.mover_segs.get(str(mv), [])
+		_expect(not segs.is_empty(), "%s 有行程段" % str(mv))
+		for s0 in segs:
+			var s := s0 as Dictionary
+			_expect(is_finite(float(s["t_out"])), "%s 的段 %s→%s 已闭合" % [mv, s["a"], s["b"]])
+			_expect(float(s["t_out"]) >= float(s["t_in"]), "%s 段时间非负" % str(mv))
+			_expect(str(s["a"]) == prev, "%s 段首尾相接（起点 %s，应为上一段终点 %s）"
+				% [str(mv), str(s["a"]), prev])
+			prev = str(s["b"])
+
+	# 行进中的位置必须落在该轨道的**相邻**节点上（环轨单向、直线轨可双向）
+	var moving := 0
+	var tn := 0.0
+	while tn <= doc.horizon_h:
+		for mv2 in doc.movers:
+			var p := rc.mover_at(str(mv2), tn)
+			if str(p["to"]) == "":
+				continue
+			moving += 1
+			var pos := doc.track_positions(doc.mover_track(str(mv2)))
 			var i := pos.find(str(p["from"]))
-			_expect(i >= 0, "g1 起点 %s 在龙门吊轨 positions 内" % str(p["from"]))
-			if i >= 0:
-				_expect(str(pos[(i + 1) % pos.size()]) == str(p["to"]),
-					"g1 沿 positions 正向走：%s → %s" % [str(p["from"]), str(p["to"])])
+			var j := pos.find(str(p["to"]))
+			_expect(i >= 0 and j >= 0, "%s 段两端都在 positions 内" % str(mv2))
+			_expect((i + 1) % pos.size() == j or (j + 1) % pos.size() == i,
+				"%s 沿轨道相邻走：%s → %s" % [str(mv2), str(p["from"]), str(p["to"])])
 			_expect(float(p["u"]) >= 0.0 and float(p["u"]) <= 1.0, "插值系数 0..1")
-			found = true
-			break
-	_expect(found, "能在时间轴上找到 g1 正在行进的时刻")
+		tn += 1.0
+	_expect(moving > 0, "时间轴上有移动体在行进（%d 个采样）" % moving)
 
 	# seek 与逐步播放一致（同一个时刻状态必须相同）
 	var a := ReplayController.new(doc)

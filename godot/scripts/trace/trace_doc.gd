@@ -82,7 +82,12 @@ func _build_mover_segs() -> void:
 	for mv in movers:
 		mover_segs[str(mv)] = []
 	var beam_mover: Dictionary = {}
-	var open: Dictionary = {}   # "res|beam" -> {mover, idx}
+	# "res|beam" -> **队列**（不是单条目）：同一根梁可以对同一段键连续取两次
+	# （空驶腿最后一段还没释放，载运腿的第一段又是同一个键 —— 尤其直线轨的段键与方向无关，
+	#  来回走都落到同一个键上）。取-放是 FIFO 的（采集端也按 FIFO 配对），
+	# 用单条目会在第二次取时覆盖第一次，导致前一段永远拿不到 t_out、
+	# 移动体的位置就永远停在它的起点（实测龙门吊"卡在 2#养护棚"）。
+	var open: Dictionary = {}   # "res|beam" -> Array[{mover, idx}]
 	for e0 in events:
 		var e := e0 as Dictionary
 		var ty := str(e.get("type", ""))
@@ -99,28 +104,44 @@ func _build_mover_segs() -> void:
 				var lst: Array = mover_segs[mv]
 				var ends := segment_ends(res)
 				lst.append({"a": ends[0], "b": ends[1], "t_in": t, "t_out": INF})
-				open["%s|%s" % [res, beam]] = {"mover": mv, "idx": lst.size() - 1}
+				var key0 := "%s|%s" % [res, beam]
+				var q0: Array = open.get(key0, [])
+				q0.append({"mover": mv, "idx": lst.size() - 1})
+				open[key0] = q0
 		elif ty == "occ_release":
 			if is_mover(res):
 				beam_mover.erase(beam)
 			elif is_segment(res):
 				var key := "%s|%s" % [res, beam]
-				var o = open.get(key)
-				if o == null:
+				var q: Array = open.get(key, [])
+				if q.is_empty():
 					continue
-				open.erase(key)
-				var od := o as Dictionary
+				var od := q.pop_front() as Dictionary   # 关**最早**那次取的
+				open[key] = q
 				var lst2: Array = mover_segs.get(str(od["mover"]), [])
 				var idx := int(od["idx"])
 				if idx >= 0 and idx < lst2.size():
 					(lst2[idx] as Dictionary)["t_out"] = t
 	# 未闭合的（trace 截断）补到时间轴末尾，否则该段永远"在进行中"
 	for key2 in open:
-		var od2 := open[key2] as Dictionary
-		var lst3: Array = mover_segs.get(str(od2["mover"]), [])
-		var i2 := int(od2["idx"])
-		if i2 >= 0 and i2 < lst3.size():
-			(lst3[i2] as Dictionary)["t_out"] = horizon_h
+		for od2 in (open[key2] as Array):
+			var odd := od2 as Dictionary
+			var lst3: Array = mover_segs.get(str(odd["mover"]), [])
+			var i2 := int(odd["idx"])
+			if i2 >= 0 and i2 < lst3.size():
+				(lst3[i2] as Dictionary)["t_out"] = horizon_h
+	# 还原走向：直线轨（kind='path'）的段键**与方向无关**（同一条物理段的两向必须互斥），
+	# 所以键里给出的 (a, b) 是规范序、不含实际走向 —— 不还原的话插值会朝反方向画。
+	# 依据：移动体是连续走的，**这一段的起点 == 上一段的终点**。
+	for mv2 in mover_segs:
+		var prev := mover_start(str(mv2))
+		for s1 in (mover_segs[mv2] as Array):
+			var sm := s1 as Dictionary
+			if str(sm["b"]) == prev and str(sm["a"]) != prev:
+				var tmp = sm["a"]
+				sm["a"] = sm["b"]
+				sm["b"] = tmp
+			prev = str(sm["b"])
 
 
 ## 移动体在 t 时刻的位置：{from, to, u}
