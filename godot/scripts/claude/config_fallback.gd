@@ -204,10 +204,9 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 		cfg.routes["B32"] = _build_route(layout, nmap, has_jigs, has_rebar, has_storage,
 			has_truck, has_curing, has_mover, warnings)
 
-	# 并行子路线
-	if has_jigs:
-		# 台车模型：子步不占胎架（交给 hold_jigs，避免绑完被抢走）；老式链保持原样
-		cfg.parallel["B32"] = _build_parallel(layout, not has_pallet)
+	# 并行子路线（只有老式链用；台车模型不分叉 —— 见 _build_pallet_route 里"绑扎"的说明）
+	if has_jigs and not has_pallet:
+		cfg.parallel["B32"] = _build_parallel(layout)
 
 	# 轨道（v2：layout.tracks[] 多条）
 	for t in layout.tracks:
@@ -359,17 +358,18 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 		warnings.append("龙门吊轨未覆盖 %s：龙门吊换向无法建模，已跳过换向步" % cure_id)
 		head_mode = "none"
 
-	# 1) 绑扎：hold 胎架，等台座（全占→胎架被占阻塞）
+	# 1) 绑扎：**在胎架上绑，并且从这一刻起一直占着它** —— 骨架就搁在胎架上等台座来驼。
+	#    这里刻意不用并行 fork：后端的并行子路线结束时必须把手里的资源全放掉
+	#    （require_empty_at_end），胎架一旦放掉就得重新申请，同一瞬间会被别的梁按 FIFO
+	#    抢走 → 这台梁丢位子（实测 B32-001 悬空 11.5h）。fork 与"占住胎架"不能共存，
+	#    而现场是"骨架在胎架上绑扎"，所以选占住胎架；钢筋班组本身就是串行的（cap=1）。
 	if has_jigs and has_rebar:
-		var fork := RouteStep.new()
-		fork.name = "rebar_parallel"
-		fork.parallel = ["bind_top", "bind_bottom"]
-		steps.append(fork)
-		var hj := RouteStep.new()
-		hj.name = "hold_jigs"
-		hj.acquire = ["jig"]
-		hj.hold = ["jig"]
-		steps.append(hj)
+		var rb1 := RouteStep.new()
+		rb1.name = "rebar_bind"
+		rb1.process_time = [12.0, 16.0, 20.0]
+		rb1.acquire.assign(["jig", "rebar_crew"])
+		rb1.hold.assign(["jig"])          # 班组用完即走，胎架留下
+		steps.append(rb1)
 	elif has_rebar:
 		var rb := RouteStep.new()
 		rb.name = "rebar_bind"
@@ -578,22 +578,19 @@ static func _gantry_id(layout: YardLayout) -> String:
 	return ""
 
 
-## 并行绑扎子路线。include_jig=false（台车模型）时子步只占钢筋班组：
-## 子路线结束必须把手里的资源全放掉（后端 require_empty_at_end 的硬约束），
-## 胎架若在这里占，绑完就会被放掉，紧接着的 hold_jigs 变成"重新申请"——
-## 同一瞬间被别的梁按 FIFO 抢走，这台梁就丢了位子（实测 B32-001 悬空 11.5h）。
-## 台车模型里胎架统一交给 fork 之后的 hold_jigs 一次性占住。
-## 老式工序链保持原样（要逐行对齐 config/demo_ring/process.toml）。
-static func _build_parallel(layout: YardLayout, include_jig := true) -> Dictionary:
+## 并行绑扎子路线（**只有老式工序链用**，要逐行对齐 config/demo_ring/process.toml）。
+## 台车模型不走这里：并行子路线结束必须把手里的资源全放空，胎架一放就得重新申请，
+## 同一瞬间会被别的梁按 FIFO 抢走 → 丢位子。详见 _build_pallet_route 里"绑扎"的说明。
+static func _build_parallel(layout: YardLayout) -> Dictionary:
 	var sub := {}
 	var top := RouteStep.new()
 	top.name = "bind_top"
 	top.process_time = [10.0, 12.0, 14.0]
-	top.acquire.assign(["jig", "rebar_crew"] if include_jig else ["rebar_crew"])
+	top.acquire.assign(["jig", "rebar_crew"])
 	var bottom := RouteStep.new()
 	bottom.name = "bind_bottom"
 	bottom.process_time = [12.0, 16.0, 20.0]
-	bottom.acquire.assign(["jig", "rebar_crew"] if include_jig else ["rebar_crew"])
+	bottom.acquire.assign(["jig", "rebar_crew"])
 	sub["bind_top"] = [top]
 	sub["bind_bottom"] = [bottom]
 	return sub

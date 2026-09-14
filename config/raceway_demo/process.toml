@@ -31,14 +31,9 @@
 
 # ---- 梁型 B32 的工序链 ----
 [[routes.B32]]
-name = 'rebar_parallel'
-process_time = 0
-parallel = ['bind_top', 'bind_bottom']
-
-[[routes.B32]]
-name = 'hold_jigs'
-process_time = 0.0
-acquire = ['jig']
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig', 'rebar_crew']
 hold = ['jig']
 release = []
 release_at = 'end'
@@ -195,30 +190,6 @@ release_slot = true
 name = 'to_truck'
 process_time = 0
 move = { mover = 'g1', to = 'tru' }
-
-
-# ============================================================
-# 并行子工序（fork/join）：主路线里 parallel=['a','b'] 的那一步会同时启动
-# 下面每个 [[parallel.梁型.子名]] 子路线；全部子路线完成才合拢进入下一步。
-# 子路线内每行字段含义与普通步相同（acquire/hold/release/release_at/wait_until）。
-# ============================================================
-
-# ---- 梁型 B32 的并行子路线 ----
-[[parallel.B32.bind_top]]
-name = 'bind_top'
-process_time = [10.0, 12.0, 14.0]
-acquire = ['rebar_crew']
-hold = []
-release = []
-release_at = 'end'
-
-[[parallel.B32.bind_bottom]]
-name = 'bind_bottom'
-process_time = [12.0, 16.0, 20.0]
-acquire = ['rebar_crew']
-hold = []
-release = []
-release_at = 'end'
 
 
 # ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
