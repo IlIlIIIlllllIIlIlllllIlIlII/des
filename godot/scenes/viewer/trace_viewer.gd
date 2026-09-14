@@ -828,11 +828,20 @@ class MoverLayer:
 			var p := _rp.anchor_of(str(info["from"]), kind)
 			var to := str(info["to"])
 			if to != "":
-				var pts := _seg_path(name, str(info["from"]), to, kind)
-				if pts.size() >= 2:
-					p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
+				if kind == "gantry":
+					# 龙门吊**只在它自己的轨上走**：两端都取"投影到轨上"的锚点再直线插值。
+					# 不能直接用节点坐标 —— 龙门吊轨上的节点是按 x 投影上去的**工位点**
+					# （f1f/cure1/rebar/sto1… 本身在前进线、钢筋区、存梁区），
+					# 直接用会画成斜穿整个场地（实测"模板→养护棚→钢筋区→台座"的怪路径）。
+					var a0 := _rp.anchor_of(str(info["from"]), kind)
+					var b0 := _rp.anchor_of(to, kind)
+					p = a0.lerp(b0, clampf(float(info["u"]), 0.0, 1.0))
 				else:
-					p = _rp.carriage_at(str(info["from"]), to, float(info["u"]), kind)
+					var pts := _seg_path(name, str(info["from"]), to, kind)
+					if pts.size() >= 2:
+						p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
+					else:
+						p = _rp.carriage_at(str(info["from"]), to, float(info["u"]), kind)
 			var key := "%d|%d" % [int(roundf(p.x / 10.0)), int(roundf(p.y / 10.0))]
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
@@ -854,8 +863,11 @@ class MoverLayer:
 			# 同一位置的移动体**按整框高错开**（错得太少会被 96px 宽的框盖住，看着还是叠的）
 			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * (box.y + 6.0))
 			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
-			# 载着梁 → 用梁的颜色填充，一眼看出哪台车上有梁
-			var riders := _rc.res_occupants(name)
+			# 载着梁 → 用梁的颜色填充，一眼看出哪台车上有梁。
+			# **空驶腿不算**：`bind` 是在移动开始时就把台座绑给这片梁的，
+			# 所以它空车去接骨架的路上，资源上已经"占着"这片梁了 —— 直接上色会画成
+			# "台座还没到、梁就已经在车上"（实测用户报"空驶回模板时已被 003 占用"）。
+			var riders: Array = [] if bool(info.get("dh", false)) else _rc.res_occupants(name)
 			if not riders.is_empty():
 				col = _bcolor(str(riders[0]))
 			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:

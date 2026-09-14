@@ -103,7 +103,9 @@ func _build_mover_segs() -> void:
 					continue
 				var lst: Array = mover_segs[mv]
 				var ends := segment_ends(res)
-				lst.append({"a": ends[0], "b": ends[1], "t_in": t, "t_out": INF})
+				# 记下是哪片梁在走：空驶与否要查"它这一刻所处的工序名"（见下面的还原段）
+				lst.append({"a": ends[0], "b": ends[1], "t_in": t, "t_out": INF,
+					"beam": beam, "dh": false})
 				var key0 := "%s|%s" % [res, beam]
 				var q0: Array = open.get(key0, [])
 				q0.append({"mover": mv, "idx": lst.size() - 1})
@@ -142,12 +144,20 @@ func _build_mover_segs() -> void:
 				sm["a"] = sm["b"]
 				sm["b"] = tmp
 			prev = str(sm["b"])
+	# 标出空驶腿：`occ_acquire` 事件**不带步名**（采集端没这个字段），所以查
+	# "这段行程的起点时刻，那片梁处在哪个工序区间" —— 步名带 @ 就是空驶腿
+	# （移动体空车去取件点的路上，并没有载梁，回放不该给它上梁的颜色）。
+	for mv3 in mover_segs:
+		for s2 in (mover_segs[mv3] as Array):
+			var sd := s2 as Dictionary
+			var iv2 := current_step(str(sd.get("beam", "")), float(sd["t_in"]))
+			sd["dh"] = str(iv2.get("step", "")).contains("@")
 
 
 ## 移动体在 t 时刻的位置：{from, to, u}
 ## u∈[0,1] 表示在 from→to 段内插值；to=="" 表示停在 from 不动
 func mover_at(mover_name: String, t: float) -> Dictionary:
-	var res := {"from": mover_start(mover_name), "to": "", "u": 0.0}
+	var res := {"from": mover_start(mover_name), "to": "", "u": 0.0, "dh": false}
 	for s0 in (mover_segs.get(mover_name, []) as Array):
 		var s := s0 as Dictionary
 		var t_in := float(s["t_in"])
@@ -156,7 +166,8 @@ func mover_at(mover_name: String, t: float) -> Dictionary:
 			break
 		if t < t_out:
 			return {"from": s["a"], "to": s["b"],
-				"u": clampf((t - t_in) / maxf(t_out - t_in, 1e-9), 0.0, 1.0)}
+				"u": clampf((t - t_in) / maxf(t_out - t_in, 1e-9), 0.0, 1.0),
+				"dh": bool(s.get("dh", false))}
 		res = {"from": s["b"], "to": "", "u": 0.0}
 	return res
 
