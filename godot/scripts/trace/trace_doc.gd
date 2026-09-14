@@ -176,7 +176,17 @@ func _build_step_intervals() -> void:
 		var t := float(e.get("t", 0.0))
 		match ty:
 			"beam_step_start":
-				open["%s|%s" % [beam, step]] = {"beam": beam, "step": step, "start": t}
+				# start = 发起请求的时刻（**含排队**，后端 StepRecord 就是这样定义的）；
+				# work_start = 真正开始作业的时刻，取该步最后一次 wait_served
+				# （= 本步要的资源都拿到手了）。算进度必须用 work_start，
+				# 否则"等了 136h 才拿到胎架、刚开工"会显示成 90%（实测 B32-004）。
+				open["%s|%s" % [beam, step]] = {
+					"beam": beam, "step": step, "start": t, "work_start": t}
+			"wait_served":
+				var ow = open.get("%s|%s" % [beam, step])
+				if ow != null:
+					var owd := ow as Dictionary
+					owd["work_start"] = maxf(float(owd["work_start"]), t)
 			"beam_step_end":
 				var key := "%s|%s" % [beam, step]
 				var o = open.get(key)
@@ -185,14 +195,16 @@ func _build_step_intervals() -> void:
 				open.erase(key)
 				var od := o as Dictionary
 				var lst: Array = step_intervals.get(beam, [])
-				lst.append({"step": step, "start": float(od["start"]), "end": t})
+				lst.append({"step": step, "start": float(od["start"]),
+					"work_start": float(od["work_start"]), "end": t})
 				step_intervals[beam] = lst
 	# 未闭合的（trace 截断）补一个到时间轴末尾的区间，避免查不到
 	for key in open:
 		var od2 := open[key] as Dictionary
 		var b := str(od2["beam"])
 		var lst2: Array = step_intervals.get(b, [])
-		lst2.append({"step": str(od2["step"]), "start": float(od2["start"]), "end": horizon_h})
+		lst2.append({"step": str(od2["step"]), "start": float(od2["start"]),
+			"work_start": float(od2["work_start"]), "end": horizon_h})
 		step_intervals[b] = lst2
 	for b2 in step_intervals:
 		(step_intervals[b2] as Array).sort_custom(
@@ -236,7 +248,8 @@ func step_progress(beam_id: String, t: float) -> float:
 	var cur := current_step(beam_id, t)
 	if cur.is_empty():
 		return 0.0
-	var s := float(cur["start"])
+	# 分母用 work_start（真正开始作业的时刻），不是 start（含排队的请求时刻）
+	var s := float(cur.get("work_start", cur["start"]))
 	var e := float(cur["end"])
 	return clampf((t - s) / maxf(e - s, 1e-9), 0.0, 1.0)
 
