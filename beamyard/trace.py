@@ -17,11 +17,12 @@ from .model import ReplicationOutput
 
 __all__ = ["export_trace", "build_trace"]
 
-# 同刻事件稳定次序（排序用）
+# 同刻事件稳定次序（排序用）。**相对次序**才是契约，数值本身不是 ——
+# load_attached/detached 插进来时，其余事件彼此的先后原样保持。
 _EVENT_ORDER = {
-    "beam_step_start": 1, "occ_acquire": 2, "wait_queued": 3,
-    "wait_served": 4, "occ_release": 5, "beam_step_end": 6,
-    "beam_produced": 7, "beam_shipped": 8,
+    "beam_step_start": 1, "occ_acquire": 2, "load_detached": 3, "load_attached": 4,
+    "wait_queued": 5, "wait_served": 6, "occ_release": 7, "beam_step_end": 8,
+    "beam_produced": 9, "beam_shipped": 10,
 }
 
 
@@ -99,6 +100,17 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         if w.t_acquire is not None:
             add(w.t_acquire, "wait_served", resource=w.resource, beam=w.beam_id,
                 step=w.step)
+    # 荷载挂/脱：被搬的东西从此有身份 —— 回放不必再从"腿名带不带 @空驶"反推
+    # 车上有没有载着东西（见 godot/TODO.md 第 13 条）。字段按"有才写"的口径，
+    # 与轨道段那三个字段一致：attach 带取件点、detach 带落点。
+    for e in out.loads:
+        kw = {"load": e.load_id, "kind": e.kind}
+        if e.carrier is not None:
+            kw["carrier"] = e.carrier
+        if e.node is not None:
+            kw["node"] = e.node
+        add(e.t, "load_attached" if e.action == "attach" else "load_detached", **kw)
+
     # 产成 / 装车
     for bid, pt, sh in out.beam_times:
         add(pt, "beam_produced", beam=bid)

@@ -19,6 +19,7 @@ __all__ = [
     "WaitRecord",
     "OccRecord",
     "StepRecord",
+    "LoadEvent",
     "StatsCollector",
     "ResourceStats",
     "resource_stats",
@@ -63,6 +64,23 @@ class StepRecord:
     end: float    # 本步执行完毕时刻
 
 
+@dataclass
+class LoadEvent:
+    """荷载与载体的挂/脱时刻：「谁在什么时候上了谁的车、又从哪儿下来」。
+
+    这是引擎里那份 `Load` 实体的**产出**，不是它的副本 —— 边界上只传 id 与字符串，
+    实体的权威状态在 `model._loads`。所以回放不必再从"腿名带不带 `@空驶`"
+    反推车上有没有东西（见 godot/TODO.md 第 13 条）。
+    """
+
+    t: float
+    load_id: str
+    action: str                     # "attach"（吊起/上车）| "detach"（放下/下车）
+    carrier: Optional[str] = None   # attach 专用：上了谁（移动体名）
+    node: Optional[str] = None      # attach = 取件点；detach = 落点
+    kind: str = ""                  # 荷载种类（beam / 将来 cage、inner_form）
+
+
 @dataclass(frozen=True)
 class ResourceStats:
     resource: str
@@ -86,6 +104,7 @@ class StatsCollector:
         self.waits: list[WaitRecord] = []
         self.occ: list[OccRecord] = []
         self.steps: list[StepRecord] = []
+        self.load_events: list[LoadEvent] = []
         self.beam_done: dict[str, tuple[float, float]] = {}  # beam_id -> (produce, ship)
         # 逐 (resource, beam_id) 的尚未闭环记录（同梁对同资源是严格顺序处理的，用 FIFO）
         self._open_waits: dict[tuple[str, str], deque[WaitRecord]] = {}
@@ -126,6 +145,25 @@ class StatsCollector:
         oq = self._open_occ.get((resource, beam_id))
         if oq:
             oq.popleft().end = t_release
+
+    # ------------------------------------------------------------------
+    # 荷载：挂 / 脱
+    # ------------------------------------------------------------------
+    # 只有这两个回调 —— 引擎里写 `Load` 的地方也就只有 `_attach`/`_detach` 两处。
+    # 采集器不校验配对（它一律幂等追加、不做判断），配对由 tests/test_load.py 断言。
+    def on_load_attached(self, load_id: str, kind: str, carrier: str,
+                         node: Optional[str], t: float) -> None:
+        """荷载上了载体（吊起 / 上车）。`node` = 取件点（从哪儿起的）。"""
+        self.load_events.append(
+            LoadEvent(t=t, load_id=load_id, action="attach",
+                      carrier=carrier, node=node, kind=kind))
+
+    def on_load_detached(self, load_id: str, kind: str, node: str,
+                         t: float) -> None:
+        """荷载离开载体（放下 / 下车）。`node` = 落点（放到哪儿了）。"""
+        self.load_events.append(
+            LoadEvent(t=t, load_id=load_id, action="detach",
+                      carrier=None, node=node, kind=kind))
 
     def on_step(self, beam_id: str, step: str, t_start: float, t_end: float) -> None:
         if self.record_steps:

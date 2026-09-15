@@ -516,16 +516,28 @@ def _detach(self, load, node, t):         # 放下 / 卸车
 仍只由 cap-1 资源与锁序说了算；荷载只记结果。理由见第 12 条：引擎记的账没错，
 错的是**又长出一套规则去反推它**。
 
-三条不变量（要写成测试）：
+三条不变量（已落成 `tests/test_load.py`，三条都验过有牙）：
 
-1. `carrier` 非空 **⟺** 该荷载正在一条 `laden` 腿上（今天的 `@空驶` 约定变成断言）；
-2. 静止时位置必须落在真实节点上、且**在本载体轨道上** ——
-   `_beam_location` 里那道"够不着就报错"的闸门保留，只是不再需要"找"；
-3. `test_no_floating` 升级：`carrier is None and node is None` 在装车之前**不可达**。
-   今天"悬空"是从占用事件流里反推的，有了 `Load` 它变成一个**能直接读的状态**。
+1. **事件严格交替**：attach / detach 交替出现，attach 一定指名一台**已定义的移动体**，
+   detach 一定给出落在**真实轨道节点**上的落点。换载体时 `_attach` 会**先补一条 detach**
+   （龙门吊把梁从移动台车上吊起来那一刻，台车就不载它了）—— 不补的话事件流里会出现
+   "连着上两次车"，消费侧又得自己推"上一个载体是什么时候不载它了"；
+2. **投影**：记着 `carrier=M`，那一刻就必须**真的占着 M**。
+   `Load` 是占用账本的**投影、不仲裁** —— 谁拿到车仍只由 cap-1 资源与锁序说了算。
+   两本账一旦各说各话，回放画的就是引擎没发生过的事（第 11 条）；
+3. **取件点不再反推**：`Load` 记的取件点，必须与引擎**真正走的那条载运腿**的起点
+   （线段事件的 `frm`）一致。第 11 条的病根就是这两边对不上 ——
+   这条测的是**两种表示的一致性**，只有一边对不算数。
 
-**`_beam_location()` 整个删掉**，换成 `self._loads[load_id]` 的位置解析。
-第 11 条那类 bug 从此**无法表达**。
+**`_beam_location()` 整个删掉**，换成查 `Load`（`_load_pickup`，只剩一道
+"够不着就报错"的轨道闸门）。第 11 条那类 bug 从此**无法表达**。
+
+> **但别指望它取代 `test_no_floating` ——这是实现时才发现的。**
+> `Load` 只覆盖**有位置的载体**（轨道移动体 + 轨道节点），那正是 `_beam_location`
+> 当年能解析的全部；`jig`/`bed` 这类**只有数量、没有"在哪"**的容量池它一概不知道。
+> 所以"梁在胎架上等台座"那段时间，`Load` 就是 `carrier=None, node=None`——
+> 那**不是**悬空。悬空仍由 `test_no_floating.py` 按占用账本判（口径更宽，把 `jig` 也算载体）。
+> 两者各管一段，**不是替代关系**。（本条原计划写成"test_no_floating 升级"，是错的。）
 
 ### 13.4 三个「不能做」
 
@@ -561,25 +573,32 @@ def _detach(self, load, node, t):         # 放下 / 卸车
 
 ### 13.6 改动清单
 
-| 文件 | 改什么 |
-|---|---|
-| `beamyard/config.py:212` `MoverDef` | 加 `mode` / `retains`；新增 `LoadKindDef` + `load_kinds` 表 |
-| `beamyard/config.py:68` `StepDef.move` | 加可选 `load`（本步搬的是哪类荷载，缺省 = 主梁）—— 为骨架/内模板留的口子 |
-| `beamyard/model.py:242` | 删 `_beam_location`；加 `self._loads` 与位置解析 |
-| `beamyard/model.py:819` `_exec_move` | 加 `_attach`/`_detach`；`legs` 换成 `Leg` 对象 |
-| `beamyard/model.py:299` `_check_mover_move` | 加"能力覆盖"静态校验 |
-| `beamyard/monitor.py:43` `OccRecord` | 加 `load` 字段；新增 `on_load_attached` / `on_load_detached` |
-| `beamyard/trace.py:21` | 新增 `load_attached` / `load_detached` 事件 + `_EVENT_ORDER`；`version` 升 **3** |
-| `godot/scripts/trace/trace_doc.gd` | 删"靠腿名判空驶"，改读 `Leg.load` 与 attach/detach |
-| `godot/scenes/viewer/trace_viewer.gd:894` | 删"载着梁 = 非空驶 且 没被别人吊着"（第三处反推，也是最后一处） |
+| 文件 | 改什么 | 状态 |
+|---|---|---|
+| `beamyard/model.py` | `Load` / `Leg` + `_loads` + `load_place` / `_load_pickup` / `_attach` / `_detach`；**删 `_beam_location`**；`_exec_move` 的 `from_bound` 改查表、腿对象化 | ✅ 第 1 步 |
+| `beamyard/monitor.py` | `LoadEvent` + `on_load_attached` / `on_load_detached` | ✅ 第 1 步 |
+| `beamyard/trace.py` | `load_attached` / `load_detached` 事件 + `_EVENT_ORDER`（`version` **不动**） | ✅ 第 1 步 |
+| `tests/test_load.py` | 三条不变量的牙（新建） | ✅ 第 1 步 |
+| `godot/scripts/trace/trace_doc.gd` | 删"靠腿名判空驶"，改读 `Leg.kind` 与荷载事件 | 第 2 步 |
+| `godot/scenes/viewer/trace_viewer.gd:894` | 删"载着梁 = 非空驶 且 没被别人吊着"（第三处反推，也是最后一处） | 第 2 步 |
+| `beamyard/config.py` `MoverDef` | 加 `mode` / `retains`；新增 `LoadKindDef` + `load_kinds` 表 | 第 3 步 |
+| `beamyard/model.py` `_check_mover_move` | 加"能力覆盖"静态校验 | 第 3 步 |
+| `beamyard/config.py` `StepDef.move` | 加可选 `load`（本步搬的是哪类荷载）—— 为骨架/内模板留的口子 | 第 3 步之后 |
 
-`meta.version` 按仓库惯例**不做静默降级**：回放读到 v2 要 `push_error` 要求重导。
+**两处与原计划的偏差（实施时改的）**：
+
+- **`OccRecord` 不加 `load` 字段**（原计划有）。回放要的"这一刻谁载着谁"，由
+  `load_attached`/`load_detached` 的**交替区间**就能读出来；再在每条线段上挂一份
+  载体归属，就是给同一个事实又开一个真相源（正是第 13.4 要避免的）。
+- **`meta.version` 第 1 步不动**：线格式只**增**不改（既有 8 类事件与 `meta` 逐字节不变），
+  v2 消费方原样能读。升 **3** 留到第 2 步回放真正改读时 —— 那时"腿名带不带 `@空驶`"
+  才从线格式里退场。按仓库惯例**不做静默降级**：回放读到 v2 要 `push_error` 要求重导。
 
 ### 13.7 三步迁移（每步单独验收）
 
-1. **纯记账**：`_loads` + attach/detach 事件 + `_beam_location` 改查表。
+1. **纯记账** ✅ **已完成（2026-09）**：`_loads` + attach/detach 事件 + `_beam_location` 改查表。
    验收 = 现有测试全过 **且回放逐帧与改前一致**。像 v2 那次一样，画面**没有任何变化** ——
-   价值是**删掉一份反推**，不是修好了什么。
+   价值是**删掉一份反推**，不是修好了什么。实测见下。
 2. **回放改读**：删上面那两处反推，改读事件。验收 = 画面仍逐帧一致。
 3. **能力校核**：`mode` / `retains` / `modes` 三字段 + 静态校验。
    验收 = 一个负例配置（用台车去吊骨架）必须报错。
@@ -598,3 +617,34 @@ def _detach(self, load, node, t):         # 放下 / 卸车
   （实况续跑）卡住的地方正在这：**已完工的梁**是既成事实、**在制的梁**是实体、
   **还没开工的**还是需求，三者续跑时待遇完全不同。`Load` 恰好是中间那层 ——
   引入它等于顺手补上这条缝。
+
+### 13.9 第 1 步实测（2026-09）
+
+`config/raceway_demo`，seed 0，8 片梁：
+
+| | 改前 | 改后 |
+|---|---|---|
+| `meta` | — | **逐键相同** |
+| 既有 8 类事件（1342 条） | — | **逐条相同**（含 `step`/`frm`/`to`） |
+| makespan | 480.4779 h | 480.4779 h |
+| 龙门吊 g1 | 31 趟 / 3,012.394 m / 1.674 h | 31 趟 / 3,012.394 m / 1.674 h |
+| 荷载事件 | — | 新增 24 `load_attached` + 24 `load_detached` |
+| Python | 199 passed | **203 passed**（199 + `tests/test_load.py` 4 条） |
+
+**既有事件与 `meta` 逐条相同 = 回放画面逐帧不变**（Godot 侧 `match ty` 对未知类型是 no-op，
+且新事件不带 `beam` 字段，不会干扰它的事件归并）。和 v2 那次一样：这一步买到的是
+**删掉一份反推**，不是修好了什么。
+
+装车那步现在读起来就是物理动作本身 —— 这也是第 11 条那个 bug 的正解：
+
+```
+t= 16.612  attach p1  (无取件点)   台车开到胎架接骨架（骨架在胎架上，没有位置 → node 缺省）
+t=135.287  detach    cure1         龙门吊把它从 p1 上吊起（**补的那条"脱旧车"**）
+t=135.287  attach g1 cure1         上 g1
+t=135.371  detach    sto1          g1 放到存梁位
+t=240.011  attach g1 sto1          ★ 从**本梁自己那个**存梁位取梁（第 11 条当年要反推的就是这个）
+t=240.046  detach    tru           放到装车位
+```
+
+**Godot 侧测试未跑**（本机 `godot` 不在 PATH）。这一步回放代码一行没动、线格式只增不改，
+风险为零；跑第 2 步之前请先 `godot --headless --script res://tests/runner.gd` 过一遍。

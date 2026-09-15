@@ -23,7 +23,8 @@ import simpy
 
 from .config import RunConfig, ScenarioParams, _worst_of, sample_duration
 from .data import BeamItem, validate_demand
-from .monitor import OccRecord, ResourceStats, StatsCollector, WaitRecord, resource_stats
+from .monitor import (LoadEvent, OccRecord, ResourceStats, StatsCollector,
+                      WaitRecord, resource_stats)
 
 __all__ = [
     "ModelConfigError",
@@ -32,6 +33,11 @@ __all__ = [
     "ReliablePriorityResource",
     "SimulationEngine",
     "ReplicationOutput",
+    "Load",
+    "Leg",
+    "LOAD_KIND_BEAM",
+    "LEG_DEADHEAD",
+    "LEG_LADEN",
 ]
 
 # edd 派工下故障请求的优先级：比任何梁的 (urg, seq) 都靠后 → 故障只在
@@ -85,6 +91,76 @@ class ReliablePriorityResource(_ReliableMixin, simpy.PriorityResource):
     """非抢占式故障资源 + 按优先级派工（dispatch='edd' 时使用）。"""
 
 
+# --------------------------------------------------------------------------
+# 荷载：搬运作业里「被搬的东西」
+# --------------------------------------------------------------------------
+# 种类：第 1 步只有"梁"这一类。种类表（`LoadKindDef` + modes 能力声明）与载体能力
+# （`MoverDef.mode`/`retains`）留到第 3 步一起做 —— 见 godot/TODO.md 第 13.6。
+LOAD_KIND_BEAM = "beam"
+
+# 搬运作业里的两种腿：空驶（车去取件，车上没东西）| 载运（带着荷载走）
+LEG_DEADHEAD = "deadhead"
+LEG_LADEN = "laden"
+
+
+@dataclass(frozen=True)
+class Leg:
+    """搬运作业里的一条腿。
+
+    腿名**不是语义**：`@空驶` 只是显示（`_leg_name`），第 2 步起由 `kind` 派生。
+    在此之前"车上有没有载着东西"是被编码进腿名字符串里的，回放再解析一遍 ——
+    一个物理事实编码进显示格式，于是三处各自反推（godot/TODO.md 第 13 条）。
+    """
+
+    to: str
+    kind: str                       # LEG_DEADHEAD | LEG_LADEN
+    load: Optional[str] = None      # 这条腿上载的是谁（空驶腿恒为 None）
+
+
+def _leg_name(step_name: str, leg: Leg) -> str:
+    """腿的**显示名**：空驶腿带 `@空驶` 后缀。
+
+    这是**显示**，不是语义 —— "车上有没有载着东西"这个物理事实归 `leg.kind`。
+    回放靠后缀判空驶是第 13 条之前的做法（第 2 步起改读 `kind` 与荷载事件）；
+    在此之前这个后缀仍会进去 trace，好让画面逐帧不变。
+    """
+    return f"{step_name}@空驶" if leg.kind == LEG_DEADHEAD else step_name
+
+
+@dataclass
+class Load:
+    """搬运作业里的「被搬的东西」—— 引擎里第一份非字符串键的显式状态。
+
+    （另一份是"载体在哪"：`_mover_pos`。在这之前，"荷载在哪"根本没有状态，
+    每次要用时靠 `_beam_location()` 扫 `held`/`bound` 现算 —— 现算的规则和 SimPy
+    那本账各自演化、没人负责对齐，godot/TODO.md 第 11 条那个 bug 就死在这条缝里。）
+
+    **形状上是纯数据**（一个方法都没有）—— 实体性不在方法里，在**被谁写、活多久、
+    边界上怎么传**：
+
+      · 写入口只有 `_attach` / `_detach` 两处（多一处就漂）；
+      · 从开工到交付是同一个，**不许重建**；
+      · 边界上**只传 id**（`LoadEvent`、trace 事件里都是字符串），不传对象。
+
+    所以别把它当 DTO 用：想写 `deepcopy(load)`、或构造一份"当前状态"来用，
+    那就是回到 `_beam_location()` 的老路上了。
+
+    **位置只存一份**：在载体上时 `node` 存 None，位置统一读载体（`load_place`）。
+    两边都存迟早会漂开 —— 这正是"载体一开走、荷载位置就过期"的来源。
+
+    注意它只覆盖**有位置的载体**（轨道移动体 + 轨道上的节点）。`jig`/`bed` 这类
+    只有数量、没有"在哪"的容量池不在内 —— 所以"梁在胎架上等台座"那段时间，
+    这里两个字段都是 None。那**不等于悬空**：悬空由 `tests/test_no_floating.py`
+    按占用账本判，口径比这里宽（把 `jig` 这类也算载体）。
+    """
+
+    id: str
+    kind: str = LOAD_KIND_BEAM
+    node: Optional[str] = None      # 不在载体上时：在哪个节点
+    carrier: Optional[str] = None   # 被谁载着（移动体名）；None = 没在载体上
+    since: float = 0.0              # 进当前状态的时刻
+
+
 @dataclass(frozen=True)
 class ReplicationOutput:
     """单次复现的结果。"""
@@ -98,6 +174,9 @@ class ReplicationOutput:
     waits: tuple[WaitRecord, ...] = ()                # 全部等待区间（排队数/等待时间用）
     mover_stats: dict[str, tuple[int, float, float]] = field(default_factory=dict)
     # 移动体走行统计：{mover: (趟数, 累计米, 累计小时)}，趟数=空了/载运各算一次有边走行的"腿"
+    loads: tuple[LoadEvent, ...] = ()                  # LoadEvent 明细（荷载挂/脱时刻）
+    # 注意这里**只出事件、不出状态快照** —— 引擎的`_loads` 才是权威。
+    # 再出一份"终态"就是复印件，两份迟早对不上（godot/TODO.md 第 13.4）。
 
 
 class SimulationEngine:
@@ -115,6 +194,8 @@ class SimulationEngine:
         # 移动体初始位置与走行统计（run_replication 每复现会重新重置）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
         self._mover_stats = {}
+        # 荷载表：引擎里唯一一份"被搬的东西"的状态（每复现重建，见 run_replication）
+        self._loads: dict[str, Load] = {}
         self._validate()
 
     # ------------------------------------------------------------------
@@ -239,47 +320,75 @@ class SimulationEngine:
                     f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
             self._check_mover_move(label, mv_name, to_list, pickup)
 
-    def _beam_location(self, mover: str, held: dict, bound: dict,
-                       beam_label: str = "") -> Optional[str]:
-        """取件点 = 本梁此刻所在的那个「**有位置的**」载体节点（运行时才知道，写不进配置）。
+    # ------------------------------------------------------------------
+    # 荷载：位置解析 + 两个写入口
+    # ------------------------------------------------------------------
+    def load_place(self, load_id: str) -> Optional[str]:
+        """荷载此刻在哪 —— **裸查表**，不做轨道闸门。
 
-        按优先级找第一台能定位的载体：
-          bound 里的移动体 → bound 里的工位 → held 里的移动体 → held 里的工位。
-        （`bound` = 运行时绑定的物理载体：`bind` 派工挑中的台车、`occupy` 占下的工位；
-          `held` = 静态 acquire 的；两层都查，是为了"胎架→移动台座"这类将来留口子。）
+        在载体上时读载体的实时位置（`_mover_pos`），否则读它停着的节点。
+        **位置只存一份**：`Load.node` 在上了载体之后就是 None，避免载体一开走
+        `node` 就过期（两边都存迟早漂开）。
 
-        **「有位置」= 能映射到本移动体轨道上的某个节点**，只有两类成立：
-          · 移动体（台车/龙门吊）→ `_mover_pos[它]`（实时，随走随变，所以要过第二道闸门）
-          · 轨道节点（存梁位/养护棚/将来的胎架位）→ 节点自己（固定）
-        其它都**没有位置，静默跳过**：`bed`/`jig` 这类扁平容量池只有数量、没有"在哪"；
-        `pallet` 是"我占着一台"的池令牌、不是车；轨道段是碰撞锁。
-
-        **两道闸门**：① 它得真的挂在这片梁身上；② 解出来的节点得在本移动体的轨道上。
-        第 ② 条不满足（如台车正停在移动体轨道上没有的节点）是**配置/拓扑错误**，
-        直接报错 —— 静默退回"从当前位置出发"正是 `to_truck` 那个 bug 藏了几百小时的
-        原因（不报错、不违反任何不变量、只在回放画面上看得见）。见 `godot/TODO.md` 第 11 条。
-
-        一台都定位不到时返回 None，调用方退回"从当前位置出发"（与"无取件点"同义）。
+        返回 None = 没有位置可言：要么这荷载还没进场，要么它此刻在 `jig`/`bed`
+        这类**只有数量、没有"在哪"**的容量池上。那不等于悬空 —— 见 `Load` 的 docstring。
         """
-        pos = self.cfg.tracks[self.cfg.movers[mover].track].positions
-        unreachable: list[tuple[str, str]] = []
-        for src in (bound, held):
-            for k in src:
-                if k in self.cfg.movers:
-                    node = self._mover_pos[k]
-                    if node in pos:
-                        return node
-                    unreachable.append((k, node))   # 有位置，但本移动体够不着
-            for k in src:
-                if k in pos:
-                    return k
-        if unreachable:
-            k, node = unreachable[0]
+        load = self._loads.get(load_id)
+        if load is None:
+            return None
+        return self._mover_pos[load.carrier] if load.carrier else load.node
+
+    def _load_pickup(self, mv_name: str, load_id: str) -> Optional[str]:
+        """取件点 = 荷载此刻的位置，过一道**轨道闸门**。
+
+        第 13 条之前这里是 `_beam_location()`：扫 `bound`/`held` 找"有位置的载体"
+        **现算**出来 —— 现算的规则和 SimPy 那本账各自演化、没人负责对齐，
+        `to_truck` 那个 bug（装车没有吊运动作）就死在这条缝里。
+        现在直接读荷载状态，闸门只剩"够不着"这一条：
+
+        解出来的节点必须在本移动体的轨道上；不满足是**配置/拓扑错误**（如台车停在
+        龙门吊轨上没有的节点），**直接报错、不静默退回"从当前位置出发"** ——
+        静默做错事正是那个 bug 藏了几百小时的原因。见 godot/TODO.md 第 11 / 13 条。
+        """
+        node = self.load_place(load_id)
+        if node is None:
+            return None
+        pos = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        if node not in pos:
+            load = self._loads[load_id]
             raise ModelConfigError(
-                f"{beam_label}: from_bound 的取件点解析到 {k} 此刻在 {node!r}，不在移动体 "
-                f"{mover} 的轨道 {self.cfg.movers[mover].track} 上 {list(pos)}"
-                f" —— 梁在移动体到不了的地方（配置/拓扑有错）")
-        return None
+                f"{load_id}: 取件点解析到 {node!r}（载体 {load.carrier or '无'}），"
+                f"不在移动体 {mv_name} 的轨道 {self.cfg.movers[mv_name].track} 上 "
+                f"{list(pos)} —— 荷载在移动体到不了的地方（配置/拓扑有错）")
+        return node
+
+    def _attach(self, load: "Load", carrier: str, t: float, collector: StatsCollector) -> None:
+        """荷载上车 / 挂钩 —— 写 `Load` 的两处之一。
+
+        `node` 置 None：位置改从载体读，**不存两份**。
+        `since` = 上车时刻。取件点（从哪儿起的）在改 `carrier` **之前**读出来，
+        只报给事件，不进实体 —— 那是过程、不是状态。
+
+        **换载体要先脱旧车**：龙门吊把梁从移动台车上吊起来那一刻，台车就不载它了。
+        不报这一次 detach，事件流里就会出现"连着上两次车"，消费侧又得自己推
+        "上一个载体是什么时候不载它了" —— 那正是本条目要消灭的那类反推。
+        补上之后**同一片梁的事件严格交替**（attach / detach / attach …），
+        "谁载着它"可以直接读出来，不必 fold。
+        """
+        frm = self.load_place(load.id)
+        if load.carrier is not None and load.carrier != carrier:
+            collector.on_load_detached(load.id, load.kind, frm, t)
+        load.carrier = carrier
+        load.node = None
+        load.since = t
+        collector.on_load_attached(load.id, load.kind, carrier, frm, t)
+
+    def _detach(self, load: "Load", node: str, t: float, collector: StatsCollector) -> None:
+        """荷载放下 / 脱钩 —— 写 `Load` 的另一处。"""
+        load.carrier = None
+        load.node = node
+        load.since = t
+        collector.on_load_detached(load.id, load.kind, node, t)
 
     def _pickup_node(self, mv_name: str, frm) -> str:
         """取件点：单点名直接用；数组则取**本车轨道上的第一个候选**
@@ -458,6 +567,10 @@ class SimulationEngine:
         # 移动体位置/走行统计：跨梁共享、每复现重置（C4 确定性兼容）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
         self._mover_stats = {}
+        # 荷载表：**每复现重建**（与 _mover_pos 同待遇）。此刻全部"未进场"
+        # （carrier 与 node 都是 None）—— 但那是"还没开工"，不是"悬空"，
+        # 两者由"有没有过 attach/detach"区分，见 tests/test_load.py。
+        self._loads = {d.beam_id: Load(id=d.beam_id) for d in self.cfg.demand}
         caps = self._caps
         resources: dict[str, simpy.Resource] = {}
         for key, cap in caps.items():
@@ -522,6 +635,7 @@ class SimulationEngine:
             waits=tuple(collector.waits),
             mover_stats={m: (int(v[0]), round(v[1], 3), round(v[2], 3))
                          for m, v in self._mover_stats.items()},
+            loads=tuple(collector.load_events),
         )
 
     # ------------------------------------------------------------------
@@ -935,35 +1049,41 @@ class SimulationEngine:
         #    另一片梁可能正占着它，"读早了"会算出错误的空驶距离）。
         origin = self._mover_pos[mv_name]
         if step.move.get("from_bound"):
-            # 取件点 = 本梁此刻所在的那个**有位置的**载体：
-            # 卸梁那步绑的是台车（梁就在那台车上）；装车那步绑的是存梁位
-            # （台座已在 place_storage 放走，梁停在哪个存梁位只有运行时才知道）——
-            # 同一个开关、同一套解析，不必为每种"从 A 吊到 B"各写一条规则。
-            pickup = self._beam_location(mv_name, held, bound, beam) or origin
+            # 取件点 = **荷载此刻在哪**（查表，不再扫 bound/held 反推）。
+            # 卸梁那步荷载在台车上（carrier=p1）；装车那步荷载在存梁位上（node=sto1）
+            # —— 同一个开关、同一套解析，不必为每种"从 A 吊到 B"各写一条规则。
+            # 与"载体是台车还是别的"无关 —— 荷载记着自己在哪，这里只查表。
+            pickup = self._load_pickup(mv_name, beam) or origin
         elif "from" in step.move:
             pickup = self._pickup_node(mv_name, step.move["from"])
         else:
             pickup = origin
         has_deadhead = pickup != origin
-        # 腿名决定回放上不上"载着梁"的颜色：`@空驶` = 空车在跑。
+        # 腿：空驶（车去取件，车上没东西）/ 载运（带着荷载走）。
         #  · 有取件点：先去取件的空驶腿 + 载梁腿
         #  · bind 且无取件点（如 pallet_to_form）：这一趟**就是空车开过去接骨架**，
-        #    梁此刻还在胎架上、要到站才上车 —— 所以也标空驶（否则回放把空车画成载着梁）
-        legs = []
+        #    梁此刻还在胎架上、要到站才上车 —— 所以也是空驶腿（荷载归 None）
+        legs: list[Leg] = []
         if has_deadhead:
-            legs.append((f"{step.name}@空驶", pickup))  # 空驶腿：当前位置→取件点
-            legs.append((step.name, to))
+            legs.append(Leg(to=pickup, kind=LEG_DEADHEAD))
+            legs.append(Leg(to=to, kind=LEG_LADEN, load=beam))
         elif want_bind:
-            legs.append((f"{step.name}@空驶", to))
+            legs.append(Leg(to=to, kind=LEG_DEADHEAD))
         else:
-            legs.append((step.name, to))
+            legs.append(Leg(to=to, kind=LEG_LADEN, load=beam))
 
         # ③ 逐腿逐边：req 段 → timeout(边长/速度) → release
         mv = self.cfg.movers[mv_name]
         speed_h = mv.speed * 3600.0  # 米/小时
-        for rec_name, leg_to in legs:
+        for leg in legs:
+            rec_name = _leg_name(step.name, leg)
+            # 载运腿开头 = **挂钩/上车那一刻**（取件点）。已在车上（如台车从模板位
+            # 一路开到养护棚：荷载一直在 p1 上）就不再重复挂。
+            ld = self._loads.get(leg.load) if leg.load else None
+            if ld is not None and ld.carrier != mv_name:
+                self._attach(ld, mv_name, env.now, collector)
             t_leg = env.now
-            leg_edges = self._route_edges(mv_name, leg_to)
+            leg_edges = self._route_edges(mv_name, leg.to)
             for a, b, length_m in leg_edges:
                 ek = self.cfg.segment_key(mv.track, a, b)
                 collector.on_wait_start(ek, beam, rec_name, env.now)
@@ -986,6 +1106,22 @@ class SimulationEngine:
 
         # ④ 到位：只有"本步临时取的"才释放（绑定的那台要留给后续 move 用）
         self._mover_pos[mv_name] = to
+
+        # ④' 荷载落下 / 补挂。这台车往后还带不带它，判据就一个 —— **移动体留不留**：
+        #   · 留（`bind` 的池车、或复用本梁早先绑定的那台）：荷载一直跟着它走
+        #     （台车从模板位→养护棚→存梁位，全程是 p1）；
+        #   · 不留（龙门吊吊一趟就撒手）：把荷载放到目标节点上。
+        # 补挂的情形：空车上门接骨架那趟（`bind` 且没有载运腿，如 pallet_to_form）——
+        # 荷载是**到站这一刻才上车**的（在此之前它在胎架上等车来），腿是空驶腿，
+        # 循环里不会挂它，所以在这里补。
+        ld = self._loads.get(beam)
+        if ld is not None and to != "":
+            if ld.carrier == mv_name:
+                if not keep_mover:
+                    self._detach(ld, to, env.now, collector)
+            elif keep_mover:
+                self._attach(ld, mv_name, env.now, collector)
+
         if not keep_mover:
             resources[mv_name].release(req_m)
             collector.on_release(mv_name, beam, env.now)
