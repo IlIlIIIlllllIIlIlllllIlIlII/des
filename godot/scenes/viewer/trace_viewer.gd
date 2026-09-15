@@ -631,11 +631,24 @@ func _content_bounds() -> Rect2:
 			mx = mx.max(p + sz * 0.5)
 			any = true
 		for r in _layout.rails:
-			for e in ((r as Dictionary).get("ends", []) as Array):
+			var rd := r as Dictionary
+			var ends: Array = rd.get("ends", [])
+			for e in ends:
 				var q := Vector2(float((e as Array)[0]), float((e as Array)[1]))
 				mn = mn.min(q)
 				mx = mx.max(q)
 				any = true
+			# 龙门吊轨画的是**双钢轨**（中心线 ±轨距/2），只算中心线端点会被相机裁掉
+			if str(rd.get("kind", "")) == "gantry" and ends.size() == 2:
+				var off := float(rd.get("gauge_m", 0.0)) * 0.5 \
+					/ maxf(_layout.scale_m_per_px, 1e-3)
+				if off > 0.0:
+					var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+					var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+					var n := (p1 - p0).normalized().orthogonal() * off
+					for q2: Vector2 in [p0 + n, p1 + n, p0 - n, p1 - n]:
+						mn = mn.min(q2)
+						mx = mx.max(q2)
 	if not any:
 		return Rect2(Vector2.ZERO, Vector2(100, 100))
 	return Rect2(mn, mx - mn)
@@ -686,22 +699,29 @@ class RailLayer:
 			var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" \
 				else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" else Color(0.5, 0.7, 1.0, 0.9))
 			var gauge := float(rd.get("gauge_m", 1.0))
-			var off := maxf(gauge * 0.5 * px_per_m, 3.0)
+			var off := maxf(gauge * 0.5 * px_per_m, 3.0)   # 两条钢轨之间隔多远 —— 由轨距决定
+			# 但**线宽/枕木/道砟不能跟着轨距一起放大**：轨距几十米时，道砟会变成几百像素宽的
+			# 灰带糊满整个场地、钢轨粗到认不出来（实测轨距 264 m 时龙门吊轨直接"看不见"了）。
+			# 所以另取一个封顶的"绘图半宽"，轨距只管拉开两条轨的距离。
+			var vw := minf(off, 10.0)
 			var n := dir.normalized().orthogonal() * off
-			# 道砟底 + 双钢轨
-			draw_line(p0, p1, Color(0.30, 0.32, 0.38, 0.9), off * 2.0 + 6.0, true)
-			draw_line(p0 + n, p1 + n, col, maxf(off * 0.28, 1.5), true)
-			draw_line(p0 - n, p1 - n, col, maxf(off * 0.28, 1.5), true)
+			var v := dir.normalized().orthogonal() * vw
+			# 道砟底 + 钢轨：**各画各的**（宽轨距下两条轨离得远，道砟得跟各自那道轨走）
+			for sgn in [-1.0, 1.0]:
+				draw_line(p0 + n * sgn, p1 + n * sgn, Color(0.30, 0.32, 0.38, 0.9), vw * 2.0 + 6.0, true)
+				draw_line(p0 + n * sgn, p1 + n * sgn, col, maxf(vw * 0.28, 1.5), true)
 			# 枕木
 			var step := 4.0 * px_per_m
 			var cnt := int(dir.length() / maxf(step, 1.0))
 			for i in cnt + 1:
 				var q := p0 + dir * (float(i) / float(maxi(cnt, 1)))
-				draw_line(q - n * 1.25, q + n * 1.25, Color(0.42, 0.45, 0.52, 0.7), maxf(off * 0.18, 1.0), true)
-			# 类型徽标
+				for sgn2 in [-1.0, 1.0]:
+					draw_line(q + n * sgn2 - v * 1.25, q + n * sgn2 + v * 1.25,
+						Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), true)
+			# 类型徽标（别被远端的钢轨顶到画布外）
 			var badge := "龙门吊轨" if kind == "gantry" else \
 				("前进线" if role == "forward" else ("返回线" if role == "return" else ("横移轨" if role == "xfer" else "台车线")))
-			draw_string(font, (p0 + p1) * 0.5 + Vector2(-16, -off - 6), badge,
+			draw_string(font, (p0 + p1) * 0.5 + Vector2(-16, -minf(off, 24.0) - 6), badge,
 				HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
 
 
@@ -803,6 +823,9 @@ class MoverLayer:
 	var _rc: ReplayController
 	var _colors: Dictionary = {}
 	var _wraps: Dictionary = {}     # 轨道名 -> [闭环边起点, 闭环边终点]
+	## 龙门吊一条腿里，用来横移到目的地的那一段占整条腿的比例（其余时间横向不动）。
+	## 调大 = 横移更慢更显眼。
+	const GANTRY_TRAVERSE_FRAC := 0.3
 
 	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary,
 			wraps: Dictionary) -> void:
@@ -825,23 +848,19 @@ class MoverLayer:
 			var name := str(mv)
 			var info := _rc.mover_at(name, _rc.h)
 			var kind := _kind(name)
-			var p := _rp.anchor_of(str(info["from"]), kind)
 			var to := str(info["to"])
-			if to != "":
-				if kind == "gantry":
-					# 龙门吊**只在它自己的轨上走**：两端都取"投影到轨上"的锚点再直线插值。
-					# 不能直接用节点坐标 —— 龙门吊轨上的节点是按 x 投影上去的**工位点**
-					# （f1f/cure1/rebar/sto1… 本身在前进线、钢筋区、存梁区），
-					# 直接用会画成斜穿整个场地（实测"模板→养护棚→钢筋区→台座"的怪路径）。
-					var a0 := _rp.anchor_of(str(info["from"]), kind)
-					var b0 := _rp.anchor_of(to, kind)
-					p = a0.lerp(b0, clampf(float(info["u"]), 0.0, 1.0))
+			var p := Vector2.ZERO
+			if kind == "gantry":
+				# 龙门吊：大车沿轨走 + 小车横移到工位正上方
+				p = gantry_pos(name, _rc.h)
+			elif to != "":
+				var pts := _seg_path(name, str(info["from"]), to, kind)
+				if pts.size() >= 2:
+					p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
 				else:
-					var pts := _seg_path(name, str(info["from"]), to, kind)
-					if pts.size() >= 2:
-						p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
-					else:
-						p = _rp.carriage_at(str(info["from"]), to, float(info["u"]), kind)
+					p = _rp.carriage_at(str(info["from"]), to, float(info["u"]), kind)
+			else:
+				p = _rp.anchor_of(str(info["from"]), kind)
 			var key := "%d|%d" % [int(roundf(p.x / 10.0)), int(roundf(p.y / 10.0))]
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
@@ -879,6 +898,44 @@ class MoverLayer:
 					str(riders[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.1, 0.1, 0.12))
 			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0), _label_of(name),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.85, 0.88, 0.95))
+
+		## 龙门吊在 t 时刻的车体位置（世界像素）。
+		## **大车**沿龙门吊轨中心线走（两端取工位在轨上的投影点）；
+		## **小车**沿轨的法向横移，把车体摆到工位正上方 —— 取件点、放件点都是。
+		## 一条腿内：横向先保持"上车点"的位置（吊着梁横着走），
+		## 最后 GANTRY_TRAVERSE_FRAC 的行程用来横移到目的地。
+		## 腿是首尾相接的（上条腿的终点就是下条腿的起点），所以横向坐标天然连续，
+		## 不需要在腿首再横移一次；停靠时就停在工位正上方。
+		## 横向全程夹在 ±轨距/2 之内 —— 这就是"横移范围只能落在轨距之间"。
+	func gantry_pos(mover: String, t: float) -> Vector2:
+		var info := _rc.mover_at(mover, t)
+		var from := str(info["from"])
+		var to := str(info["to"])
+		var n := _rp.gantry_normal()
+		var half := _rp.gantry_half_span_px()
+		if to == "":
+			# 停靠：停在工位正上方
+			return _rp.anchor_of(from, "gantry") + n * clampf(_rp.lateral_px(from), -half, half)
+		# 这一腿的起点/终点工位 + 腿内进度 p。查不到腿时退回"当前这一段"的 from/to，
+		# 用段内进度当 p —— 腿尾那一帧（mover_at 是 4 位小数的缓存、leg_at 用真值）
+		# 会出现"还在走但腿已结束"，这时 u≈1 正好落在目的地上，不会跳回中途节点。
+		var src := from
+		var dst := to
+		var p := clampf(float(info["u"]), 0.0, 1.0)
+		var leg := _rc.doc.leg_at(mover, t)
+		if not leg.is_empty():
+			src = str(leg["from"])
+			dst = str(leg["to"])
+			var t0 := float(leg["t0"])
+			var t1 := float(leg["t1"])
+			p = clampf((t - t0) / maxf(t1 - t0, 1e-9), 0.0, 1.0)
+		# **两段式**：前 (1-FRAC) 只走大车（横向一动不动），后 FRAC 只横移（大车停着）。
+		# 两件事绝不能同时插值 —— 那画出来就是斜着飞过去（实测："不能斜着移动"）。
+		var bu := clampf(p / maxf(1.0 - GANTRY_TRAVERSE_FRAC, 1e-6), 0.0, 1.0)
+		var bridge := _rp.anchor_of(src, "gantry").lerp(_rp.anchor_of(dst, "gantry"), bu)
+		var k := clampf((p - (1.0 - GANTRY_TRAVERSE_FRAC)) / GANTRY_TRAVERSE_FRAC, 0.0, 1.0)
+		var lat := lerpf(_rp.lateral_px(src), _rp.lateral_px(dst), smoothstep(0.0, 1.0, k))
+		return bridge + n * clampf(lat, -half, half)
 
 		## 这段走的路径：闭环边（回程）绕返回线，其余按最短路径。
 		## 必须与生成器算边长的口径一致，否则画面距离和仿真时长对不上。

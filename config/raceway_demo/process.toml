@@ -211,13 +211,10 @@ edges.'cure2-p2' = 477.974494934082
 
 [tracks.gan_line]
 kind = 'path'
-positions = ['f2f', 'f1f', 'cure1', 'cure2', 'rebar', 'sto1', 'sto2', 'sto3', 'sto4', 'tru']
+positions = ['cure1', 'cure2', 'sto1', 'sto2', 'sto3', 'sto4', 'tru']
 # 相邻边长度（米）
-edges.'f2f-f1f' = 0.32476806640625
-edges.'f1f-cure1' = 80.3233642578125
 edges.'cure1-cure2' = 0.82312011718751
-edges.'cure2-rebar' = 37.5379333496094
-edges.'rebar-sto1' = 40.0
+edges.'cure2-sto1' = 77.5379333496094
 edges.'sto1-sto2' = 60.0
 edges.'sto2-sto3' = 60.0
 edges.'sto3-sto4' = 60.0
@@ -237,7 +234,7 @@ speed = 1.0   # 米/秒
 
 [movers.g1]
 track = 'gan_line'
-start = 'f2f'
+start = 'cure1'
 speed = 0.5   # 米/秒
 
 

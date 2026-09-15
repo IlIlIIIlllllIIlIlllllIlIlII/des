@@ -44,14 +44,34 @@ var _grid_layer: Node2D
 var _ghost: Node2D
 
 # 交互状态
+## **权威选中集**：存**模型对象**（StationDef / 轨道字典），不是节点。
+## 因为 `_rebuild_station_nodes()` 每次都会把节点全部释放 —— 存节点的话一重建选中就丢，
+## 多选更没法用。节点高亮由这两个集合反推（见 `_sync_selection_visuals()`）。
+var _sel_defs: Array[StationDef] = []
+var _sel_rails: Array[Dictionary] = []
+## 主选（供属性面板沿用）：选中集的第一项，由 `_sync_selection_visuals()` 派生。
 var _selected: StationNode = null
 var _selected_rail: Dictionary = {}
+## 框选：空白处左键拖拽拉出的矩形（世界坐标）
+var _marquee_from := Vector2.ZERO
+var _marquee_to := Vector2.ZERO
+var _marqueeing := false
+var _marquee_rect: Node2D = null
 var _drag_node: StationNode = null
 var _drag_off := Vector2.ZERO
+## 左键按下时的鼠标位置（屏幕坐标）。用来区分"单击选中"与"拖动"：
+## 不设阈值的话，按下那一刻就进了拖动逻辑，单击选中会把资源/轨道吸附到网格上瞬移一段。
+var _drag_press := Vector2.ZERO
+const DRAG_THRESHOLD_PX := 4.0   # 鼠标移动超过这么多像素才算拖动
 var _drag_origin: Array = []   # [pos_px, offset_m]：拖动前的位置，重叠时回退用
-var _drag_rail: Dictionary = {}
-var _drag_rail_anchor := Vector2.ZERO
-var _drag_rail_origin: Array = []
+
+## 组拖动（多选、或选中了轨道）：按下瞬间快照全部选中项的原位，
+## 之后每帧按**吸附后的增量**整体平移 —— 用增量而不是各自吸附绝对位置，
+## 组内的相对关系才能严格保持不变。
+var _g_drag := false
+var _g_anchor := Vector2.ZERO                 # 按下时的世界坐标
+var _g_defs: Array = []                       # [{def, pos}] 选中的自由站点
+var _g_rails: Array = []                      # [{rail, ends}] 选中的轨道（ends 深拷贝）
 
 # 铺轨 / 存梁矩阵工具
 var _rail_drawing := false
@@ -83,7 +103,6 @@ var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个
 var _insp_rail_len: SpinBox = null
 var _demand_box: VBoxContainer
 var _brief_edit: TextEdit
-var _scale_spin: SpinBox
 var _scenario_label: Label
 var _ui_building := false
 
@@ -103,7 +122,7 @@ func _ready() -> void:
 func _make_default_layout() -> YardLayout:
 	var l := YardLayout.new()
 	l.name = "my_yard"
-	l.scale_m_per_px = 1.0 / 12.0   # 12 px/米（与资源默认渲染同比例）
+	# 比例尺由 YardLayout.SCALE_M_PER_PX 定死（12 px/米），这里不用也不能再设。
 	# 两条真实直线轨道（轨道优先）：台车正线 + 龙门吊轨。700px ÷ 12px/米 ≈ 58.3m
 	l.rails = [
 		{"id": "pallet_line", "kind": "pallet", "gauge_m": 1.0, "ends": [[120.0, 320.0], [820.0, 320.0]]},
@@ -284,17 +303,8 @@ func _build_ui() -> void:
 	_scenario_label = Label.new()
 	_scenario_label.text = "方案：—"
 	toolbar.add_child(_scenario_label)
-	var scale_lbl := Label.new()
-	scale_lbl.text = "像素/米："
-	toolbar.add_child(scale_lbl)
-	_scale_spin = SpinBox.new()
-	_scale_spin.min_value = 1.0
-	_scale_spin.max_value = 100.0
-	_scale_spin.step = 1.0
-	_scale_spin.value = 12.0
-	_scale_spin.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_scale_spin.value_changed.connect(_on_scale_changed)
-	toolbar.add_child(_scale_spin)
+	# 比例尺已写死成 12 px/米（`YardLayout.SCALE_M_PER_PX`），原来的「像素/米」可写框去掉 ——
+	# 它就是当年演示布局被改成 2 px/米、以及"同一个场地两种比例"的来源。
 	toolbar.add_child(_make_button("生成环线", _on_gen_ring))
 	_rail_kind_opt = OptionButton.new()
 	_rail_kind_opt.add_item("台车线（普通）")
@@ -396,6 +406,9 @@ func _build_ui() -> void:
 	_ghost = GhostRect.new()
 	_ghost.visible = false
 	_world.add_child(_ghost)
+	_marquee_rect = MarqueeRect.new()   # 框选矩形（世界坐标，挂在 _world 下）
+	_marquee_rect.visible = false
+	_world.add_child(_marquee_rect)
 	_rail_preview = Line2D.new()
 	_rail_preview.width = 3.0
 	_rail_preview.default_color = Color(0.95, 0.9, 0.35, 0.9)
@@ -719,10 +732,7 @@ func _default_plan(type: String) -> Vector2:
 func _refresh_from_layout() -> void:
 	_ui_building = true
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
-	_scale_spin.set_value_no_signal(1.0 / maxf(_layout.scale_m_per_px, 1e-3))
 	_track_layer.set_layout(_layout)
-	var _gv := _compute_guides()
-	_grid_layer.call("set_guides", str(_gv["axis"]), float(_gv["head"]), float(_gv["tail"]))
 	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
 	_rebuild_rail_nodes()
 	_rebuild_station_nodes()
@@ -735,10 +745,17 @@ func _rebuild_rail_nodes() -> void:
 	for c in _rails_layer.get_children():
 		c.queue_free()
 	_rails_layer.get_children().clear()
+	# 选中集里已被删掉的轨道清出去，否则高亮对不上
+	var keep: Array[Dictionary] = []
+	for rd in _sel_rails:
+		if _layout.rails.has(rd):
+			keep.append(rd)
+	_sel_rails = keep
+	_selected_rail = _sel_rails[0] if not _sel_rails.is_empty() else {}
 	for r in _layout.rails:
 		var rn := RailNode.new()
 		rn.setup(r as Dictionary, _layout.scale_m_per_px)
-		rn.selected = r == _selected_rail
+		rn.selected = _sel_rails.has(r)
 		_rails_layer.add_child(rn)
 
 
@@ -746,13 +763,20 @@ func _rebuild_station_nodes() -> void:
 	for c in _stations_layer.get_children():
 		c.queue_free()
 	_stations_layer.get_children().clear()
-	_selected = null  # 旧节点已释放，丢弃过期选中引用
+	_selected = null  # 旧节点已释放
 	_drag_node = null
+	# 选中集里已被删掉的站点清出去
+	var keep: Array[StationDef] = []
+	for sd in _sel_defs:
+		if _layout.stations.has(sd):
+			keep.append(sd)
+	_sel_defs = keep
 	for sd in _layout.stations:
 		var node := StationNode.new()
 		node.setup(sd, _layout.scale_m_per_px)
 		node.pick_requested.connect(_on_station_pick)
 		_stations_layer.add_child(node)
+	_sync_selection_visuals()   # 选中集存的是模型对象，所以重建节点后选中不丢
 
 
 func _rebuild_demand_ui() -> void:
@@ -975,25 +999,218 @@ func _drag_station_on_rail(node: StationNode) -> void:
 	_mark_overlap(node)
 
 
+## 左键按下后是否真的移动过（超过阈值）。按住不动 = 单击选中，不进任何拖动逻辑。
+func _drag_exceeded() -> bool:
+	if _drag_press == Vector2.ZERO:
+		return false
+	return get_global_mouse_position().distance_to(_drag_press) > DRAG_THRESHOLD_PX
+
+
 ## 左键松开：结束拖拽。结束时若仍与别的资源重叠 → 回退到拖动前的位置（硬约束）。
+## 只是单击（没超过阈值）时位置压根没被改过，这里不用做任何事。
 func _end_drag() -> bool:
-	var was_drag := _drag_node != null or not _drag_rail.is_empty()
-	if _drag_node != null and _drag_node.def != null:
+	var dragged := _drag_exceeded()
+	# 按住 Ctrl 拖 = **拖出一份副本**：原件复位、副本落在落点。
+	# 判定放在松手这一刻 —— 起点 delta=0 必然与原位置重叠，起点就判会永远拒绝。
+	var wants_dup := dragged and Input.is_key_pressed(KEY_CTRL)
+	_drag_press = Vector2.ZERO
+	var was_drag := dragged and (_drag_node != null or _g_drag)
+	if _g_drag:
+		if dragged:
+			_apply_group_drag(_mouse_world - _g_anchor)   # 对齐到最终落点
+		if wants_dup:
+			var delta := _group_delta(_mouse_world - _g_anchor)
+			_revert_group_drag()
+			_duplicate_selection(delta)
+		elif dragged and _group_hits_overlap():
+			_revert_group_drag()
+			_show_toast("已回退：移动后与别的资源重叠（资源不可重叠；移动台座可穿过模板/养护棚）")
+		_g_drag = false
+		_g_defs.clear()
+		_g_rails.clear()
+	elif _drag_node != null and _drag_node.def != null:
 		var sd := _drag_node.def as StationDef
-		var hit := _find_overlap(sd, sd.pos_px)
-		if hit != null and _drag_origin.size() == 2:
-			sd.pos_px = _drag_origin[0] as Vector2
-			sd.offset_m = float(_drag_origin[1])
-			_drag_node.position = sd.pos_px
-			_show_toast("已回退：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
+		if dragged:
+			var moved := sd.pos_px
+			if wants_dup:
+				# 原件复位，再按位移在落点复制一份
+				if _drag_origin.size() == 2:
+					sd.pos_px = _drag_origin[0] as Vector2
+					sd.offset_m = float(_drag_origin[1])
+					_drag_node.position = sd.pos_px
+				_duplicate_station(sd, moved - sd.pos_px)
+			else:
+				var hit := _find_overlap(sd, sd.pos_px)
+				if hit != null and _drag_origin.size() == 2:
+					sd.pos_px = _drag_origin[0] as Vector2
+					sd.offset_m = float(_drag_origin[1])
+					_drag_node.position = sd.pos_px
+					_show_toast("已回退：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
 		_drag_node.overlap_highlight = false
 		_drag_node.queue_redraw()
 	_drag_origin = []
 	_drag_node = null
-	_drag_rail = {}
 	if was_drag:
 		_rebuild_tracks()
 	return was_drag
+
+
+# ---------------------------------------------------------------------------
+# 组平移 / 复制
+# ---------------------------------------------------------------------------
+
+## 组拖动快照。**挂轨站点不单独参与平移** —— 它的位置是「轨道 + 里程」派生的，
+## 那条轨若也在选中集里，动轨道时会自动带着它走（见 `_apply_group_drag`）。
+func _begin_group_drag(world_pos: Vector2) -> void:
+	_g_drag = true
+	_g_anchor = world_pos
+	_g_defs.clear()
+	_g_rails.clear()
+	for sd in _sel_defs:
+		if sd.rail == "":
+			_g_defs.append({"def": sd, "pos": sd.pos_px})
+	for rd in _sel_rails:
+		_g_rails.append({"rail": rd, "ends": (rd.get("ends", []) as Array).duplicate(true)})
+
+
+## 把原始位移吸附到网格，返回实际增量。**整组共用同一个增量**，组内相对关系严格不变。
+func _group_delta(raw: Vector2) -> Vector2:
+	return _snap_point(_g_anchor + raw) - _snap_point(_g_anchor)
+
+
+func _apply_group_drag(raw: Vector2) -> void:
+	var d := _group_delta(raw)
+	for it in _g_defs:
+		var e := it as Dictionary
+		var sd := e["def"] as StationDef
+		if sd != null and _layout.stations.has(sd):
+			sd.pos_px = (e["pos"] as Vector2) + d
+	for it2 in _g_rails:
+		var e2 := it2 as Dictionary
+		var rd := e2["rail"] as Dictionary
+		if not _layout.rails.has(rd):
+			continue
+		rd["ends"] = _translate_ends(e2["ends"] as Array, d)
+	if _g_rails.is_empty():
+		for it3 in _g_defs:
+			_sync_station_node((it3 as Dictionary)["def"] as StationDef)
+		_sync_selection_visuals()
+	else:
+		# 轨道动了 → 依附站点位置由生成器重算，自动跟随
+		_rebuild_tracks()
+	_sync_inspector_live()
+
+
+func _revert_group_drag() -> void:
+	for it in _g_defs:
+		var e := it as Dictionary
+		var sd := e["def"] as StationDef
+		if sd != null and _layout.stations.has(sd):
+			sd.pos_px = e["pos"] as Vector2
+	for it2 in _g_rails:
+		var e2 := it2 as Dictionary
+		var rd := e2["rail"] as Dictionary
+		if _layout.rails.has(rd):
+			rd["ends"] = (e2["ends"] as Array).duplicate(true)
+	_rebuild_tracks()
+
+
+## 组移动后有没有压到**没被选中**的资源（组内互相压不算）
+func _group_hits_overlap() -> bool:
+	for sd in _sel_defs:
+		var hit := _find_overlap(sd, sd.pos_px)
+		if hit != null and not _sel_defs.has(hit):
+			return true
+	return false
+
+
+func _translate_ends(ends: Array, d: Vector2) -> Array:
+	var out: Array = []
+	for pt in ends:
+		out.append([float((pt as Array)[0]) + d.x, float((pt as Array)[1]) + d.y])
+	return out
+
+
+## 深拷贝一个站点（带 rail/offset_m/plan/params），并给个不重名的新 id
+func _clone_station(s: StationDef) -> StationDef:
+	var ns := StationDef.from_dict(s.to_dict())
+	ns.id = _unique_id(s.type)
+	return ns
+
+
+## 复制单个站点到指定位移处。落点压到别人就整件回退（与"资源不可重叠"口径一致）。
+func _duplicate_station(s: StationDef, delta: Vector2) -> void:
+	if s.rail != "":
+		_show_toast("挂轨资源请连同它的轨道一起复制（框选轨道后 Ctrl+拖拽）")
+		return
+	var ns := _clone_station(s)
+	ns.pos_px = s.pos_px + delta
+	var hit := _find_overlap(ns, ns.pos_px)
+	if hit != null:
+		_show_toast("无法复制：落点与「%s」重叠" % _disp(hit))
+		return
+	_layout.stations.append(ns)
+	_rebuild_tracks()
+	_set_selection([ns], [])
+	_show_toast("已复制 1 个资源")
+
+
+## 复制整个选中集。轨道**连带它上面的全部站点**一起复制（不管框有没有框住），
+## `role` 原样保留 —— 复制一条前进线就是真的多一条生产线。
+## 落点若压到别人 → 整体回退。
+func _duplicate_selection(delta: Vector2) -> void:
+	var rail_map := {}
+	var new_rails: Array = []
+	var new_defs: Array = []
+	for rd in _sel_rails:
+		if not _layout.rails.has(rd):
+			continue
+		var old_id := str(rd.get("id", ""))
+		var nid := _unique_rail_id(old_id)
+		var nd := rd.duplicate(true)
+		nd["id"] = nid
+		nd["ends"] = _translate_ends(rd.get("ends", []) as Array, delta)
+		_layout.rails.append(nd)
+		rail_map[old_id] = nid
+		new_rails.append(nd)
+		for sd0 in _layout.stations.duplicate():   # 复制时别遍历到刚加进去的
+			var s := sd0 as StationDef
+			if s.rail != old_id:
+				continue
+			var ns := _clone_station(s)
+			ns.rail = nid                          # 指向新轨（否则副本会叠在原件上）
+			_layout.stations.append(ns)
+			new_defs.append(ns)
+	var skipped := 0
+	for sd2 in _sel_defs:
+		if sd2.rail != "":
+			# 挂在"没被复制的那条轨"上的站点不复制，否则会落在原件正上方
+			if not rail_map.has(sd2.rail):
+				skipped += 1
+			continue
+		var ns2 := _clone_station(sd2)
+		ns2.pos_px = sd2.pos_px + delta
+		_layout.stations.append(ns2)
+		new_defs.append(ns2)
+	# **先重建**：挂轨站点的 `pos_px` 是派生量，深拷贝出来时还是 (0,0)；
+	# 重建之后它们才落到新轨上，这一刻做重叠判定才有意义。
+	_rebuild_tracks()
+	# 落点重叠 → 整批撤销
+	for nd2 in new_defs:
+		var hit := _find_overlap(nd2, nd2.pos_px)
+		if hit != null and not new_defs.has(hit):
+			for k in new_defs:
+				_layout.stations.erase(k)
+			for k2 in new_rails:
+				_layout.rails.erase(k2)
+			_rebuild_tracks()
+			_show_toast("无法复制：落点与「%s」重叠" % _disp(hit))
+			return
+	_set_selection(new_defs, new_rails)
+	var msg := "已复制 %d 个资源 · %d 条轨道" % [new_defs.size(), new_rails.size()]
+	if skipped > 0:
+		msg += "（%d 个挂轨资源未随行，请连同它们的轨道一起选）" % skipped
+	_show_toast(msg)
 
 
 ## 拖动中的实时反馈：与别的资源重叠就把框画红（松手会被回退）
@@ -1014,15 +1231,79 @@ func _find_rail(rid: String) -> Dictionary:
 	return {}
 
 
-func _select_station(node: StationNode) -> void:
-	if _selected != null:
-		_selected.selected = false
-		_selected.queue_redraw()
-	_selected = node
-	if _selected != null:
-		_selected.selected = true
-		_selected.queue_redraw()
+# ---------------------------------------------------------------------------
+# 选中集（多选）
+# ---------------------------------------------------------------------------
+
+func _selection_count() -> int:
+	return _sel_defs.size() + _sel_rails.size()
+
+
+## 主选站点的 def（属性面板用）。没选中站点返回 null。
+func _primary_def() -> StationDef:
+	return _sel_defs[0] if not _sel_defs.is_empty() else null
+
+
+## 设定选中集并刷新画面 + 属性面板。defs/rails 传空 = 取消全部选中。
+func _set_selection(defs: Array, rails: Array) -> void:
+	_sel_defs.clear()
+	for d in defs:
+		if d is StationDef and not _sel_defs.has(d):
+			_sel_defs.append(d)
+	_sel_rails.clear()
+	for r in rails:
+		if r is Dictionary and not _sel_rails.has(r):
+			_sel_rails.append(r)
+	_sync_selection_visuals()
 	_rebuild_inspector()
+
+
+## 把 `_sel_defs` / `_sel_rails` 映射成节点高亮，并派生"主选"。
+## **节点重建后必须调**（`_rebuild_station_nodes()` 会把节点全部释放）——
+## 这也是选中集存"模型对象"而不是"节点"的原因。
+func _sync_selection_visuals() -> void:
+	_selected = null
+	for c in _stations_layer.get_children():
+		var n := c as StationNode
+		var on := n.def != null and _sel_defs.has(n.def)
+		if n.selected != on:
+			n.selected = on
+			n.queue_redraw()
+		if on and _selected == null:
+			_selected = n
+	for c in _rails_layer.get_children():
+		var rn := c as RailNode
+		var on2 := _sel_rails.has(rn.rail)
+		if rn.selected != on2:
+			rn.selected = on2
+			rn.queue_redraw()
+	_selected_rail = _sel_rails[0] if not _sel_rails.is_empty() else {}
+
+
+## Shift+点：切换单个站点的在选状态（加选/减选），轨道选中集保持不动。
+func _toggle_station_in_selection(sd: StationDef) -> void:
+	var defs := _sel_defs.duplicate()
+	if defs.has(sd):
+		defs.erase(sd)
+	else:
+		defs.append(sd)
+	_set_selection(defs, _sel_rails)
+
+
+## 单件选中（覆盖整个选中集）。传 null = 全部取消。
+func _select_station(node: StationNode) -> void:
+	if node == null or node.def == null:
+		_set_selection([], [])
+	else:
+		_set_selection([node.def], [])
+
+
+## 单条轨道选中（覆盖整个选中集）。传 {} = 全部取消。
+func _select_rail(r: Dictionary) -> void:
+	if r.is_empty():
+		_set_selection([], [])
+	else:
+		_set_selection([], [r])
 
 
 func _delete_station(node: StationNode) -> void:
@@ -1053,26 +1334,21 @@ func _delete_station_def(sd: StationDef) -> void:
 
 func _process(_delta: float) -> void:
 	# 拖拽/幽灵用每帧轮询驱动（不依赖 motion 事件，SubViewport 内更稳）
-	if _drag_node != null or not _template_drag.is_empty() or _panning or not _drag_rail.is_empty():
+	if _drag_node != null or _g_drag or _marqueeing or not _template_drag.is_empty() or _panning:
 		_mouse_world = _screen_to_world(get_global_mouse_position())
-		if not _drag_rail.is_empty() and _drag_rail_origin.size() == 2:
-			var delta := _mouse_world - _drag_rail_anchor
-			var o0 := _drag_rail_origin[0] as Array
-			var o1 := _drag_rail_origin[1] as Array
-			_drag_rail["ends"] = [
-				[float(o0[0]) + delta.x, float(o0[1]) + delta.y],
-				[float(o1[0]) + delta.x, float(o1[1]) + delta.y],
-			]
-			_snap_rail_ys(_drag_rail)  # 台车线拖动时端头对齐基准线
-			GeneratorUtil.build_tracks_from_rails(_layout)
-			_track_layer.set_layout(_layout)
-			_rebuild_station_nodes()
-			_rebuild_rail_nodes()
-			_select_station(null)
-			_sync_inspector_live()
-			return
-		if _drag_node != null and _drag_node.def != null:
-			if _drag_node.def.rail != "":
+		# **按住还没移动**（≤ 阈值）就不算拖动。否则"单击选中"也会跑一遍拖动逻辑：
+		# 自由资源会被 _snap_point 吸附到最近网格顶点、挂轨资源会滑到鼠标位置、
+		# 轨道端点会被吸附 —— 表现就是"点一下就瞬移一段"，
+		# 且因为网格档位随缩放变，位置正好对齐时又不跳（实测"有时候点击又不会"）。
+		var dragging := _drag_exceeded()
+		if _marqueeing:
+			_marquee_to = _mouse_world
+			_update_marquee(dragging)
+		elif _g_drag and dragging:
+			_apply_group_drag(_mouse_world - _g_anchor)   # 整组按同一个增量平移
+		elif _drag_node != null and _drag_node.def != null and dragging:
+			# 单个：保持原行为（自由站吸附网格顶点 / 挂轨站沿轨滑动）
+			if _drag_node.def.rail != "" and not _sel_rails.has(_find_rail(_drag_node.def.rail)):
 				_drag_station_on_rail(_drag_node)
 			else:
 				_drag_free_station(_drag_node)
@@ -1097,10 +1373,32 @@ func _process(_delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	# 键盘：删除选中（画布鼠标交互统一走 CanvasOverlay._on_canvas_input）
-	if event.is_action_pressed("delete_selected") and _selected != null:
-		_delete_station(_selected)
+	# 键盘：删除**整组选中**（画布鼠标交互统一走 CanvasOverlay._on_canvas_input）
+	if event.is_action_pressed("delete_selected") and _selection_count() > 0:
+		_delete_selection()
 		get_viewport().set_input_as_handled()
+
+
+## Delete 键：删掉整组选中。**先删轨道**（连带挂它上面的站点），再删剩下的站点，
+## 否则同一条轨上的站点会被删两次（第二次是无效引用）。
+func _delete_selection() -> void:
+	var n_rails := _sel_rails.size()
+	var rails := _sel_rails.duplicate()
+	var defs := _sel_defs.duplicate()
+	_sel_defs.clear()
+	_sel_rails.clear()
+	for rd in rails:
+		_delete_rail_silent(rd as Dictionary)
+	var n_defs := 0
+	for sd in defs:
+		if _layout.stations.has(sd):   # 可能已被上面的删轨连带删掉
+			_layout.stations.erase(sd)
+			n_defs += 1
+	_rebuild_tracks()
+	_sync_selection_visuals()
+	_rebuild_inspector()
+	if n_rails > 0 or n_defs > 0:
+		_show_toast("已删除 %d 个资源 · %d 条轨道（无撤销）" % [n_defs, n_rails])
 
 
 func _on_canvas_input(event: InputEvent) -> void:
@@ -1161,55 +1459,136 @@ func _on_canvas_input(event: InputEvent) -> void:
 			_panning = false
 	elif mb.button_index == MOUSE_BUTTON_LEFT:
 		if mb.pressed:
-			_begin_pick(world)
+			_drag_press = get_global_mouse_position()   # 记下来，用于区分单击与拖动
+			_begin_pick(world, mb.shift_pressed)        # Shift+点 = 加选/减选
 		else:
-			_end_drag()
+			_finish_click()
 
 
-func _begin_pick(world_pos: Vector2) -> void:
+func _begin_pick(world_pos: Vector2, additive := false) -> void:
 	# 从顶层向下的命中栈（站优先于轨）
 	var hits: Array = []
 	for c in _stations_layer.get_children():
 		var node := c as StationNode
 		if node.owns_mouse(node.to_local(world_pos)):
 			hits.append(node)
-	if hits.is_empty():
-		_select_station(null)
-		if not _try_pick_rail(world_pos):
-			_select_rail({})
-	else:
+	if not hits.is_empty():
 		var node := hits[hits.size() - 1] as StationNode
-		_select_rail({})
-		_select_station(node)
+		if additive:
+			_toggle_station_in_selection(node.def)
+		elif not _sel_defs.has(node.def):
+			# 已经在选中集里的 → 保持整组选中（这样能整组一起拖）
+			_set_selection([node.def], [])
 		_drag_node = node
 		_drag_off = node.position - world_pos
-		# 记下拖动前的位置：松手时若与别的资源重叠，要回退到这里
-		var sd := node.def as StationDef
-		_drag_origin = [sd.pos_px, sd.offset_m] as Array
+		if _is_group_drag():
+			_begin_group_drag(world_pos)
+		else:
+			# 单个：保持原有的单项拖动（自由站吸附网格顶点 / 挂轨站沿轨滑动）
+			_drag_origin = [node.def.pos_px, node.def.offset_m] as Array
+		return
+	# 空白处：先试选中轨道；都没中就准备拉框（结果在松手时才应用）
+	if _try_pick_rail(world_pos, additive):
+		_begin_group_drag(world_pos)
+		return
+	_marquee_from = world_pos
+	_marquee_to = world_pos
+	_marqueeing = true
 
 
-func _try_pick_rail(world_pos: Vector2) -> bool:
-	for c in _rails_layer.get_children():
-		var rn := c as RailNode
-		if rn.hit_point(rn.to_local(world_pos), 9.0):
-			_select_rail(rn.rail)
-			_drag_rail = rn.rail
-			_drag_rail_anchor = world_pos
-			_drag_rail_origin = ((rn.rail.get("ends", []) as Array).duplicate(true))
+## 左键松开：拉框中 → 按框应用选中；否则收尾拖动。
+## "按下在空白处"只是**候选**拉框 —— 没超过拖动阈值就退回原来的"单击空白 = 取消选中"。
+func _finish_click() -> void:
+	if not _marqueeing:
+		_end_drag()
+		return
+	var was_drag := _drag_exceeded()
+	var from := _marquee_from
+	_marqueeing = false
+	_drag_press = Vector2.ZERO
+	_hide_marquee()
+	if was_drag:
+		_apply_marquee_selection(Rect2(from, _marquee_to - from).abs())
+	else:
+		_set_selection([], [])
+		_try_pick_rail(from)   # 命中就换成选中那条轨（原"单击空白"的行为）
+
+
+# ---------------------------------------------------------------------------
+# 框选
+# ---------------------------------------------------------------------------
+
+func _update_marquee(show_it: bool) -> void:
+	if _marquee_rect == null:
+		return
+	_marquee_rect.visible = show_it
+	if show_it:
+		_marquee_rect.call("set_rect", Rect2(_marquee_from, _marquee_to - _marquee_from).abs())
+		_marquee_rect.queue_redraw()
+
+
+func _hide_marquee() -> void:
+	if _marquee_rect != null:
+		_marquee_rect.visible = false
+
+
+## 按框应用选中：站点按**外框**相交，轨道按**中心线**相交。
+## 轨道刻意不用"±轨距/2 的画带" —— 龙门吊轨轨距几百米，用画带会把整个场地都套进来。
+func _apply_marquee_selection(rect: Rect2) -> void:
+	var defs: Array = []
+	for sd in _layout.stations:
+		if StationNode.geom_rect(sd, sd.pos_px, _layout.scale_m_per_px).intersects(rect):
+			defs.append(sd)
+	var rails: Array = []
+	for rd in _layout.rails:
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		if _seg_intersects_rect(a, b, rect):
+			rails.append(rd)
+	_set_selection(defs, rails)
+
+
+## 线段与矩形是否相交（端点在框内也算 —— 轨道很长、只框住一段也算选中）
+func _seg_intersects_rect(a: Vector2, b: Vector2, r: Rect2) -> bool:
+	if r.has_point(a) or r.has_point(b):
+		return true
+	var c0 := r.position
+	var c1 := Vector2(r.end.x, r.position.y)
+	var c2 := r.end
+	var c3 := Vector2(r.position.x, r.end.y)
+	var corners := [c0, c1, c2, c3]
+	for i in 4:
+		if Geometry2D.segment_intersects_segment(a, b, corners[i], corners[(i + 1) % 4]) != null:
 			return true
 	return false
 
 
-func _select_rail(r: Dictionary) -> void:
-	_selected_rail = r
+## 单选一个自由站 → 走原有单项拖动；其余（多选 / 含轨道）→ 走组平移。
+func _is_group_drag() -> bool:
+	if not _sel_rails.is_empty():
+		return true
+	return _sel_defs.size() != 1
+
+
+func _try_pick_rail(world_pos: Vector2, additive := false) -> bool:
 	for c in _rails_layer.get_children():
 		var rn := c as RailNode
-		rn.selected = rn.rail == r
-		rn.queue_redraw()
-	if r.is_empty():
-		_rebuild_inspector()
-	else:
-		_rebuild_inspector()
+		if not rn.hit_point(rn.to_local(world_pos), 9.0):
+			continue
+		if additive:
+			var rails := _sel_rails.duplicate()
+			if rails.has(rn.rail):
+				rails.erase(rn.rail)
+			else:
+				rails.append(rn.rail)
+			_set_selection(_sel_defs, rails)
+		elif not _sel_rails.has(rn.rail):
+			_set_selection([], [rn.rail])
+		return true
+	return false
 
 
 func _screen_to_world(screen_pos: Vector2) -> Vector2:
@@ -1266,14 +1645,6 @@ func _on_gen_ring() -> void:
 		return
 	_rebuild_tracks()
 	_show_toast("轨道已生成（直线轨 → 折返闭环）")
-
-
-func _on_scale_changed(v_px_per_m: float) -> void:
-	if _ui_building:
-		return
-	_layout.scale_m_per_px = 1.0 / maxf(v_px_per_m, 1e-3)
-	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
-	_rebuild_tracks()   # 内含 _rebuild_station_nodes()/_rebuild_rail_nodes()，资源尺寸随之更新
 
 
 # ---------------------------------------------------------------------------
@@ -1336,8 +1707,22 @@ func _do_load(path: String) -> void:
 # 属性面板
 # ---------------------------------------------------------------------------
 
+## 给属性面板里的**自动折行 Label** 一个确定的最小宽度。
+## 自动折行的 Label 在拿到真实宽度之前宽度是 0，Godot 会按"一行一个字符"折行算最小高度
+## —— 一行提示能报出几百像素，把面板最小高度顶穿窗口、逼得画布重排（画面瞬移）。
+## 宽度取右侧面板的最小宽度（300）减去左右内边距。
+func _inspector_min_width(l: Label) -> void:
+	l.custom_minimum_size = Vector2(268, 0)
+
+
 func _rebuild_inspector() -> void:
 	for c in _inspector_box.get_children():
+		# **立刻摘掉，再延迟释放**：只 queue_free() 的话旧控件这一帧仍挂在面板上，
+		# 新控件又已经加进来 —— 一帧内面板同时挂着 2~3 代属性控件（一次点击会调两次
+		# _rebuild_inspector），最小高度从 ~277 暴涨到 ~1198，容器被撑到超出窗口、
+		# 画布区域跟着重排 → 表现是"点资源时整个画面瞬移一下"
+		# （且只在**第二次**点资源起才明显：第一次的上一代只是一行提示）。
+		_inspector_box.remove_child(c)
 		c.queue_free()
 	_inspector_box.get_children().clear()
 	# 旧控件已释放：清空引用，等重建时重新挂上
@@ -1347,12 +1732,16 @@ func _rebuild_inspector() -> void:
 	_insp_anchor_ro = null
 	_insp_rail_spins = []
 	_insp_rail_len = null
-	if not _selected_rail.is_empty():
-		_build_rail_inspector(_selected_rail)
+	# 单选一条轨 → 轨道表单；单选一个站点 → 站点表单；多选 → 批量面板
+	if _sel_rails.size() == 1 and _sel_defs.is_empty():
+		_build_rail_inspector(_sel_rails[0])
 		return
-	if _selected == null or _selected.def == null:
+	if _selection_count() > 1:
+		_build_multiselect_inspector()
 		return
-	var sd := _selected.def
+	var sd := _primary_def()
+	if sd == null:
+		return
 	var id_edit := LineEdit.new()
 	id_edit.text = sd.id
 	id_edit.placeholder_text = "站点 id（将作为轨道节点名）"
@@ -1363,6 +1752,11 @@ func _rebuild_inspector() -> void:
 	var note := Label.new()
 	note.text = "每个资源 = 1 个单位；数量 = 画布上放置的个数（存梁台座用矩阵批量铺）"
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# **必须给个最小宽度**：自动折行的 Label 在拿到真实宽度之前宽是 0，
+	# Godot 就按"一行一个字符"折行算最小高度 —— 实测这个 1 行提示报出 677px，
+	# 把右侧面板的最小高度从 277 顶到 917，容器被撑到超出窗口、画布跟着重排，
+	# 表现是"点资源时整个画面瞬移一下"（且第二次点起才明显：上一代已有完整表单）。
+	_inspector_min_width(note)
 	note.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
 	note.add_theme_font_size_override("font_size", 12)
 	_inspector_box.add_child(note)
@@ -1486,7 +1880,7 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	_inspector_box.add_child(type_opt)
 	var gauge := SpinBox.new()
 	gauge.min_value = 0.1
-	gauge.max_value = 30.0
+	gauge.max_value = 500.0
 	gauge.step = 0.1
 	gauge.value = float(rd.get("gauge_m", 1.0))
 	gauge.value_changed.connect(func(v):
@@ -1520,6 +1914,7 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 		xh.add_theme_font_size_override("font_size", 11)
 		xh.add_theme_color_override("font_color", Color(0.6, 0.68, 0.8))
 		xh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(xh)   # 同上：没有最小宽度就会按零宽折行、虚报最小高度
 		_inspector_box.add_child(xh)
 
 	var ends0: Array = rd.get("ends", []) as Array
@@ -1569,6 +1964,7 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	hint.text = "拖动轨道可整体移动，沿线站点跟随；"
 	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_min_width(hint)   # 同上：没有最小宽度就会按零宽折行、虚报最小高度
 	_inspector_box.add_child(hint)
 	var del := Button.new()
 	del.text = "删除该轨道（含依附站点）"
@@ -1600,11 +1996,18 @@ func _xfer_end_key(rd: Dictionary, g: Dictionary) -> String:
 	return "head" if absf(mid - float(g["head"])) <= absf(mid - float(g["tail"])) else "tail"
 
 
-func _delete_rail(rd: Dictionary) -> void:
+## 只改数据，不重建、不弹提示 —— 给批量删除复用（那边统一收尾一次）
+func _delete_rail_silent(rd: Dictionary) -> void:
+	if not _layout.rails.has(rd):
+		return
 	for s in _layout.stations.duplicate():
 		if (s as StationDef).rail == str(rd.get("id", "")):
 			_layout.stations.erase(s)
 	_layout.rails.erase(rd)
+
+
+func _delete_rail(rd: Dictionary) -> void:
+	_delete_rail_silent(rd)
 	_select_rail({})
 	_rebuild_tracks()
 	_show_toast("已删除轨道")
@@ -1900,7 +2303,33 @@ func _on_rail_end_changed(v_m: float, rd: Dictionary, idx: int) -> void:
 
 ## 拖拽/移动过程中，把最新位置数值原地刷到属性面板输入框（不重建面板）。
 ## 用 set_value_no_signal 避免与回写信号互相触发；面板形态不匹配时（如自由站中途吸附到轨道）才重建一次。
+## 多选时属性面板显示什么：不再显示单件表单，只给"选了多少 + 删除"。
+## （要改单件属性就先只选它 —— 混在一起改语义不清，也容易误改。）
+func _build_multiselect_inspector() -> void:
+	var head := Label.new()
+	head.text = "已选中 %d 项" % _selection_count()
+	head.add_theme_font_size_override("font_size", 14)
+	head.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	_inspector_box.add_child(head)
+	var detail := Label.new()
+	detail.text = "资源 %d 个 · 轨道 %d 条" % [_sel_defs.size(), _sel_rails.size()]
+	detail.add_theme_color_override("font_color", Color(0.72, 0.76, 0.84))
+	_inspector_box.add_child(detail)
+	var hint := Label.new()
+	hint.text = "拖动任一项 = 整组移动；按住 Ctrl 拖动 = 拖出一份副本；Delete 删除整组。Shift+点 可加选/减选。"
+	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_min_width(hint)   # 自动折行的 Label 不给最小宽度会虚报最小高度（撑爆面板）
+	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
+	_inspector_box.add_child(hint)
+	var del := Button.new()
+	del.text = "删除选中（含依附站点）"
+	del.pressed.connect(_delete_selection)
+	_inspector_box.add_child(del)
+
+
 func _sync_inspector_live() -> void:
+	if _selection_count() > 1:
+		return   # 多选面板没有单件数值可刷，别每帧重建（重建会让面板高度抖一下）
 	var sc := maxf(_layout.scale_m_per_px, 1e-3)
 	if _selected != null and is_instance_valid(_selected) and _selected.def != null:
 		var sd := _selected.def
@@ -2002,6 +2431,19 @@ class GhostRect:
 		draw_rect(Rect2(-extents, extents * 2.0), Color(1, 1, 1, 0.8), false, 2.0, false)
 
 
+class MarqueeRect:
+	extends Node2D
+	## 框选矩形。坐标是**世界坐标**（本节点挂在 `_world` 下的原点处，与其它图层同一口径）
+	var rect := Rect2()
+
+	func set_rect(r: Rect2) -> void:
+		rect = r
+
+	func _draw() -> void:
+		draw_rect(rect, Color(0.45, 0.75, 1.0, 0.12), true)
+		draw_rect(rect, Color(0.55, 0.82, 1.0, 0.85), false, 1.5, false)
+
+
 class RailNode:
 	extends Node2D
 	## 可选中/拖动的直线轨道实体（双线+枕木；命中=点到线段距离）。
@@ -2014,13 +2456,29 @@ class RailNode:
 		_scale = scale
 		queue_redraw()
 
+	## 两条钢轨离中心线的距离（像素）。`_draw()` 与命中判定**共用这一个算式**，
+	## 否则"看着在哪"和"能不能点中"又会各算各的。
+	func rail_offsets_px() -> float:
+		return maxf(float(rail.get("gauge_m", 1.0)) * 0.5 / maxf(_scale, 1e-3), 4.0)
+
+	## 命中 = 点到**看得见的东西**的距离 ≤ tol：中心线 + 画出来的两条钢轨。
+	## 曾经只算中心线，轨距一大就完全点不中：龙门吊轨 264 m 时两条钢轨画在 ±1584 px，
+	## 而能点中的是一条看不见的中心线（实测"轨距加大后轨道不好选中"）。
+	## 台车线轨距 1 m，两条线只在 ±6 px、正好被 9 px 容差盖住，所以一直没暴露。
 	func hit_point(p: Vector2, tol: float) -> bool:
 		var ends: Array = rail.get("ends", [])
 		if ends.size() != 2:
 			return false
 		var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-		return _seg_dist(p, a, b) <= tol
+		if _seg_dist(p, a, b) <= tol:
+			return true
+		var off := rail_offsets_px()
+		var n := (b - a).normalized().orthogonal() * off
+		for sgn in [-1.0, 1.0]:
+			if _seg_dist(p, a + n * sgn, b + n * sgn) <= tol:
+				return true
+		return false
 
 	static func _seg_dist(p: Vector2, a: Vector2, b: Vector2) -> float:
 		var ab := b - a
@@ -2034,9 +2492,11 @@ class RailNode:
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var dir := p1 - p0
-		var gauge := float(rail.get("gauge_m", 1.0))
-		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)  # 轨距(米)→px，单侧平行线偏移
+		var off := rail_offsets_px()   # 轨距(米)→px 的单侧偏移；与 hit_point 共用同一算式
+		# 枕木长度不能跟着轨距放大：轨距几十米时枕木会横穿整个场地
+		var vw := minf(off, 10.0)
 		var n := dir.normalized().orthogonal() * off
+		var v := dir.normalized().orthogonal() * vw
 		var color := Color(0.95, 0.6, 0.25, 0.9) if str(rail.get("role", "")) == "xfer" \
 			else (Color(0.5, 0.85, 0.6, 0.85) if str(rail.get("kind", "")) == "pallet" \
 			else Color(0.55, 0.72, 1.0, 0.85))
@@ -2047,7 +2507,9 @@ class RailNode:
 		var segs := int(floor(dir.length() / 40.0))
 		for i in segs + 1:
 			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
+			for sgn2 in [-1.0, 1.0]:
+				draw_line(px + n * sgn2 - v * 1.6, px + n * sgn2 + v * 1.6,
+					Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
 		# 类型徽标 + 方向箭头（前进/返回）；MSDF 固定字号
 		var role := str(rail.get("role", ""))
 		var badge := "龙门" if str(rail.get("kind", "")) == "gantry" else \
@@ -2075,17 +2537,8 @@ class GridLayer:
 	extends Node2D
 	const STEP := 50.0        # 精细网格屏幕间距下限（px，由 _nice_step 保证）
 	const MAJOR := 100.0      # 主要网格（≈ 细格 ×2，随缩放自适应取档）
-	const RANGE := 2200.0
-	var _head_y := -10000.0
-	var _tail_y := -10000.0
-	var _guide_axis := "x"   # 端头轴的轴向：横向铺轨端头在左右（基准线竖直）
 	var _scale := 1.0 / 12.0  # 米/像素（默认 12px/米），刻度用它换算成米
-
-	func set_guides(axis: String, head_c: float, tail_c: float) -> void:
-		_guide_axis = axis
-		_head_y = head_c
-		_tail_y = tail_c
-		queue_redraw()
+	var _last_xf := Transform2D()   # 上一帧的 local→屏幕变换，用来发现"视野变了"（见 _process）
 
 	func set_scale_m(v: float) -> void:
 		_scale = v
@@ -2097,58 +2550,85 @@ class GridLayer:
 		return clampf(absf(s.x), 0.05, 50.0)
 
 
+	## 网格线是**按当前视野**算的（见 `_draw`），所以视野一变就必须重算。
+	## 不能指望各处调用方记得 `queue_redraw()`：平移走的是 `_camera.position -= ds/zoom`
+	## 那条路径，它没通知 —— 结果是**平移后网格整片不画、只有缩放才恢复**
+	## （CanvasItem 的绘制命令是缓存的，平移只移动画布、不会重跑 `_draw`）。
+	## 自己盯住 local→屏幕变换：平移 / 缩放 / 改窗口 / `_fit_view` 全覆盖，且不依赖调用方自觉。
+	func _process(_dt: float) -> void:
+		var xf := get_global_transform_with_canvas()
+		if not xf.is_equal_approx(_last_xf):
+			_last_xf = xf
+			queue_redraw()
+
+
 	func _draw() -> void:
 		var font := MsdfFonts.get_font()
 		var k := 1.0 / _zoom_scale()   # 仅线宽/半径的屏上恒定因子（取整）
 		var px_per_m := 1.0 / maxf(_scale, 1e-3)            # 世界像素/米
 		var screen_px_per_m := px_per_m * _zoom_scale()     # 屏幕像素/米（含相机缩放）
-		var mrange := RANGE * _scale                # 可视米跨度
+		# **按当前视野画网格线**，不要钉在原点周围固定的一段：
+		# 布局不一定围着原点摆（演示布局在 x≈3000..6000），钉住原点会让网格线只覆盖原点附近、
+		# 场地大半没有网格。按视野画还顺带把线数限制在"视口像素 / 40"条以内
+		# （_nice_step 保证格子屏幕间距 ≥40px 一档）。
+		# 用 **local→屏幕** 的逆变换（含 `_world` 自身的位移/缩放），
+		# 不能用 get_canvas_transform() —— 它只管 CanvasLayer+相机，漏掉父节点变换，
+		# 算出来的视野矩形会整体偏掉（实测刻度画到画面外 500 多像素）。
+		var vt := get_global_transform_with_canvas().affine_inverse()
+		var v0 := vt * Vector2.ZERO
+		var v1 := vt * Vector2(get_viewport_rect().size)
+		var lo := minf(v0.x, v1.x)
+		var hi := maxf(v0.x, v1.x)
+		var top := minf(v0.y, v1.y)
+		var bot := maxf(v0.y, v1.y)
 		# 米格按"屏幕间距"取 1m 阶梯：默认约 5m，放大逐步细化，最密 0.5m
 		var minor := _nice_step(screen_px_per_m, 0.5)
 		var major := _nice_step(screen_px_per_m, minor * 2.0)
 		# 细格（线宽取整、关羽化；坐标四舍五入到整数像素）
 		var c := Color(0.85, 0.88, 1.0, 0.15)
 		var w_fine := maxf(1.0, roundf(1.1 * k))
-		var m := ceilf(-mrange / minor) * minor   # 起点对齐步长整数倍，网格线严格过 0/±5/±10…
-		while m <= mrange:
-			var px := roundf(m * px_per_m)
-			if absf(px) > 0.5:
-				draw_line(Vector2(px, -RANGE), Vector2(px, RANGE), c, w_fine, false)
-				draw_line(Vector2(-RANGE, px), Vector2(RANGE, px), c, w_fine, false)
-			m += minor
+		# 竖线与横线**必须各迭代各的区间**：竖线扫 x 的 [lo,hi]、横线扫 y 的 [top,bot]。
+		# 曾经共用「按 x 迭代、两个方向都画」，场地不在原点附近时（演示布局 x≈3000..11000
+		# 而视野 y≈1800..2900）两个区间毫无交集 → 一条横线都画不出来（用户实测"网格显示不全"）。
+		var mx := ceilf(lo * _scale / minor) * minor   # 起点对齐步长整数倍，网格线严格过 0/±5/±10…
+		while mx * px_per_m <= hi:
+			var px := roundf(mx * px_per_m)
+			draw_line(Vector2(px, top), Vector2(px, bot), c, w_fine, false)
+			mx += minor
+		var my := ceilf(top * _scale / minor) * minor
+		while my * px_per_m <= bot:
+			var py := roundf(my * px_per_m)
+			draw_line(Vector2(lo, py), Vector2(hi, py), c, w_fine, false)
+			my += minor
 		# 大格（更亮粗）+ 米制刻度（固定字号 + MSDF，缩放不发糊）
 		var mc := Color(0.9, 0.93, 1.0, 0.42)
 		var tc := Color(0.9, 0.92, 1.0, 0.95)
 		var w_major := maxf(1.0, roundf(1.6 * k))
-		m = ceilf(-mrange / major) * major     # 大格同样对齐，否则刻度/轴线会整体错开数米
-		while m <= mrange:
-			var px := roundf(m * px_per_m)
-			if absf(px) > 0.5:
-				draw_line(Vector2(px, -RANGE), Vector2(px, RANGE), mc, w_major, false)
-				draw_line(Vector2(-RANGE, px), Vector2(RANGE, px), mc, w_major, false)
-				draw_string(font, Vector2(px + 4.0, 14.0), _m_label(m * px_per_m) + "m", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
-				draw_string(font, Vector2(4.0, px - 5.0), _m_label(m * px_per_m) + "m", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
-			m += major
-		# 坐标轴
+		var mx2 := ceilf(lo * _scale / major) * major   # 大格同样对齐，否则刻度/轴线会整体错开数米
+		while mx2 * px_per_m <= hi:
+			var px := roundf(mx2 * px_per_m)
+			draw_line(Vector2(px, top), Vector2(px, bot), mc, w_major, false)
+			var lblx := _m_label(mx2 * px_per_m) + "m"
+			draw_string(font, Vector2(px + 4.0 * k, 14.0 * k), lblx, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+			mx2 += major
+		var my2 := ceilf(top * _scale / major) * major
+		while my2 * px_per_m <= bot:
+			var py := roundf(my2 * px_per_m)
+			draw_line(Vector2(lo, py), Vector2(hi, py), mc, w_major, false)
+			var lbly := _m_label(my2 * px_per_m) + "m"
+			draw_string(font, Vector2(4.0 * k, py - 5.0 * k), lbly, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+			my2 += major
+		# 坐标轴（在视野里才画）
 		var axis := Color(0.95, 0.95, 1.0, 0.9)
 		var w_axis := maxf(1.0, roundf(1.8 * k))
-		draw_line(Vector2(-RANGE, 0), Vector2(RANGE, 0), axis, w_axis, false)
-		draw_line(Vector2(0, -RANGE), Vector2(0, RANGE), axis, w_axis, false)
-		# 原点标识
-		draw_circle(Vector2.ZERO, maxf(1.0, roundf(4.0 * k)), Color(0.95, 0.35, 0.35))
-		draw_string(font, Vector2(8.0, 18.0), "0m,0m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
-		# 端头/尾基准线：横向铺轨时是竖直线（端头在左右），纵向铺轨时是水平线。
-		# 吸附仍走网格顶点，这里只是"跑道头尾"的可视提示。
-		if _head_y > -9000.0:
-			var wg := maxf(1.0, roundf(1.6 * k))
-			var hc := Color(0.6, 0.78, 1.0, 0.5)
-			var gc := Color(0.5, 0.9, 0.8, 0.5)
-			if _guide_axis == "x":
-				draw_line(Vector2(_head_y, -RANGE), Vector2(_head_y, RANGE), hc, wg)
-				draw_line(Vector2(_tail_y, -RANGE), Vector2(_tail_y, RANGE), gc, wg)
-			else:
-				draw_line(Vector2(-RANGE, _head_y), Vector2(RANGE, _head_y), hc, wg)
-				draw_line(Vector2(-RANGE, _tail_y), Vector2(RANGE, _tail_y), gc, wg)
+		if top <= 0.0 and bot >= 0.0:
+			draw_line(Vector2(lo, 0), Vector2(hi, 0), axis, w_axis, false)
+		if lo <= 0.0 and hi >= 0.0:
+			draw_line(Vector2(0, top), Vector2(0, bot), axis, w_axis, false)
+		# 原点标识（在视野里才画）
+		if lo <= 0.0 and hi >= 0.0 and top <= 0.0 and bot >= 0.0:
+			draw_circle(Vector2.ZERO, maxf(1.0, roundf(4.0 * k)), Color(0.95, 0.35, 0.35))
+			draw_string(font, Vector2(8.0 * k, 18.0 * k), "0m,0m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
 
 	## 当前细格的世界像素间距（吸附粒度用它）：按屏幕间距选档，随缩放变细。
 	func minor_px() -> float:
@@ -2199,7 +2679,9 @@ class TrackLayer:
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var gauge := float(r.get("gauge_m", 1.0))
 		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)
+		var vw := minf(off, 10.0)   # 枕木长度不跟着轨距放大（同 _draw()）
 		var n := (p1 - p0).normalized().orthogonal() * off
+		var v := (p1 - p0).normalized().orthogonal() * vw
 		var color := Color(0.95, 0.6, 0.25, 0.9) if str(r.get("role", "")) == "xfer" \
 			else (Color(0.5, 0.85, 0.6, 0.85) if str(r.get("kind", "")) == "pallet" \
 			else Color(0.55, 0.72, 1.0, 0.85))
@@ -2209,7 +2691,9 @@ class TrackLayer:
 		var segs := int(floor(dir.length() / 40.0))
 		for i in segs + 1:
 			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			draw_line(px - n * 1.6, px + n * 1.6, Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
+			for sgn2 in [-1.0, 1.0]:
+				draw_line(px + n * sgn2 - v * 1.6, px + n * sgn2 + v * 1.6,
+					Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
 
 	func _draw_track_polylines() -> void:
 		for t in _tracks:

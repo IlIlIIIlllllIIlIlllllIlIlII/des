@@ -5,8 +5,17 @@ extends RefCounted
 
 const SCHEMA_VERSION := 2
 
+## **唯一的比例尺**：12 px/米。资源、轨道、网格、站点框全用这一换算。
+## 曾经它是 layout.json 里的一个字段（每个布局各存一份，编辑器顶部还能改），
+## 结果演示布局存了 0.5（= 2 px/米）而代码默认是 12 px/米 —— 同一个场地两种比例，
+## 站点框被放大 6 倍、网格掉到 50 m 一档、还报假的"资源重叠"。
+## 现在写死成常量：任何布局都不可能再"比例尺不对"。
+const SCALE_M_PER_PX := 1.0 / 12.0
+
 var name: String = "my_yard"
-var scale_m_per_px: float = 1.0 / 12.0   # 12 px/米：资源/轨道/网格统一用这一换算
+## 保留成成员而不是直接换成常量引用：编辑器/回放/生成器/RailPath 共有 ~50 处读它，
+## 但**没有任何地方再给它赋别的值**（`from_dict` 也不再从文件读）。
+var scale_m_per_px: float = SCALE_M_PER_PX
 var stations: Array[StationDef] = []
 # 轨道：Array[ {id, kind:'ring', order:[节点id...], edges:{"a-b":米}} ]（由 rails 推导）
 var tracks: Array = []
@@ -69,7 +78,6 @@ func to_dict() -> Dictionary:
 	return {
 		"version": SCHEMA_VERSION,
 		"name": name,
-		"scale_m_per_px": scale_m_per_px,
 		"stations": st,
 		"rails": rails.duplicate(true),
 		"tracks": tk,
@@ -83,13 +91,27 @@ func to_dict() -> Dictionary:
 static func from_dict(d: Dictionary) -> YardLayout:
 	var l := YardLayout.new()
 	l.name = str(d.get("name", "my_yard"))
-	l.scale_m_per_px = float(d.get("scale_m_per_px", 1.0 / 12.0))
+	# 比例尺是**全局常量**，文件里那个字段不再采信。但老文件
+	# （fixtures 写 2.0、演示布局写过 0.5）的像素坐标是按它自己的比例尺画的，
+	# 直接按 12 px/米 解释会让**米数缩水**（2.0 → 缩 24 倍）。所以先把坐标等比换算过来。
+	var k := 1.0
+	if d.has("scale_m_per_px"):
+		var old := float(d.get("scale_m_per_px", SCALE_M_PER_PX))
+		if absf(old) > 1e-9:
+			k = old / SCALE_M_PER_PX
+	if absf(k - 1.0) > 1e-9:
+		push_warning("布局「%s」仍写着旧的比例尺 %.6f 米/像素（%.1f px/米）；坐标已按 ×%.0f 换算到统一的 12 px/米，米数不变"
+			% [l.name, float(d.get("scale_m_per_px", 0.0)), 1.0 / maxf(float(d.get("scale_m_per_px", 1.0)), 1e-9), k])
 	var ver := int(d.get("version", 1))
 	var st: Variant = d.get("stations", [])
 	if st is Array:
 		for s in (st as Array):
 			if s is Dictionary:
-				l.stations.append(StationDef.from_dict(s))
+				var sd := StationDef.from_dict(s)
+				if sd != null:
+					# 依附轨道的站点 pos_px 是 0，乘了也无害（生成器按 rail + offset_m 重算）
+					sd.pos_px *= k
+					l.stations.append(sd)
 	var mv: Variant = d.get("movers", [])
 	if mv is Array:
 		for m in (mv as Array):
@@ -111,7 +133,14 @@ static func from_dict(d: Dictionary) -> YardLayout:
 	if rails_v is Array:
 		for r in (rails_v as Array):
 			if r is Dictionary:
-				l.rails.append((r as Dictionary).duplicate(true))
+				var rd := (r as Dictionary).duplicate(true)
+				if absf(k - 1.0) > 1e-9 and rd.get("ends") is Array:
+					var ends_new: Array = []
+					for pt in (rd["ends"] as Array):
+						if pt is Array and (pt as Array).size() >= 2:
+							ends_new.append([float((pt as Array)[0]) * k, float((pt as Array)[1]) * k])
+					rd["ends"] = ends_new
+				l.rails.append(rd)
 	# v2：直接读 tracks
 	if ver >= 2:
 		var tk: Variant = d.get("tracks", [])

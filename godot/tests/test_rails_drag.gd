@@ -30,11 +30,10 @@ func _initialize() -> void:
 
 	# ② 沿轨拖动后移动轨道 → offset 保留，站点随轨道走
 	var off_before: float = pallet.def.offset_m
-	editor.set("_drag_rail", rail0)
-	editor.set("_drag_rail_anchor", Vector2.ZERO)
-	editor.set("_drag_rail_origin", (ends0.duplicate(true)))
-	editor.set("_mouse_world", Vector2(120, 0))
-	editor.call("_process", 0.016)
+	# 轨道拖动现在走"组平移"：选中它 → 记下按下点 → 按增量整体平移
+	editor.call("_select_rail", rail0)
+	editor.call("_begin_group_drag", Vector2.ZERO)
+	editor.call("_apply_group_drag", Vector2(120.0, 0.0))
 	var new_ends: Array = rail0.get("ends", [])
 	var np0 := Vector2(float((new_ends[0] as Array)[0]), float((new_ends[0] as Array)[1]))
 	var ndir := (Vector2(float((new_ends[1] as Array)[0]), float((new_ends[1] as Array)[1])) - np0).normalized()

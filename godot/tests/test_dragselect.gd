@@ -54,8 +54,11 @@ func _check(editor: Node) -> void:
 	_expect(editor.get("_selected") == node, "释放后再点同一站点仍可选中，实际 %s" % str(editor.get("_selected")))
 	_expect(_layout_has(editor, node), "布局里仍持有该站点")
 
-	# 5) 空白处点击 → 取消选中
+	# 5) 空白处点击 → 取消选中。
+	#    注意：按下只是"**候选**拉框"，要等松手才算数 —— 超过阈值 = 框选，
+	#    没超过 = 原来的"单击空白取消选中 + 试选轨道"。所以这里必须补上松手那一步。
 	editor.call("_begin_pick", Vector2(-9999, -9999))
+	editor.call("_finish_click")
 	_expect(editor.get("_selected") == null, "点空白处应取消选中")
 
 

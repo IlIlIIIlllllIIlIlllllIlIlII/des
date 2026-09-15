@@ -20,6 +20,12 @@ var step_intervals: Dictionary = {}
 ## 同样要全量预建：增量重放时"正在走的那一段"还没有 release 事件，
 ## 拿不到 t_out 就没法内插，画面会卡在段起点。
 var mover_segs: Dictionary = {}
+## 移动体逐**腿**位移：mover -> [{step, beam, from, to, t0, t1, dh}]（按 t0 升序）。
+## 一条腿 = 一次位移（空驶到取件点，或载着梁走到目的地），中间可能跨好几条物理段。
+## 龙门吊的横移是"整条腿走完才横移到位"，逐段做会把中间节点也当成目的地、来回乱摆，
+## 所以要从 mover_segs 归并出腿。后端每条腿恰好对应一个 on_step 记录（model.py），
+## 所以"连续的、同名 step 且同一片梁"就是一条腿。
+var mover_legs: Dictionary = {}
 
 
 static func load_file(p: String) -> TraceDoc:
@@ -53,6 +59,7 @@ func ingest(d: Dictionary) -> void:
 		horizon_h = maxf(horizon_h, float((e0 as Dictionary).get("t", 0.0)))
 	_build_step_intervals()
 	_build_mover_segs()
+	_build_mover_legs()
 
 
 
@@ -151,7 +158,46 @@ func _build_mover_segs() -> void:
 		for s2 in (mover_segs[mv3] as Array):
 			var sd := s2 as Dictionary
 			var iv2 := current_step(str(sd.get("beam", "")), float(sd["t_in"]))
-			sd["dh"] = str(iv2.get("step", "")).contains("@")
+			# 顺便把步名留在段上：下一步归并"腿"就是按它切的
+			sd["step"] = str(iv2.get("step", ""))
+			sd["dh"] = str(sd["step"]).contains("@")
+
+
+## 逐段 → 逐腿：把每个移动体的段按"连续的、同名 step 且同一片梁"归并成腿。
+## 段是按时间升序的，所以换腿只可能发生在相邻两段的 (step, beam) 不相同时。
+func _build_mover_legs() -> void:
+	mover_legs.clear()
+	for mv in mover_segs:
+		var legs: Array = []
+		var cur := {}
+		for s0 in (mover_segs[mv] as Array):
+			var s := s0 as Dictionary
+			var key := "%s|%s" % [str(s.get("step", "")), str(s.get("beam", ""))]
+			if cur.is_empty() or str(cur["key"]) != key:
+				cur = {"key": key, "step": str(s.get("step", "")), "beam": str(s.get("beam", "")),
+					"from": str(s["a"]), "to": str(s["b"]),
+					"t0": float(s["t_in"]), "t1": float(s["t_out"]),
+					"dh": bool(s.get("dh", false))}
+				legs.append(cur)
+			else:
+				cur["to"] = str(s["b"])
+				cur["t1"] = float(s["t_out"])
+		mover_legs[str(mv)] = legs
+
+
+## 该移动体在 t 时刻所在的那条腿；不在任何腿上（还没开始走 / 两条腿之间停着）返回 {}。
+## 边界（t == 上一条腿的 t1、同时也是下一条腿的 t0）归**后**一条腿 ——
+## 必须与 mover_at() 的"t < t_out 才算还在这一段"用同一个口径，否则边界那一帧
+## 两条腿都说不归自己管，位置会瞬间跳回中途节点（实测腿尾闪一下）。
+func leg_at(mover_name: String, t: float) -> Dictionary:
+	var found := {}
+	for l0 in (mover_legs.get(mover_name, []) as Array):
+		var l := l0 as Dictionary
+		if t < float(l["t0"]):
+			break
+		if t <= float(l["t1"]) + 1e-9:
+			found = l   # 后面还有腿接下来再覆盖它 → 边界归后一条
+	return found
 
 
 ## 移动体在 t 时刻的位置：{from, to, u}

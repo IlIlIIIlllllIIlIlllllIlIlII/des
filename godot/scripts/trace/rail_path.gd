@@ -15,7 +15,11 @@ const MERGE_EPS := 1.0   # 顶点合并容差（px）：横移轨端点与前进
 
 var _layout: YardLayout = null
 var _return_rail := ""            # role=return 的那条轨道（跑道回程必须走它）
+var _gantry_rail := ""            # kind=gantry 的那条轨道（横移的基准线）
+var _gantry_n := Vector2.ZERO     # 龙门吊轨的单位法向（= 横移的正方向）
+var _gantry_half_px := 0.0        # 轨距/2（像素）—— 横移范围的硬边界
 var _anchor_cache: Dictionary = {}
+var _lateral_cache: Dictionary = {}
 var _verts: Array = []            # Vector2 列表
 var _adj_pallet: Array = []       # 台车：只能走台车轨（前进/返回/横移）
 var _adj_gantry: Array = []       # 龙门吊：走龙门吊轨 + 到各工位的"吊具横摆"边
@@ -54,6 +58,10 @@ func _build(layout: YardLayout) -> void:
 	_node_vert.clear()
 	_path_cache.clear()
 	_anchor_cache.clear()
+	_lateral_cache.clear()
+	_gantry_rail = ""
+	_gantry_n = Vector2.ZERO
+	_gantry_half_px = 0.0
 	_layout = layout
 	if layout == null:
 		return
@@ -75,6 +83,16 @@ func _build(layout: YardLayout) -> void:
 			_node_vert["%s@1" % rid] = v1
 		if str(rd.get("role", "")) == "return" and _return_rail == "":
 			_return_rail = rid
+		if str(rd.get("kind", "")) == "gantry" and _gantry_rail == "":
+			# 龙门吊轨的 `ends` 是**中心线**（双钢轨画在它 ±轨距/2 处，见 RailLayer），
+			# 所以中心线的法向就是横移的正方向，轨距/2 就是横移范围的硬边界。
+			_gantry_rail = rid
+			var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			if p0.distance_to(p1) > 0.5:
+				_gantry_n = (p1 - p0).normalized().orthogonal()
+			_gantry_half_px = maxf(float(rd.get("gauge_m", 0.0)), 0.0) * 0.5 \
+				/ maxf(layout.scale_m_per_px, 1e-3)
 
 	# 1) 站点顶点
 	for s in layout.stations:
@@ -231,6 +249,29 @@ func anchor_of(node: String, kind: String) -> Vector2:
 	var p := node_pos(node) if proj.is_empty() else proj["pos"] as Vector2
 	_anchor_cache[key] = p
 	return p
+
+
+## 龙门吊轨的单位法向 = 横移的正方向（与 RailLayer 画双钢轨取的是同一个方向）。
+func gantry_normal() -> Vector2:
+	return _gantry_n
+
+
+## 横移范围的硬边界 = 轨距/2（像素）。没有龙门吊轨或轨距没填 → 0（不许横移）。
+func gantry_half_span_px() -> float:
+	return _gantry_half_px
+
+
+## 工位相对龙门吊轨中心线的**带符号横向偏移**（像素，正 = 沿 gantry_normal()）。
+## 工位正好落在轨上时返回 0（如龙门吊自己的停靠站）。
+func lateral_px(node: String) -> float:
+	if _gantry_rail == "" or _layout == null:
+		return 0.0
+	var key := "l|%s" % base_node(node)
+	if _lateral_cache.has(key):
+		return float(_lateral_cache[key])
+	var lat := (node_pos(node) - anchor_of(node, "gantry")).dot(_gantry_n)
+	_lateral_cache[key] = lat
+	return lat
 
 
 ## 绕**返回线**走的路径（跑道的回程）：a → 返回线尾端 → 沿返回线 → 返回线头端 → b。

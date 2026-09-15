@@ -28,7 +28,8 @@
 	"mover_pools": {
 		"pallet": [
 			"p1",
-			"p2"
+			"p2",
+			"pallet"
 		]
 	},
 	"movers": [
@@ -37,21 +38,28 @@
 			"kind": "pallet",
 			"speed_mps": 1.0,
 			"start": "p1",
-			"track": "pallet_raceway"
+			"track": "pallet_raceway_fw1"
 		},
 		{
 			"id": "p2",
 			"kind": "pallet",
 			"speed_mps": 1.0,
-			"start": "p1",
-			"track": "pallet_raceway"
+			"start": "p2",
+			"track": "pallet_raceway_fw2"
+		},
+		{
+			"id": "pallet",
+			"kind": "pallet",
+			"speed_mps": 1.0,
+			"start": "pallet",
+			"track": "pallet_raceway_fw22"
 		},
 		{
 			"id": "g1",
 			"kind": "gantry",
 			"speed_mps": 0.5,
-			"start": "f2f",
-			"track": "gan_loop"
+			"start": "f1f",
+			"track": "gan_line"
 		}
 	],
 	"name": "raceway_demo",
@@ -60,26 +68,26 @@
 		{
 			"ends": [
 				[
-					80.0,
-					160.0
+					0.0,
+					480.0
 				],
 				[
-					1000.0,
-					160.0
+					3000.0,
+					480.0
 				]
 			],
-			"gauge_m": 3.0,
+			"gauge_m": 80.0,
 			"id": "gan",
 			"kind": "gantry"
 		},
 		{
 			"ends": [
 				[
-					80.0,
+					60.0,
 					240.0
 				],
 				[
-					400.0,
+					1980.0,
 					240.0
 				]
 			],
@@ -91,11 +99,11 @@
 		{
 			"ends": [
 				[
-					80.0,
+					60.0,
 					360.0
 				],
 				[
-					400.0,
+					1980.0,
 					360.0
 				]
 			],
@@ -107,12 +115,12 @@
 		{
 			"ends": [
 				[
-					80.0,
-					480.0
+					60.0,
+					540.0
 				],
 				[
-					400.0,
-					480.0
+					1980.0,
+					540.0
 				]
 			],
 			"gauge_m": 1.0,
@@ -121,94 +129,147 @@
 			"role": "forward"
 		},
 		{
+			"ends": [
+				[
+					60.0,
+					780.0
+				],
+				[
+					1980.0,
+					780.0
+				]
+			],
+			"gauge_m": 1.0,
+			"id": "fw22",
+			"kind": "pallet",
+			"role": "forward"
+		},
+		{
 			"auto": true,
 			"ends": [
 				[
-					80.0,
+					180.0,
 					240.0
 				],
 				[
-					80.0,
+					180.0,
 					360.0
 				]
 			],
-			"gauge_m": 3.0,
+			"gauge_m": 20.0,
 			"id": "xfer_head",
 			"kind": "pallet",
 			"role": "xfer",
-			"xfer_count": 1.0,
+			"xfer_count": 1,
 			"xfer_time_min": 10.0
 		},
 		{
 			"auto": true,
 			"ends": [
 				[
-					80.0,
+					180.0,
 					360.0
 				],
 				[
-					80.0,
-					480.0
+					180.0,
+					540.0
 				]
 			],
-			"gauge_m": 3.0,
+			"gauge_m": 20.0,
 			"id": "xfer_head2",
 			"kind": "pallet",
 			"role": "xfer",
-			"xfer_count": 1.0,
+			"xfer_count": 1,
 			"xfer_time_min": 10.0
 		},
 		{
 			"auto": true,
 			"ends": [
 				[
-					400.0,
+					180.0,
+					540.0
+				],
+				[
+					180.0,
+					780.0
+				]
+			],
+			"gauge_m": 20.0,
+			"id": "xfer_head3",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					1860.0,
 					240.0
 				],
 				[
-					400.0,
+					1860.0,
 					360.0
 				]
 			],
-			"gauge_m": 3.0,
+			"gauge_m": 20.0,
 			"id": "xfer_tail",
 			"kind": "pallet",
 			"role": "xfer",
-			"xfer_count": 1.0,
+			"xfer_count": 1,
 			"xfer_time_min": 10.0
 		},
 		{
 			"auto": true,
 			"ends": [
 				[
-					400.0,
+					1860.0,
 					360.0
 				],
 				[
-					400.0,
-					480.0
+					1860.0,
+					540.0
 				]
 			],
-			"gauge_m": 3.0,
+			"gauge_m": 20.0,
 			"id": "xfer_tail2",
 			"kind": "pallet",
 			"role": "xfer",
-			"xfer_count": 1.0,
+			"xfer_count": 1,
+			"xfer_time_min": 10.0
+		},
+		{
+			"auto": true,
+			"ends": [
+				[
+					1860.0,
+					540.0
+				],
+				[
+					1860.0,
+					780.0
+				]
+			],
+			"gauge_m": 20.0,
+			"id": "xfer_tail3",
+			"kind": "pallet",
+			"role": "xfer",
+			"xfer_count": 1,
 			"xfer_time_min": 10.0
 		}
 	],
-	"scale_m_per_px": 0.5,
 	"stations": [
 		{
 			"capacity": 1,
 			"id": "p1",
 			"label": "1#移动台座",
-			"offset_m": 40.8253860473633,
+			"offset_m": 9.93952433268229,
 			"params": {
 				"speed_mps": 1.0
 			},
-			"plan_d_m": 3.0,
-			"plan_w_m": 12.0,
+			"plan_d_m": 5.0,
+			"plan_w_m": 20.0,
 			"rail": "fw1",
 			"type": "pallet"
 		},
@@ -217,8 +278,8 @@
 			"id": "f1f",
 			"label": "1#模板",
 			"offset_m": 41.3155822753906,
-			"plan_d_m": 5.0,
-			"plan_w_m": 6.0,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
 			"rail": "fw1",
 			"type": "form"
 		},
@@ -226,12 +287,12 @@
 			"capacity": 1,
 			"id": "p2",
 			"label": "2#移动台座",
-			"offset_m": 40.4365615844727,
+			"offset_m": 10.1909637451172,
 			"params": {
 				"speed_mps": 1.0
 			},
-			"plan_d_m": 3.0,
-			"plan_w_m": 12.0,
+			"plan_d_m": 5.0,
+			"plan_w_m": 20.0,
 			"rail": "fw2",
 			"type": "pallet"
 		},
@@ -239,9 +300,9 @@
 			"capacity": 1,
 			"id": "f2f",
 			"label": "2#模板",
-			"offset_m": 40.9908142089844,
-			"plan_d_m": 5.0,
-			"plan_w_m": 6.0,
+			"offset_m": 41.7892252604167,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
 			"rail": "fw2",
 			"type": "form"
 		},
@@ -249,7 +310,7 @@
 			"capacity": 1,
 			"id": "g1",
 			"label": "龙门吊",
-			"offset_m": 51.9461059570313,
+			"offset_m": 138.817057291667,
 			"params": {
 				"speed_mps": 0.5
 			},
@@ -265,8 +326,8 @@
 			"plan_d_m": 10.0,
 			"plan_w_m": 16.0,
 			"pos_px": [
-				400.0,
-				600.0
+				1080.0,
+				660.0
 			],
 			"type": "rebar"
 		},
@@ -274,11 +335,11 @@
 			"capacity": 2,
 			"id": "jigs",
 			"label": "胎架",
-			"plan_d_m": 6.0,
-			"plan_w_m": 8.0,
+			"plan_d_m": 5.0,
+			"plan_w_m": 20.0,
 			"pos_px": [
-				200.0,
-				600.0
+				720.0,
+				660.0
 			],
 			"type": "jigs"
 		},
@@ -289,8 +350,8 @@
 			"plan_d_m": 2.6,
 			"plan_w_m": 12.0,
 			"pos_px": [
-				480.0,
-				280.0
+				2280.0,
+				300.0
 			],
 			"type": "storage"
 		},
@@ -301,8 +362,8 @@
 			"plan_d_m": 2.6,
 			"plan_w_m": 12.0,
 			"pos_px": [
-				600.0,
-				280.0
+				2280.0,
+				420.0
 			],
 			"type": "storage"
 		},
@@ -313,8 +374,8 @@
 			"plan_d_m": 2.6,
 			"plan_w_m": 12.0,
 			"pos_px": [
-				720.0,
-				280.0
+				2280.0,
+				540.0
 			],
 			"type": "storage"
 		},
@@ -325,8 +386,8 @@
 			"plan_d_m": 2.6,
 			"plan_w_m": 12.0,
 			"pos_px": [
-				840.0,
-				280.0
+				2280.0,
+				660.0
 			],
 			"type": "storage"
 		},
@@ -337,8 +398,8 @@
 			"plan_d_m": 5.0,
 			"plan_w_m": 8.0,
 			"pos_px": [
-				960.0,
-				480.0
+				2520.0,
+				496.0
 			],
 			"type": "truck"
 		},
@@ -346,9 +407,9 @@
 			"capacity": 1,
 			"id": "cure1",
 			"label": "1#养护棚",
-			"offset_m": 121.638946533203,
-			"plan_d_m": 10.0,
-			"plan_w_m": 24.0,
+			"offset_m": 108.469278971354,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
 			"rail": "fw1",
 			"type": "cure"
 		},
@@ -356,29 +417,70 @@
 			"capacity": 1,
 			"id": "cure2",
 			"label": "2#养护棚",
-			"offset_m": 122.462066650391,
-			"plan_d_m": 10.0,
-			"plan_w_m": 24.0,
+			"offset_m": 108.731048583984,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
 			"rail": "fw2",
+			"type": "cure"
+		},
+		{
+			"capacity": 1,
+			"id": "pallet",
+			"label": "2#移动台座",
+			"offset_m": 9.80547587076823,
+			"params": {
+				"speed_mps": 1.0
+			},
+			"plan_d_m": 5.0,
+			"plan_w_m": 20.0,
+			"rail": "fw22",
+			"type": "pallet"
+		},
+		{
+			"capacity": 1,
+			"id": "form",
+			"label": "2#模板",
+			"offset_m": 41.7892252604167,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
+			"rail": "fw22",
+			"type": "form"
+		},
+		{
+			"capacity": 1,
+			"id": "cure",
+			"label": "2#养护棚",
+			"offset_m": 109.469258626302,
+			"plan_d_m": 8.0,
+			"plan_w_m": 20.0,
+			"rail": "fw22",
 			"type": "cure"
 		}
 	],
 	"tracks": [
 		{
 			"edges": {
-				"cure1-p2": 100.964485168457,
-				"cure2-p1": 1.0,
-				"f1f-cure1": 80.3233642578125,
-				"f2f-cure2": 81.4712524414063,
-				"p1-f1f": 0.490196228027344,
-				"p2-f2f": 0.554252624511719
+				"cure1-p1": 241.530721028646,
+				"f1f-cure1": 67.1536966959635,
+				"p1-f1f": 31.3155822753906
 			},
-			"id": "pallet_raceway",
+			"id": "pallet_raceway_fw1",
 			"kind": "ring",
 			"order": [
 				"p1",
 				"f1f",
-				"cure1",
+				"cure1"
+			]
+		},
+		{
+			"edges": {
+				"cure2-p2": 271.459915161133,
+				"f2f-cure2": 66.9418233235677,
+				"p2-f2f": 31.5982615152995
+			},
+			"id": "pallet_raceway_fw2",
+			"kind": "ring",
+			"order": [
 				"p2",
 				"f2f",
 				"cure2"
@@ -386,42 +488,39 @@
 		},
 		{
 			"edges": {
-				"cure1-cure2": 0.823120117187514,
-				"cure1_r-f1f_r": 80.3233642578125,
-				"cure2-rebar": 37.5379333496094,
-				"cure2_r-cure1_r": 0.823120117187514,
-				"f1f-cure1": 80.3233642578125,
-				"f1f_r-f2f_r": 0.32476806640625,
-				"f2f-f1f": 0.32476806640625,
-				"f2f_r-f2f": 1.0,
-				"rebar-sto1": 40.0,
-				"rebar_r-cure2_r": 37.5379333496094,
-				"sto1-sto2": 60.0,
-				"sto1_r-rebar_r": 40.0,
-				"sto2-tru": 140.0,
-				"sto2_r-sto1_r": 60.0,
-				"tru-tru_r": 1.0,
-				"tru_r-sto2_r": 140.0
+				"cure-pallet": 310.72526550293,
+				"form-cure": 67.6800333658854,
+				"pallet-form": 31.9837493896484
 			},
-			"id": "gan_loop",
+			"id": "pallet_raceway_fw22",
 			"kind": "ring",
 			"order": [
-				"f2f",
+				"pallet",
+				"form",
+				"cure"
+			]
+		},
+		{
+			"edges": {
+				"cure-sto1": 75.5307413736979,
+				"cure1-cure2": 0.261769612630218,
+				"cure2-cure": 0.738210042317704,
+				"f1f-f2f": 0.473642985026039,
+				"f2f-rebar": 43.2107747395833,
+				"rebar-cure1": 23.4692789713542,
+				"sto1-tru": 20.0
+			},
+			"id": "gan_line",
+			"kind": "path",
+			"order": [
 				"f1f",
+				"f2f",
+				"rebar",
 				"cure1",
 				"cure2",
-				"rebar",
+				"cure",
 				"sto1",
-				"sto2",
-				"tru",
-				"tru_r",
-				"sto2_r",
-				"sto1_r",
-				"rebar_r",
-				"cure2_r",
-				"cure1_r",
-				"f1f_r",
-				"f2f_r"
+				"tru"
 			]
 		}
 	],

@@ -377,7 +377,10 @@ static func _build_raceway(layout: YardLayout) -> void:
 		var role := str(rd.get("role", ""))
 		if role == "forward":
 			fwd_rids.append(str(rd.get("id", "")))
-		elif role == "return":
+		elif role == "return" and ret_id == "":
+			# **第一条赢**（不是最后一条）：回放侧的 `RailPath._return_rail` 也是"第一条赢"
+			# （`rail_path.gd:84` 的 `== ""` 才赋值）。两边口径必须一致 ——
+			# 否则一旦存在两条返回线（复制轨道很容易造出来），生成器和回放会走**不同的回程线**。
 			ret_id = str(rd.get("id", ""))
 	# 边长的唯一权威：**沿物理轨道走出来的路径长度**（RailPath，与回放画的同一条路径）。
 	var rp := RailPath.build(layout)
@@ -518,6 +521,39 @@ static func _station_pos(layout: YardLayout, id: String) -> Vector2:
 		if s.id == id:
 			return s.pos_px
 	return Vector2.ZERO
+
+
+## 龙门吊的横移范围只能落在轨距之内（±轨距/2）—— 够不着的工位列出来提醒。
+## 回放里车体的横移会被夹到这个范围内，超出就够不到工位、看着"停在钢轨上放不下梁"。
+## 只给**生成配置**时用（ConfigFallback.build → warnings → 命令行打印一次）；
+## 不能塞进 build_tracks_from_rails()：编辑器拖轨道时每帧都调它，会刷屏。
+static func gantry_span_warnings(layout: YardLayout) -> Array:
+	var out: Array = []
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "gantry":
+			continue
+		var gauge_m := float(rd.get("gauge_m", 0.0))
+		var ends: Array = rd.get("ends", [])
+		if gauge_m <= 0.0 or ends.size() != 2:
+			continue
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		if p0.distance_to(p1) < 0.5:
+			continue
+		# 横向距离按"到中心线**段**的最近距离"算 —— 与回放取锚点的口径一致（不会把轨端外的站点算远）
+		var bad: Array = []
+		for sd1 in layout.stations:
+			var sd := sd1 as StationDef
+			var pos := _station_pos(layout, sd.id)
+			var lat_m := pos.distance_to(Geometry2D.get_closest_point_to_segment(pos, p0, p1)) \
+				* layout.scale_m_per_px
+			if lat_m > gauge_m * 0.5 + 1e-6:
+				bad.append("%s(%.1f m)" % [sd.id, lat_m])
+		if not bad.is_empty():
+			out.append("龙门吊轨 %s 轨距 %.1f m 不够宽：%s 横向超出 ±%.1f m，回放里车体够不到" \
+				% [str(rd.get("id", "")), gauge_m, ", ".join(bad), gauge_m * 0.5])
+	return out
 
 
 static func _has_station(layout: YardLayout, id: String) -> bool:

@@ -59,13 +59,14 @@ func _initialize() -> void:
 	_expect(not band.has("bed"), "台车模型下 bed 不该进设备带（它就是移动台座槽位）")
 	_expect(not band.has("pallet"), "派工池不该进设备带（已由各台移动体体现）")
 
-	# 龙门吊的停靠点在轨外（初始 `rebar` 是自由站）→ 车体位置必须落在龙门吊轨上
+	# 龙门吊的停靠点在轨外（`rebar` 是自由站）→ anchor_of 取它投影到轨上的点。
+	# y 别写死：布局一挪轨就跟着动（原来写死 y=160，gan 轨挪到 y=340 后就过期了）。
 	var gantry_anchor := rp.anchor_of("rebar", "gantry")
 	var rebar_pos := rp.node_pos("rebar")
 	_expect(gantry_anchor.distance_to(rebar_pos) > 1.0,
 		"钢筋加工区在轨外（%s vs %s）" % [str(rebar_pos), str(gantry_anchor)])
-	_expect(absf(gantry_anchor.y - 160.0) < 0.5,
-		"龙门吊车体停靠在龙门吊轨上（y=160，实际 %.1f）" % gantry_anchor.y)
+	_expect(RailPath.dist_to_rails(layout, gantry_anchor) < 0.5,
+		"龙门吊车体停靠点落在轨道上（实际 %s）" % str(gantry_anchor))
 
 	var rows: Dictionary = v.get("_beam_rows")
 	_expect(rows.size() == 8, "梁行 8 条，实际 %d" % rows.size())
@@ -105,6 +106,84 @@ func _initialize() -> void:
 				off_rail += 1
 	_expect(checked > 0, "时间轴上有移动体在行进（%d 段行程采样）" % checked)
 	_expect(off_rail == 0, "台车位置始终落在轨道上（偏移 %d 次）" % off_rail)
+
+	# ---- 龙门吊横移 ----
+	# 横移范围只能落在轨距之内：龙门吊轨上每个工位的横向偏移都不能超过轨距/2
+	var half := rp.gantry_half_span_px()
+	_expect(half > 0.0, "龙门吊轨填了轨距（半跨 %.1f px）" % half)
+	var over: Array = []
+	for node in doc.track_positions(doc.mover_track("g1")):
+		if absf(rp.lateral_px(str(node))) > half + 1e-6:
+			over.append("%s(%.1f)" % [str(node), rp.lateral_px(str(node))])
+	_expect(over.is_empty(), "龙门吊轨的工位都在轨距之内（越界 %s）" % str(over))
+
+	# 车确实开到了工位正上方：每条腿结束的瞬间，画出来的车体位置要落在该腿目的工位位置上
+	var ml: Node = v.get("_mover_layer")
+	_expect(ml != null, "移动体层已建")
+	var legs: Array = doc.mover_legs.get("g1", [])
+	_expect(not legs.is_empty(), "龙门吊归并出了腿（%d 条）" % legs.size())
+	var worst := 0.0
+	var worst_at := ""
+	var sampled := 0
+	for l0 in legs:
+		var leg := l0 as Dictionary
+		var dest := str(leg["to"])
+		if not rp.has_node(dest):
+			continue
+		sampled += 1
+		var got := ml.call("gantry_pos", "g1", float(leg["t1"]) - 1e-9) as Vector2
+		var d := got.distance_to(rp.node_pos(dest))
+		if d > worst:
+			worst = d
+			worst_at = dest
+	_expect(sampled > 0, "有可校验的腿（%d）" % sampled)
+	_expect(worst < 1.0,
+		"每条腿结束时车体停在目的工位正上方（最大偏差 %.2f px @ %s）" % [worst, worst_at])
+
+	# 而且横移**真的发生了**：腿刚开始时车体还挂在"上车点"的横向位置上，不是一开始就在目的地。
+	# 没有这条，上面的端点断言在"根本没插值、整条腿都停在目的地"的错误实现下也会通过。
+	var moved := 0
+	for l0 in legs:
+		var leg2 := l0 as Dictionary
+		var o := str(leg2["from"])
+		var d2 := str(leg2["to"])
+		if not (rp.has_node(o) and rp.has_node(d2)):
+			continue
+		if absf(rp.lateral_px(o) - rp.lateral_px(d2)) < 1.0:
+			continue   # 两侧横向位置相同（如存梁台座 → 装车台），本来就不需要横移
+		var at_start := ml.call("gantry_pos", "g1", float(leg2["t0"]) + 1e-6) as Vector2
+		if at_start.distance_to(rp.node_pos(o)) < 1.0:
+			moved += 1
+	_expect(moved > 0, "腿首保持上车点的横向位置、腿尾才横移到位（%d 条腿有横移）" % moved)
+
+	# 走行必须**两段式**：先沿轨走完、再横移。绝不边走边横移（画出来就是斜着飞过去）。
+	# 判据：相邻采样点不能同时有明显的 x 位移和 y 位移（只采腿内 5%~95%，端点由上面两条覆盖）。
+	# 阈值按每条腿自己的跨度算，不写死像素 —— 布局比例尺一改（px/米 变）就不该失效。
+	var diag := 0
+	var jumps := 0
+	for l0 in legs:
+		var leg3 := l0 as Dictionary
+		var a0 := float(leg3["t0"])
+		var b0 := float(leg3["t1"])
+		var p_start := ml.call("gantry_pos", "g1", a0) as Vector2
+		var p_end := ml.call("gantry_pos", "g1", b0 - (b0 - a0) * 1e-6) as Vector2
+		var span := absf(p_end.x - p_start.x) + absf(p_end.y - p_start.y)
+		var tol := maxf(span * 0.001, 0.5)      # 数值噪声；真"斜着走"是 span 量级
+		# 单步上限：横移只占腿的**后 30%**，纯横移的腿整个 span 都挤在这 30% 里，
+		# 每步天然就是 span/(19×0.3) ≈ span/5.7。取 span/3 留余量。
+		# （写成 span/19×2 是错的 —— 那假设两相各占一半时间，纯横移腿会误报。）
+		var lim := maxf(span / 3.0, 30.0) + tol
+		var prev := p_start
+		for k in range(1, 20):
+			var tt := a0 + (b0 - a0) * (float(k) / 20.0)
+			var q := ml.call("gantry_pos", "g1", tt) as Vector2
+			if absf(q.x - prev.x) > tol and absf(q.y - prev.y) > tol:
+				diag += 1
+			if q.distance_to(prev) > lim:
+				jumps += 1
+			prev = q
+	_expect(diag == 0, "龙门吊不边走边横移（斜着走 %d 次）" % diag)
+	_expect(jumps == 0, "龙门吊位置不跳变（%d 次）" % jumps)
 
 	# 拖动进度条 → 直接跳转（回归：曾因多余的"拖动中"守卫导致拖不动）
 	var sl: HSlider = v.get("_slider")

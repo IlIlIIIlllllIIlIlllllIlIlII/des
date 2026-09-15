@@ -10,6 +10,7 @@ static func build(layout: YardLayout) -> Dictionary:
 	var warnings: Array = []
 	var sc := _build_scenario(layout, warnings)
 	var cfg := _build_runconfig(layout, warnings)
+	warnings.append_array(GeneratorUtil.gantry_span_warnings(layout))
 	var demand := _build_demand(layout)
 	var scenario_toml := TomlWriter.write_scenario(sc, false)
 	var process_toml := TomlWriter.write_process(cfg)

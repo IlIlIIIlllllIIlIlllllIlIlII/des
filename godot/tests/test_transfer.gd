@@ -36,8 +36,11 @@ func _test_xfer() -> void:
 		"有横移轨 → xfer_car，实际 " + GeneratorUtil.transfer_mode(l))
 	var g := GeneratorUtil.rail_guides(l)
 	_expect(str(g["axis"]) == "x", "横向铺轨 → 端头轴 = x")
-	_expect(absf(float(g["head"]) - 60.0) < 1.0 and absf(float(g["tail"]) - 460.0) < 1.0,
-		"端头基准 60/460，实际 %s/%s" % [g["head"], g["tail"]])
+	# 端头基准 = 前进/返回线端点的 min/max x。从夹具自己算，**不写死像素** ——
+	# 比例尺写死成 12 px/米后夹具坐标整体 ×24，写死的 60/460 会立刻失效。
+	var span := _flow_x_span(l)
+	_expect(absf(float(g["head"]) - float(span[0])) < 1.0 and absf(float(g["tail"]) - float(span[1])) < 1.0,
+		"端头基准 = 前进/返回线端点 min/max（期望 %.0f/%.0f，实际 %s/%s）" % [span[0], span[1], g["head"], g["tail"]])
 	_expect(GeneratorUtil.transfer_end_mode(l, "head") == "xfer_car", "头端 = 摆渡车")
 	_expect(GeneratorUtil.transfer_end_mode(l, "tail") == "xfer_car", "尾端 = 摆渡车")
 	var tp := GeneratorUtil.xfer_end_param(l, "tail")
@@ -123,6 +126,21 @@ func _test_no_xfer_regression() -> void:
 # ---------------------------------------------------------------------------
 
 ## 一条前进线一条环；这里取全部台车环（单线夹具只有一条）
+## 夹具里「前进线/返回线」端点在 x 上的 [min, max] —— 端头基准就是它。
+## 从夹具读而不是写死像素：比例尺一改（夹具坐标整体缩放），写死的值就失效了。
+func _flow_x_span(l: YardLayout) -> Array:
+	var lo := INF
+	var hi := -INF
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) not in ["forward", "return"]:
+			continue
+		for e in (rd.get("ends", []) as Array):
+			lo = minf(lo, float((e as Array)[0]))
+			hi = maxf(hi, float((e as Array)[0]))
+	return [lo, hi] if lo <= hi else [0.0, 0.0]
+
+
 func _raceway_rings(l: YardLayout) -> Array:
 	var out: Array = []
 	for t in l.tracks:

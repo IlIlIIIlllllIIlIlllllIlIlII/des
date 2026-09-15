@@ -33,26 +33,35 @@ func _check(editor: Node) -> void:
 	l.tracks.clear()
 	l.movers.clear()
 	l.mover_pools.clear()
+	# 端头基准 = 各「前进线/返回线」端点的 min/max x。**从夹具自己读，不写死**：
+	# 比例尺写死成 12 px/米后夹具坐标整体 ×24，原来写死的 60/460 会立刻失效。
+	var span := _flow_x_span(l)
+	var x0 := float(span[0])
+	var x1 := float(span[1])
+
 	# 故意把第二条前进线画短：端头不对齐，看自动横移能否补齐
 	for r in l.rails:
 		var rd := r as Dictionary
-		if str(rd.get("id", "")) == "fw2":
-			rd["ends"] = [[60.0, 360.0], [380.0, 360.0]]
+		if str(rd.get("id", "")) != "fw2":
+			continue
+		var e: Array = rd.get("ends", [])
+		var y := float((e[0] as Array)[1])
+		rd["ends"] = [[x0, y], [x0 + (x1 - x0) * 0.8, y]]
 	editor.set("_layout", l)
 	editor.call("_refresh_from_layout")
 	await process_frame
 
 	var g: Dictionary = editor.call("_compute_guides")
 	_expect(str(g["axis"]) == "x", "横向铺轨端头轴 = x，实际 " + str(g["axis"]))
-	_expect(absf(float(g["head"]) - 60.0) < 1.0 and absf(float(g["tail"]) - 460.0) < 1.0,
-		"端头基准 60/460，实际 %s/%s" % [g["head"], g["tail"]])
+	_expect(absf(float(g["head"]) - x0) < 1.0 and absf(float(g["tail"]) - x1) < 1.0,
+		"端头基准 = 前进/返回线端点 min/max（期望 %.0f/%.0f，实际 %s/%s）" % [x0, x1, g["head"], g["tail"]])
 
 	editor.call("_on_auto_xfer")
 	await process_frame
 	var n1 := _xfer_count(editor)
 	_expect(n1 >= 2, "自动横移生成横移轨，实际 %d" % n1)
 	_check_perpendicular(editor, n1)
-	_check_rail_end(editor, "fw2", 460.0)
+	_check_rail_end(editor, "fw2", x1)
 
 	# 改换向参数后重跑：数量不增、参数保留
 	for r in l.rails:
@@ -94,6 +103,21 @@ func _check(editor: Node) -> void:
 		var edges: Dictionary = ring.get("edges", {})
 		var wrap := "%s-%s" % [str(order[order.size() - 1]), str(order[0])]
 		_expect(float(edges.get(wrap, 0.0)) > 0.0, "环闭合（末→首边长 %.1f m > 0）" % float(edges.get(wrap, 0.0)))
+
+
+## 夹具里「前进线/返回线」端点在 x 上的 [min, max] —— 端头基准就是它。
+## 从夹具读而不是写死像素：比例尺一改（夹具坐标整体缩放），写死的值就失效了。
+func _flow_x_span(l: YardLayout) -> Array:
+	var lo := INF
+	var hi := -INF
+	for r in l.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) not in ["forward", "return"]:
+			continue
+		for e in (rd.get("ends", []) as Array):
+			lo = minf(lo, float((e as Array)[0]))
+			hi = maxf(hi, float((e as Array)[0]))
+	return [lo, hi] if lo <= hi else [0.0, 0.0]
 
 
 func _pallet_ring(l: YardLayout) -> Dictionary:

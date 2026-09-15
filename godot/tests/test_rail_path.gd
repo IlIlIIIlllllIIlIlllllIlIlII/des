@@ -24,6 +24,37 @@ func _initialize() -> void:
 		quit(1)
 
 
+## 某条轨道的 y（轨道都是水平的，取任一端点即可）。找不到返回 NAN。
+## 断言里的 y 一律从这里读，**不写死数字** —— 布局一挪轨、或者比例尺一换，断言就该跟着走。
+func _rail_y(layout: YardLayout, rid: String) -> float:
+	if rid == "":
+		return NAN
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) == rid:
+			var ends: Array = rd.get("ends", [])
+			if ends.size() == 2:
+				return float((ends[0] as Array)[1])
+	return NAN
+
+
+## 站点挂在哪条轨上，就取那条轨的 y
+func _station_rail_y(layout: YardLayout, id: String) -> float:
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.id == id:
+			return _rail_y(layout, sd.rail)
+	return NAN
+
+
+func _rail_y_by_role(layout: YardLayout, role: String) -> float:
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) == role:
+			return _rail_y(layout, str(rd.get("id", "")))
+	return NAN
+
+
 ## 节点坐标必须与布局派生的一致；`_r` 折返节点回到基站点
 func _test_positions(layout: YardLayout, rp: RailPath) -> void:
 	var sc := layout.scale_m_per_px
@@ -36,14 +67,18 @@ func _test_positions(layout: YardLayout, rp: RailPath) -> void:
 		# 这是对的 —— 它们物理上就在同一个位置
 		_expect(got.distance_to(want) < RailPath.MERGE_EPS + 0.5,
 			"%s 坐标一致：want %s got %s" % [sd.id, str(want), str(got)])
-	# p1 在 1# 前进线上（y = fw1 的 y）
+	# 站点必须落在**它自己挂的那条轨**上（y 从布局读，不写死）
 	var p1 := rp.node_pos("p1")
-	_expect(absf(p1.y - 360.0) < 1.0, "p1 落在 1# 前进线上（y=360，实际 %.1f）" % p1.y)
+	var fw1_y := _station_rail_y(layout, "p1")
+	_expect(absf(p1.y - fw1_y) < 1.0,
+		"p1 落在它挂的轨上（y=%.1f，实际 %.1f）" % [fw1_y, p1.y])
 	var p1r := rp.node_pos("p1_r")
 	_expect(p1r.distance_to(p1) < 0.5, "p1_r 与 p1 同位置")
-	# 新布局：养护棚在前进线上，返回线上没有站点
-	_expect(absf(rp.node_pos("cure1").y - 360.0) < 1.0, "cure1 落在 1# 前进线上（y=360）")
-	_expect(absf(rp.node_pos("cure2").y - 480.0) < 1.0, "cure2 落在 2# 前进线上（y=480）")
+	# 养护棚挂在前进线上
+	_expect(absf(rp.node_pos("cure1").y - _station_rail_y(layout, "cure1")) < 1.0,
+		"cure1 落在它挂的轨上（实际 %.1f）" % rp.node_pos("cure1").y)
+	_expect(absf(rp.node_pos("cure2").y - _station_rail_y(layout, "cure2")) < 1.0,
+		"cure2 落在它挂的轨上（实际 %.1f）" % rp.node_pos("cure2").y)
 	# 返回线端点注册成了路点名字
 	_expect(rp.has_node("ret1@0") and rp.has_node("ret1@1"), "返回线两端可作为路点引用")
 
@@ -55,7 +90,9 @@ func _test_route_along_rails(layout: YardLayout, rp: RailPath) -> void:
 	_expect(pts.size() >= 4, "f1f→p2 是多段折线（实际 %d 个点）" % pts.size())
 	var straight := rp.node_pos("f1f").distance_to(rp.node_pos("p2"))
 	var walked := RailPath.polyline_length(pts)
-	_expect(walked > straight * 1.5,
+	# 只断言"比直线长"——**不要写死比例**：两条线靠得近时绕行比例会小（实测新布局 1.33，
+	# 旧布局 1.5+）。真正证明"绕行而不是直穿"的是上面那两条：折线 ≥4 点、且每个拐点都在轨道上。
+	_expect(walked > straight,
 		"f1f→p2 走的是绕行路线（折线 %.0f px vs 直线 %.0f px）" % [walked, straight])
 	# 中间拐点必须落在某条轨道上
 	for i in range(1, pts.size() - 1):
@@ -79,11 +116,12 @@ func _test_route_along_rails(layout: YardLayout, rp: RailPath) -> void:
 		"绕返回线的回程 %.0f px 明显长于最短路径 %.0f px" % [
 			RailPath.polyline_length(via_ret), RailPath.polyline_length(direct)])
 	_expect(via_ret.size() >= 4, "回程折线包含返回线（%d 个点）" % via_ret.size())
+	var ret_y := _rail_y_by_role(layout, "return")
 	var on_ret := 0
 	for i in via_ret.size():
-		if absf((via_ret[i] as Vector2).y - 240.0) < 0.5:
+		if absf((via_ret[i] as Vector2).y - ret_y) < 0.5:
 			on_ret += 1
-	_expect(on_ret >= 2, "回程折线确实落在返回线上（y=240 的点 %d 个）" % on_ret)
+	_expect(on_ret >= 2, "回程折线确实落在返回线上（y=%.1f 的点 %d 个）" % [ret_y, on_ret])
 
 	# 龙门吊从养护棚到存梁台座：走龙门吊轨 + 两端吊具横摆（存梁台座不在轨道上）
 	var g := rp.path("cure1", "sto1", "gantry")

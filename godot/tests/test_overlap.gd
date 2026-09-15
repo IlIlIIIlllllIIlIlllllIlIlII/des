@@ -31,6 +31,27 @@ func _check(editor: Node) -> void:
 	await _test_same_type_rejected(editor)
 	await _test_drag_revert(editor)
 	await _test_plan_size_revert(editor)
+	await _test_click_does_not_move(editor)
+
+
+## 单击（按下不动）不能挪动资源。
+## 早先"按下即拖动"：一按就跑了拖动逻辑，自由资源被 _snap_point 吸附到最近网格顶点，
+## 表现是"点一下就瞬移一段"；而网格档位随缩放变，位置正好对齐时又不跳 —— 时有时无。
+func _test_click_does_not_move(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "click_t"
+	# 故意放在**非网格对齐**处（吸附步长是 60 的整数倍，150 不是）
+	_add(l, "sto1", "storage", "存梁台座1", Vector2(150, 150))
+	await _use(editor, l)
+	var sd := _find_station(editor, "sto1")
+	var before := sd.pos_px
+	editor.set("_drag_press", editor.get_global_mouse_position())
+	editor.call("_begin_pick", before)
+	editor.call("_process", 0.016)
+	editor.call("_process", 0.016)
+	editor.call("_end_drag")
+	_expect(sd.pos_px == before,
+		"单击不移动资源（%s → %s）" % [str(before), str(sd.pos_px)])
 
 
 ## 用户手调的布局必须零冲突（否则规则会误伤既有布局）
@@ -111,6 +132,9 @@ func _test_drag_revert(editor: Node) -> void:
 	editor.set("_drag_node", node)
 	editor.set("_drag_off", Vector2.ZERO)
 	editor.set("_drag_origin", [origin, st.offset_m])
+	# "拖动"必须指针真的动过才算（见 _drag_exceeded）。headless 下鼠标不会动，
+	# 所以把按下点放到远离当前指针的位置 —— 等价于"移动超过了阈值"。
+	editor.set("_drag_press", editor.get_global_mouse_position() + Vector2(200, 0))
 	node.position = form_pos
 	st.pos_px = form_pos
 	editor.call("_mark_overlap", node)
@@ -137,7 +161,15 @@ func _test_plan_size_revert(editor: Node) -> void:
 # ---------------------------------------------------------------------------
 
 ## 换上一份布局并重建（_rebuild_tracks 会派生挂轨站点坐标；等一帧让旧节点真正释放）
+## 切到这个布局并重建。**同时把相机拉回 1:1**：
+## 网格吸附步长（`_snap_point` → `GridLayer.minor_px()`）依赖相机缩放，
+## 而前一个用例 `_fit_view()` 会按演示布局的尺寸改 zoom —— 布局比例尺一换 zoom 就变，
+## 吸附步长跟着从 60px 变成 240px，下面这些"按 60 的整数倍摆点"的用例就不确定了。
+## 拉回 zoom=1：12px/米 → 细格 5 m → 吸附步长 60px，与用例的假设一致。
 func _use(editor: Node, l: YardLayout) -> YardLayout:
+	var cam: Camera2D = editor.get("_camera")
+	if cam != null:
+		cam.zoom = Vector2.ONE
 	editor.set("_layout", l)
 	editor.call("_rebuild_tracks")
 	await process_frame
