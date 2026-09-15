@@ -173,3 +173,49 @@ move = { mover = 'g1', to = ['sto1','sto2','sto3','sto4'], from_bound = true, oc
 > grout_machines`（缺 `equipment` 站时默认 1），把台车流水线"每条线独占一套"的容量
 > 压成了 1 → 浇筑/张拉/压浆先于台车成为瓶颈。现改为：有 `pallet` 池时不再覆盖
 > （除非用户显式配过「设备」站），容量由台车数决定。非台车布局行为不变。
+
+---
+
+## 9. `layout.json` 里嵌着"推导结果"（`tracks` / `movers` / `mover_pools`）
+
+**现状**：`YardLayout.to_dict()`（`scripts/data/yard_layout.gd:65-78`）会把**由 `rails`+`stations`
+推导出来**的轨道/移动体/池一并写进布局文件；编辑器每次「保存布局」都先重算再写。
+所以这三块是**缓存**，不是正本 —— 后端读的是 `process.toml` 的 `[tracks.*]`，回放读的是 trace
+的 `meta`，**两边都不看它**，只有编辑器画轨道折线时用。
+
+**问题**：它会**悄悄过期**。布局改了、生成器变了，文件里那份还是老口径 —— 实测见过
+`sto2/sto3/sto4` 被"同里程去重"塌掉、`f1f/f2f/rebar` 混在龙门吊轨里、边长只算沿轨。
+排查时被它误导过一次（就是第 10 条那两个 bug）。
+
+**要做**：`to_dict()` 不再输出这三块（文件只留 `rails`/`stations`/`demand` 这些正本），
+并给生成器**补兜底** —— `ConfigFallback.build()` 开头自己跑一遍
+`GeneratorUtil.build_tracks_from_rails()`（现在靠调用方先跑：`tests/gen_fallback.gd` 做了，
+`build()` 本身没做）。注意 `scripts/claude/config_fallback.gd` 确实在读它们：
+`layout.mover_pools.has("pallet")`（决定走不走台车模型，`:64/:116/:206`）、
+`layout.movers`（`:148/:203`）、`layout.tracks`（`:224` 直接拿来当输出）。
+顺带改 `tests/runner.gd`、`tests/test_toml_writer.gd` 里"tracks 往返"的断言。
+
+---
+
+## 10. 生成器：龙门吊轨「同里程去重」+ 边长只算沿轨
+
+**现状**（`scripts/util/generator_util.gd` → `_build_non_pallet_rings`）：
+
+- **同里程去重**：`entries` 按沿轨里程排序后，相邻同里程的会被丢掉（原意是"避免零长边"）。
+  于是**横向并排的工位会被塌成一个节点** —— 实测 4 个存梁台座同 x、y 依次错开 10 m
+  （**真实工况**），生成后只剩一个；工序链里 `to = ['sto1','sto2','sto3','sto4']` 于是只认一个，
+  8 片梁全挤在 sto1 上。
+- **边长只算沿轨**：`|Δ里程|`，没算横向。而回放画的是"先沿轨走、再横移"的 L 形路径，两者对不上
+  （实测 `cure3-sto1` 记 75.5 m、实际要走 115.5 m）。
+
+**要做**：不去重；排序改成 **(沿轨里程, 横向偏移)** 两级；相邻两点边长改成 **L1**
+（`|Δ沿轨| + |Δ横向|`）—— 正好等于回放那条 L 形路径的长度，同里程时退化为纯横向距离。
+已有的 `maxf(..., 0.01)` 兜底能防零长边。
+**`SERVED` 名单别收窄**：`config_fallback.gd:366-371` 显示"某端没有横移轨、改用龙门吊换向"时，
+兜底工序链**会真的把龙门吊开到模板位**，收窄会误伤那种布局。
+
+**当前的临时绕法**：`config/raceway_demo/process.toml` 是**手工写的**（`gan_line` 里
+`cure1/cure2/cure3/sto1~4/tru` 都在、边长按 L1 算），完全不走生成器。
+所以**以后改了布局，这三份 TOML 要手工同步** —— 等"重新生成配置 / AI 对话生成配置"
+那两个功能做出来再收口（工具栏那个「AI 对话生成配置 ▶」现在只是切界面，
+`scripts/claude/` 下只有兜底生成器，全仓库没有任何 AI 调用）。
