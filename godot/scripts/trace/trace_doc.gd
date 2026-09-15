@@ -48,6 +48,12 @@ static func from_dict(d: Dictionary) -> TraceDoc:
 
 func ingest(d: Dictionary) -> void:
 	meta = d.get("meta", {}) as Dictionary
+	# v2 起轨道段的 occ_acquire 带 step/frm/to。老 trace 缺这些字段时，回放会**静默**把
+	# 行程方向画反、把空车画成载着梁 —— 所以这里直接报错，要求重新导出，不做静默降级。
+	var ver := int(meta.get("version", 1))
+	if ver < 2:
+		push_error("trace 版本 %d 过旧：轨道段的 occ_acquire 缺 step/frm/to，回放会画错。" % ver
+			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
 	tracks = meta.get("tracks", {}) as Dictionary
@@ -109,10 +115,16 @@ func _build_mover_segs() -> void:
 				if mv == "" or not mover_segs.has(mv):
 					continue
 				var lst: Array = mover_segs[mv]
+				# 段的方向与腿名**由引擎直接给出**（trace v2 的 occ_acquire 带 step/frm/to）：
+				# 段键本身与方向无关（同一条物理段两向互斥），所以不再靠"这一段起点 ==
+				# 上一段的终点"还原走向；腿名也不再靠"这一刻梁处在哪个工序区间"去猜 ——
+				# 后者会猜错，把空车画成载着梁（见 godot/TODO.md 第 12 条）。
 				var ends := segment_ends(res)
-				# 记下是哪片梁在走：空驶与否要查"它这一刻所处的工序名"（见下面的还原段）
-				lst.append({"a": ends[0], "b": ends[1], "t_in": t, "t_out": INF,
-					"beam": beam, "dh": false})
+				var lfrm := str(e.get("frm", ends[0]))
+				var lto := str(e.get("to", ends[1]))
+				var lstep := str(e.get("step", ""))
+				lst.append({"a": lfrm, "b": lto, "t_in": t, "t_out": INF,
+					"beam": beam, "step": lstep, "dh": lstep.contains("@")})
 				var key0 := "%s|%s" % [res, beam]
 				var q0: Array = open.get(key0, [])
 				q0.append({"mover": mv, "idx": lst.size() - 1})
@@ -139,28 +151,9 @@ func _build_mover_segs() -> void:
 			var i2 := int(odd["idx"])
 			if i2 >= 0 and i2 < lst3.size():
 				(lst3[i2] as Dictionary)["t_out"] = horizon_h
-	# 还原走向：直线轨（kind='path'）的段键**与方向无关**（同一条物理段的两向必须互斥），
-	# 所以键里给出的 (a, b) 是规范序、不含实际走向 —— 不还原的话插值会朝反方向画。
-	# 依据：移动体是连续走的，**这一段的起点 == 上一段的终点**。
-	for mv2 in mover_segs:
-		var prev := mover_start(str(mv2))
-		for s1 in (mover_segs[mv2] as Array):
-			var sm := s1 as Dictionary
-			if str(sm["b"]) == prev and str(sm["a"]) != prev:
-				var tmp = sm["a"]
-				sm["a"] = sm["b"]
-				sm["b"] = tmp
-			prev = str(sm["b"])
-	# 标出空驶腿：`occ_acquire` 事件**不带步名**（采集端没这个字段），所以查
-	# "这段行程的起点时刻，那片梁处在哪个工序区间" —— 步名带 @ 就是空驶腿
-	# （移动体空车去取件点的路上，并没有载梁，回放不该给它上梁的颜色）。
-	for mv3 in mover_segs:
-		for s2 in (mover_segs[mv3] as Array):
-			var sd := s2 as Dictionary
-			var iv2 := current_step(str(sd.get("beam", "")), float(sd["t_in"]))
-			# 顺便把步名留在段上：下一步归并"腿"就是按它切的
-			sd["step"] = str(iv2.get("step", ""))
-			sd["dh"] = str(sd["step"]).contains("@")
+	# 这里原本有两段"反推"：① 靠"这一段起点 == 上一段的终点"还原走向；
+	# ② 靠 `current_step(beam, t_in)` 猜腿名、据此标空驶腿。
+	# trace v2 起，occ_acquire 直接带 step/frm/to，两段都删了 —— 见上面的建段处。
 
 
 ## 逐段 → 逐腿：把每个移动体的段按"连续的、同名 step 且同一片梁"归并成腿。

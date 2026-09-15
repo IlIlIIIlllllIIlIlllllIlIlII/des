@@ -45,6 +45,14 @@ class OccRecord:
     beam_id: str
     start: float
     end: Optional[float] = None
+    # 下面三个**只有"轨道段"占用**才有值：把"这条行程属于哪条腿、朝哪个方向走"
+    # 直接记下来，回放端就不必再从事件流反推。
+    # 原来回放靠"这段行程起点时刻、那片梁处在哪个工序区间"**猜**腿名（段键与方向无关，
+    # 还要靠"这一段起点==上一段终点"**还原**走向），猜错就会把空车画成载着梁 ——
+    # 见 godot/TODO.md 第 12 条。
+    step: Optional[str] = None   # 腿名，如 "to_truck@空驶"（带 @ 即空驶腿）
+    frm: Optional[str] = None    # 段起点节点（移动体实际走行方向）
+    to: Optional[str] = None     # 段终点节点
 
 
 @dataclass
@@ -101,12 +109,16 @@ class StatsCollector:
         if wq:
             wq.popleft().t_acquire = t_served
 
-    def on_acquire(self, resource: str, beam_id: str, t_acquire: float) -> None:
+    def on_acquire(self, resource: str, beam_id: str, t_acquire: float,
+                   step: Optional[str] = None,
+                   frm: Optional[str] = None,
+                   to: Optional[str] = None) -> None:
+        """开启占用区间。`step`/`frm`/`to` 只有轨道段占用才传（腿名与实际走行方向）。"""
         wq = self._open_waits.get((resource, beam_id))
         if wq:   # 没排过队（或已经 on_wait_served 结掉了）就安静跳过
             wq.popleft().t_acquire = t_acquire
         # 开启占用区间
-        occ = OccRecord(resource, beam_id, t_acquire)
+        occ = OccRecord(resource, beam_id, t_acquire, step=step, frm=frm, to=to)
         self.occ.append(occ)
         self._open_occ.setdefault((resource, beam_id), deque()).append(occ)
 

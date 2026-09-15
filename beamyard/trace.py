@@ -30,7 +30,10 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
     caps = cfg.full_capacity_registry()
     labels = s.resource_labels
     meta = {
-        "version": 1,
+        # v2：轨道段的 occ_acquire 带上了 step/frm/to（腿名与实际走向），
+        #     回放据此直接画，不再靠"这一刻梁处在哪个工序区间"猜腿名、
+        #     也不再靠"这一段起点==上一段终点"还原走向。老 trace 没有这些字段。
+        "version": 2,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
@@ -80,7 +83,13 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         add(r.end, "beam_step_end", beam=r.beam_id, step=r.step)
     # 资源占用（含移动体、轨道段）
     for o in out.occupancy:
-        add(o.start, "occ_acquire", resource=o.resource, beam=o.beam_id)
+        kw: dict = {"resource": o.resource, "beam": o.beam_id}
+        if o.step is not None:
+            # 轨道段：腿名（带 @ 即空驶）+ 实际走行方向，一并给出，回放直接读
+            kw["step"] = o.step
+            kw["frm"] = o.frm
+            kw["to"] = o.to
+        add(o.start, "occ_acquire", **kw)
         end = o.end if o.end is not None else out.makespan_h
         add(end, "occ_release", resource=o.resource, beam=o.beam_id)
     # 排队（等待资源）

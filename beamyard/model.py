@@ -925,7 +925,9 @@ class SimulationEngine:
                 collector.on_wait_start(ek, beam, rec_name, env.now)
                 rq = self._req(resources, ek, item)
                 yield rq
-                collector.on_acquire(ek, beam, env.now)
+                # 段键与方向无关（同一物理段两向互斥），所以**实际走行方向**（a→b）
+                # 和**腿名**（带 @ 即空驶）一并报上去 —— 回放据此直接画，不必再反推。
+                collector.on_acquire(ek, beam, env.now, step=rec_name, frm=a, to=b)
                 yield env.timeout(length_m / speed_h)
                 t_rel = env.now
                 resources[ek].release(rq)
