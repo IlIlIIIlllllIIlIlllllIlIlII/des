@@ -201,6 +201,32 @@ func _initialize() -> void:
 	_expect(diag == 0, "龙门吊不边走边横移（斜着走 %d 次）" % diag)
 	_expect(jumps == 0, "龙门吊位置不跳变（%d 次）" % jumps)
 
+	# ---- 吊运途中，梁只算"在龙门吊上" ----
+	# `bind` 绑定的台车要到 place_storage 才解除，所以龙门吊吊走梁的那一段里，
+	# 资源上梁**同时**还贴着台车。回放若照资源占用上色，就会把同一片梁同时画在
+	# 台车和龙门吊上 —— 看着像"龙门吊走了、梁还留在台座上"，到站才瞬移过去。
+	var checked_carry := 0
+	for l0 in doc.mover_legs.get("g1", []):
+		var leg := l0 as Dictionary
+		if bool(leg.get("dh", false)):
+			continue                       # 空驶腿：梁还没上车，这时它还在台车上
+		if not str(leg["to"]).begins_with("sto"):
+			continue                       # 只看"吊到存梁台座"这一趟
+		var beam := str(leg["beam"])
+		rc.seek((float(leg["t0"]) + float(leg["t1"])) * 0.5)
+		var carried := rc.carried_by()
+		_expect(str(carried.get(beam, "")) == "g1",
+			"吊运途中梁算在龙门吊上（实际算在 %s）" % str(carried.get(beam, "无")))
+		for mv2 in doc.movers:
+			var m2 := str(mv2)
+			if m2 == "g1":
+				continue
+			if rc.res_occupants(m2).has(beam):
+				_expect(str(carried.get(beam, "")) != m2,
+					"吊运途中梁同时被算在 %s 上（应只算龙门吊）" % m2)
+		checked_carry += 1
+	_expect(checked_carry > 0, "样例里有『吊梁入存梁』的行程可查（%d 趟）" % checked_carry)
+
 	# 拖动进度条 → 直接跳转（回归：曾因多余的"拖动中"守卫导致拖不动）
 	var sl: HSlider = v.get("_slider")
 	sl.value = 400.0

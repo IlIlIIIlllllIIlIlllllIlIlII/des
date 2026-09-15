@@ -89,9 +89,21 @@ class StatsCollector:
         self.waits.append(rec)
         self._open_waits.setdefault((resource, beam_id), deque()).append(rec)
 
-    def on_acquire(self, resource: str, beam_id: str, t_acquire: float) -> None:
+    def on_wait_served(self, resource: str, beam_id: str, t_served: float) -> None:
+        """排队结束（拿到了名额），但**先不开占用区间** —— 占用等"真的搬到位 / 梁真的上了车"再报。
+
+        为什么要拆开：`on_acquire` 现在一个回调干两件事（①结束等待统计 ②开始占用统计），
+        而**利用率正是从占用区间算的**（`resource_stats`）。像"先占存梁位再搬梁"这种，
+        互斥必须提早拿（否则要么抢、要么死锁），但那时梁还没到位 ——
+        如果照旧在拿到名额时就报占用，排队那 103 小时会被算成"台座被占用"。
+        """
         wq = self._open_waits.get((resource, beam_id))
         if wq:
+            wq.popleft().t_acquire = t_served
+
+    def on_acquire(self, resource: str, beam_id: str, t_acquire: float) -> None:
+        wq = self._open_waits.get((resource, beam_id))
+        if wq:   # 没排过队（或已经 on_wait_served 结掉了）就安静跳过
             wq.popleft().t_acquire = t_acquire
         # 开启占用区间
         occ = OccRecord(resource, beam_id, t_acquire)

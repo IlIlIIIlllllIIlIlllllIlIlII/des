@@ -454,8 +454,16 @@ func _update_slots() -> void:
 		arr.resize(cap)
 		arr.fill("")
 		_slot_map[sd2.id] = arr
+	var carried := _rc.carried_by()
 	for rk3 in res_stations:
 		var occ := _rc.res_occupants(str(rk3))
+		# 正被别的移动体吊着走的梁，不再画在它"名义上还占着"的格位里（否则同一片梁
+		# 会同时出现在台座上和在龙门吊上）。见 `ReplayController.carried_by()`。
+		var shown: Array = []
+		for b in occ:
+			if not carried.has(str(b)):
+				shown.append(b)
+		occ = shown
 		var n := 0
 		for s3 in (res_stations[rk3] as Array):
 			var sd3 := s3 as StationDef
@@ -865,6 +873,7 @@ class MoverLayer:
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
 			items.append({"name": name, "kind": kind, "info": info, "p": p, "n": n})
+		var carried := _rc.carried_by()   # 本帧谁真的被吊着（每帧算一次，别放进下面的循环）
 		for it0 in items:
 			var it := it0 as Dictionary
 			var name := str(it["name"])
@@ -886,7 +895,13 @@ class MoverLayer:
 			# **空驶腿不算**：`bind` 是在移动开始时就把台座绑给这片梁的，
 			# 所以它空车去接骨架的路上，资源上已经"占着"这片梁了 —— 直接上色会画成
 			# "台座还没到、梁就已经在车上"（实测用户报"空驶回模板时已被 003 占用"）。
-			var riders: Array = [] if bool(info.get("dh", false)) else _rc.res_occupants(name)
+			# 谁"载着"这片梁：本台处于空驶腿时不算，被别人（如龙门吊）吊着走时也不算 ——
+			# 否则同一片梁会同时画在台车和龙门吊上（"梁没跟着龙门吊走"的观感就是这么来的）。
+			var riders: Array = []
+			if not bool(info.get("dh", false)):
+				for b in _rc.res_occupants(name):
+					if str(carried.get(str(b), name)) == name:
+						riders.append(b)
 			if not riders.is_empty():
 				col = _bcolor(str(riders[0]))
 			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:

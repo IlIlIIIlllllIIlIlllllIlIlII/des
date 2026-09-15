@@ -179,6 +179,27 @@ func res_occupants(res: String) -> Array:
 	return out
 
 
+## 此刻**真的被某台移动体载着**的梁 → 那台移动体的名字。
+##
+## 为什么需要它：`bind` 把梁和台车绑上之后，要到 `place_storage` 才解除；所以龙门吊把梁
+## 吊走的那一段，梁在资源上**同时**还"贴着"台车。回放若照资源占用上色，就会把同一片梁
+## 同时画在台车上和龙门吊上 —— 看着像"龙门吊走了、梁还留在台座上"，到站才瞬移过去。
+## 判定口径：那台移动体当前所处的**腿**不是空驶腿（`dh`），才算真的载着它
+## （空车开过去取梁的路上不算）。
+func carried_by() -> Dictionary:
+	var out: Dictionary = {}
+	if doc == null:
+		return out
+	for mv in doc.movers:
+		var name := str(mv)
+		var leg := doc.leg_at(name, h)
+		if leg.is_empty() or bool(leg.get("dh", false)):
+			continue
+		for b in res_occupants(name):
+			out[str(b)] = name
+	return out
+
+
 ## 移动体在时刻 t 的位置：{from, to, u}（u∈[0,1] 在 from→to 段内插值；to="" 表示停靠）
 func mover_at(mover: String, t: float) -> Dictionary:
 	var ck := "%s|%.4f" % [mover, t]

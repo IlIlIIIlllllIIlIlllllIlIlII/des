@@ -709,6 +709,70 @@ class SimulationEngine:
             i = (i + 1) % n
         return out
 
+    def _pick_candidates(self, mv_name: str, to_spec) -> list:
+        """本步的**有序候选位**。数组时只保留本车所在轨道上的
+        （多线各自成环时，"只在本环上挑"这一条就挡住了跨线）。"""
+        if isinstance(to_spec, str):
+            return [to_spec]
+        var_on_track = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        return [str(t) for t in to_spec if str(t) in var_on_track] \
+            or [str(t) for t in to_spec]
+
+    def _reserve_target(self, env, resources, collector, mv_name, to_spec, beam, step, item):
+        """选目标位；要占位（`occupy`）就**现在把位置定下来**（满了就在这里等）。
+
+        两件事：
+        1. **互斥早拿、占用晚报**：排队拿到名额后只上报 `on_wait_served`（结束"等待"统计），
+           真正的"占用"等搬到位那一刻由调用方 `on_acquire` —— 否则排队那几十小时会被
+           算成"台座被占用"，回放里的格位也会提前亮。
+        2. **多个候选位时"挑最先空出来的"**：同时向所有候选位发请求，**谁先被批准就用谁**，
+           其余当场撤销（`env.any_of` 事件驱动，不是轮询）。
+           为什么不能"全忙就死等第一个"：存梁位是靠装车腾出来的，而装车又要等龙门吊 ——
+           谁先空其实算不准，猜错就会白等几百小时（实测 B32-008 因此白等 240 h）。
+        返回 (目标位, 占位请求句柄)。
+        """
+        cand = self._pick_candidates(mv_name, to_spec)
+        if not step.move.get("occupy"):
+            # 不占位：取第一个空闲的，都忙就取第一个（不用排队，没有"等哪条队"的问题）
+            for node in cand:
+                r = resources.get(node)
+                if r is None or r.count < r.capacity:
+                    return node, None
+            return cand[0], None
+
+        if len(cand) == 1:
+            node = cand[0]
+            collector.on_wait_start(node, beam, step.name, env.now)
+            rq = self._req(resources, node, item)
+            yield rq
+            collector.on_wait_served(node, beam, env.now)
+            return node, rq
+
+        # 多候选：同时排所有队，先到先得
+        pending = []
+        for node in cand:
+            if node not in resources:
+                continue
+            collector.on_wait_start(node, beam, step.name, env.now)
+            pending.append((node, resources[node], self._req(resources, node, item)))
+        if not pending:
+            return cand[0], None
+        yield env.any_of([rq for _n, _r, rq in pending])
+        # 同一刻可能被批准多个：只留一个，其余还回去；还没批的就撤销
+        # （这段里没有 yield，别的梁插不进来，不会出现"同时占着两个位置"）
+        chosen = None
+        for node, res, rq in pending:
+            if rq.triggered:
+                if chosen is None:
+                    chosen = (node, rq)
+                else:
+                    res.release(rq)
+            else:
+                rq.cancel()
+        node, rq = chosen
+        collector.on_wait_served(node, beam, env.now)
+        return node, rq
+
     def _exec_move(self, env, item, step, resources, collector, held, bound):
         """纯移动步：独占移动体 → 逐腿逐边占段走行 → 到位。
 
@@ -741,6 +805,14 @@ class SimulationEngine:
                 if member in bound:
                     mv_name = member   # 全程沿用本梁登车时绑定的那台
                     break
+        # ⓐ' 目标位**能在取移动体之前**定下来的（单点名 / 非池 / 池里已绑定给本梁的那台车）
+        #     → 先把位置占下来，再去取车搬梁："有地方放才去搬"。
+        #     对龙门吊这是**必须**的：存梁位靠"装车"（`to_truck`）腾出来，而装车又要用龙门吊 ——
+        #     若先独占龙门吊再排队等台座，就没人腾得出台座（死锁）。
+        #     池要现派车时目标位依赖抽到的那台车，只能等派完车、出发前再占（见 ②）。
+        occ_rq = None
+        to = ""
+
         if mv_name is None and pool is not None:
             # 池派工：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车
             collector.on_wait_start(pool_name, beam, step.name, env.now)
@@ -778,7 +850,16 @@ class SimulationEngine:
         elif mv_name is None:
             mv_name = pool_name
 
-        # ① 独占移动体（先取后规划，保证按"拿到的实际位置"算空驶）。
+        # ⓐ'' 移动体定了（单点名 / 非池 / 池里已绑定给本梁的那台车）→ 目标位可以现在就选。
+        #     **先把位置占下来，再去独占移动体** —— "有地方放才去搬"。
+        #     顺序不能反：存梁位靠"装车"（`to_truck`）腾出来，而装车又要用龙门吊；
+        #     若先独占龙门吊再排队等台座，四个台座全被等装车的梁占着、龙门吊又被等台座的梁
+        #     占着，谁也动不了（实测就是这么死锁的）。
+        if isinstance(to_spec, str) or pool is None or mv_name in bound:
+            to, occ_rq = yield from self._reserve_target(
+                env, resources, collector, mv_name, to_spec, beam, step, item)
+
+        # ① 独占移动体（**先取后规划**，保证按"拿到的实际位置"算空驶）。
         #    已绑定的那台句柄在 bound 里：不再请求，也不在本步末尾释放。
         keep_mover = mv_name in bound
         req_m = None
@@ -786,6 +867,9 @@ class SimulationEngine:
             collector.on_wait_start(mv_name, beam, step.name, env.now)
             req_m = self._req(resources, mv_name, item)
             yield req_m
+            # 占用报告**必须留在这里**：回放的 `_build_mover_segs` 靠"移动体占用区间"
+            # 把行程段归到正确的移动体上；报晚了这些段会失去归属、被算到别的移动体头上。
+            # 至于"空车那趟不该上梁的颜色"，由下面的**腿名 `@空驶`** 解决（回放现成的规则）。
             collector.on_acquire(mv_name, beam, env.now)
         if want_bind and not keep_mover:
             # 绑定：台车与池槽都记进 bound（池槽是"我占着一台"的令牌，保持一致才好让
@@ -797,22 +881,15 @@ class SimulationEngine:
                 bound[pool_name] = req_pool
                 req_pool = None
 
-        # ② 目标：单点名直接用；数组则**只挑本车所在轨道上的**候选位，再取其中第一个空闲的
-        #    （多线各自成环时，"只在本环上挑"这一条就挡住了跨线；全忙取第一个，到了再排队）
-        if isinstance(to_spec, str):
-            to = to_spec
-        else:
-            var_on_track = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
-            cand = [str(t) for t in to_spec if str(t) in var_on_track] \
-                or [str(t) for t in to_spec]
-            to = cand[0]
-            for node in cand:
-                r = resources.get(node)
-                if r is None or r.count < r.capacity:
-                    to = node
-                    break
+        # ② 目标：上面能提前定的（单点名 / 非池 / 已绑定那台车）在 ⓐ' 就定了；
+        #    这里补"池要现派车"的情形 —— 候选位要按**抽到的那台车**所在轨道过滤，
+        #    只能到这时才知道去哪儿。占位也从这里开始（**出发之前**，而不是走完之后）。
+        if to == "":
+            to, occ_rq = yield from self._reserve_target(
+                env, resources, collector, mv_name, to_spec, beam, step, item)
 
-        # ③ 拿到的这一刻才读实际位置，规划腿：(StepRecord名, 目标位)
+        # ③ 规划腿：**拿到移动体之后**才读它的实际位置（先取后规划 —— 并发时
+        #    另一片梁可能正占着它，"读早了"会算出错误的空驶距离）。
         origin = self._mover_pos[mv_name]
         if step.move.get("from_bound"):
             # 取件点 = 本梁绑定台座当前所在节点（梁就在那台车上）——
@@ -823,10 +900,19 @@ class SimulationEngine:
             pickup = self._pickup_node(mv_name, step.move["from"])
         else:
             pickup = origin
+        has_deadhead = pickup != origin
+        # 腿名决定回放上不上"载着梁"的颜色：`@空驶` = 空车在跑。
+        #  · 有取件点：先去取件的空驶腿 + 载梁腿
+        #  · bind 且无取件点（如 pallet_to_form）：这一趟**就是空车开过去接骨架**，
+        #    梁此刻还在胎架上、要到站才上车 —— 所以也标空驶（否则回放把空车画成载着梁）
         legs = []
-        if pickup != origin:
+        if has_deadhead:
             legs.append((f"{step.name}@空驶", pickup))  # 空驶腿：当前位置→取件点
-        legs.append((step.name, to))
+            legs.append((step.name, to))
+        elif want_bind:
+            legs.append((f"{step.name}@空驶", to))
+        else:
+            legs.append((step.name, to))
 
         # ③ 逐腿逐边：req 段 → timeout(边长/速度) → release
         mv = self.cfg.movers[mv_name]
@@ -861,11 +947,10 @@ class SimulationEngine:
             resources[pool_name].release(req_pool)
             collector.on_release(pool_name, beam, env.now)
 
-        # ⑤ occupy：到站占用"与目标同名"的资源（如存梁位），持有到 release_bound 释放
-        if want_occupy:
-            collector.on_wait_start(to, beam, step.name, env.now)
-            rq = self._req(resources, to, item)
-            yield rq
+        # ⑤ 到站才算"占用"（互斥早在 ⓐ'/② 就拿到了，这里只是补上"梁真的搬到位了"）：
+        #    · 目的工位（存梁位/模板位…）：梁这一刻才放上去
+        #    · 移动体：bind 的这趟是空车去接骨架，梁也是这一刻才上车
+        if to != "" and want_occupy and occ_rq is not None:
             collector.on_acquire(to, beam, env.now)
-            bound[to] = rq
+            bound[to] = occ_rq
         return t_start, env.now
