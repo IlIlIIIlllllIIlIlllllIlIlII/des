@@ -67,6 +67,48 @@ def test_target_reserved_before_mover_departs(demo):
     assert checked > 0, "样例里没有出现『等存梁位』的情形（用例失去意义，检查数据集）"
 
 
+def test_to_truck_fetches_from_the_beams_own_pedestal(demo):
+    """装车那步：龙门吊必须先**空驶到本梁自己那个存梁位**，再吊去装车位。
+
+    旧行为：`to_truck` 没写取件点 → 引擎退回"从龙门吊当前位置出发"。实测 8 片里
+    3 片从**别的存梁位**开过去（B32-001 停在 sto1、龙门吊从 sto3 出发），
+    5 片**零长度移动**（一个段事件都不发，龙门吊原地不动、梁从台座上瞬移消失）。
+    两个模式在回放里都是"梁凭空消失、龙门吊却到了装车位"。见 godot/TODO.md 第 11 条。
+    """
+    _cfg, out = demo
+    store = ("sto1", "sto2", "sto3", "sto4")
+
+    tt = {r.beam_id: r for r in out.steps if r.step == "to_truck"}
+    assert tt, "样例里没有装车步（用例失去意义，检查数据集）"
+
+    slots: dict[str, list] = {}
+    for o in out.occupancy:
+        if o.resource in store:
+            slots.setdefault(o.beam_id, []).append(o)
+
+    checked = 0
+    for beam, r in tt.items():
+        # 装车那一刻本梁**正占着**的那个存梁位。
+        # 占位是"互斥早拿、占用晚报"，所以梁真在位期间恰好只该有一个。
+        here = [o.resource for o in slots.get(beam, [])
+                if o.start <= r.start + 1e-9 and (o.end is None or o.end >= r.start - 1e-9)]
+        assert len(here) == 1, f"{beam}: 装车时占着 {here} 个存梁位，应当恰好 1 个"
+
+        legs = [o for o in out.occupancy
+                if o.beam_id == beam and str(o.step or "").startswith("to_truck")]
+        dh = [o for o in legs if "@" in str(o.step)]
+        load = [o for o in legs if "@" not in str(o.step)]
+        assert dh, f"{beam}: 装车没有空驶取件腿 —— 龙门吊没去取梁（梁会瞬移）"
+        assert load, f"{beam}: 装车没有载梁腿"
+
+        first = min(load, key=lambda o: o.start)
+        assert first.frm == here[0], (
+            f"{beam}: 载梁腿从 {first.frm} 出发，但梁停在 {here[0]} "
+            f"—— 龙门吊没去本梁那个存梁位")
+        checked += 1
+    assert checked > 0
+
+
 def test_bind_move_marks_fetch_trip_as_deadhead(demo):
     """空车开过去接骨架那趟（bind 且无取件点）要标 @空驶，回放才不会给它上梁的颜色。"""
     cfg, out = demo

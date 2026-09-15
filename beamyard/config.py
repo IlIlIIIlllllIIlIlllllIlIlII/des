@@ -162,7 +162,8 @@ class StepDef:
             if self.move.get("from_bound") and "from" in self.move:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 的 from 与 from_bound 不能同时给"
-                    f"（from_bound = 取件点取本梁绑定台座当前所在的位置）")
+                    f"（from_bound = 取件点取本梁此刻所在的那个有位置的载体："
+                    f"绑定的台车 / occupy 占住的工位，运行时才知道）")
             if self.move.get("occupy") and isinstance(to_spec, str):
                 raise ValueError(
                     f"StepDef['{self.name}']: occupy 只用于 to 为数组（在候选位里挑一个空闲的）")
@@ -920,7 +921,7 @@ def _build_routes_lines(routes) -> list[str]:
 
 
 def _move_body(move: dict) -> str:
-    """move 行内表的正文：mover, from?, to(可为数组), bind?, occupy?（键序固定）。"""
+    """move 行内表的正文：mover, from?, to(可为数组), from_bound?, bind?, occupy?（键序固定）。"""
     parts = [f"mover = {move['mover']!r}"]
     if "from" in move:
         parts.append(f"from = {move['from']!r}")

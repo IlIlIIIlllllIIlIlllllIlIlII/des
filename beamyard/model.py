@@ -239,6 +239,48 @@ class SimulationEngine:
                     f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
             self._check_mover_move(label, mv_name, to_list, pickup)
 
+    def _beam_location(self, mover: str, held: dict, bound: dict,
+                       beam_label: str = "") -> Optional[str]:
+        """取件点 = 本梁此刻所在的那个「**有位置的**」载体节点（运行时才知道，写不进配置）。
+
+        按优先级找第一台能定位的载体：
+          bound 里的移动体 → bound 里的工位 → held 里的移动体 → held 里的工位。
+        （`bound` = 运行时绑定的物理载体：`bind` 派工挑中的台车、`occupy` 占下的工位；
+          `held` = 静态 acquire 的；两层都查，是为了"胎架→移动台座"这类将来留口子。）
+
+        **「有位置」= 能映射到本移动体轨道上的某个节点**，只有两类成立：
+          · 移动体（台车/龙门吊）→ `_mover_pos[它]`（实时，随走随变，所以要过第二道闸门）
+          · 轨道节点（存梁位/养护棚/将来的胎架位）→ 节点自己（固定）
+        其它都**没有位置，静默跳过**：`bed`/`jig` 这类扁平容量池只有数量、没有"在哪"；
+        `pallet` 是"我占着一台"的池令牌、不是车；轨道段是碰撞锁。
+
+        **两道闸门**：① 它得真的挂在这片梁身上；② 解出来的节点得在本移动体的轨道上。
+        第 ② 条不满足（如台车正停在移动体轨道上没有的节点）是**配置/拓扑错误**，
+        直接报错 —— 静默退回"从当前位置出发"正是 `to_truck` 那个 bug 藏了几百小时的
+        原因（不报错、不违反任何不变量、只在回放画面上看得见）。见 `godot/TODO.md` 第 11 条。
+
+        一台都定位不到时返回 None，调用方退回"从当前位置出发"（与"无取件点"同义）。
+        """
+        pos = self.cfg.tracks[self.cfg.movers[mover].track].positions
+        unreachable: list[tuple[str, str]] = []
+        for src in (bound, held):
+            for k in src:
+                if k in self.cfg.movers:
+                    node = self._mover_pos[k]
+                    if node in pos:
+                        return node
+                    unreachable.append((k, node))   # 有位置，但本移动体够不着
+            for k in src:
+                if k in pos:
+                    return k
+        if unreachable:
+            k, node = unreachable[0]
+            raise ModelConfigError(
+                f"{beam_label}: from_bound 的取件点解析到 {k} 此刻在 {node!r}，不在移动体 "
+                f"{mover} 的轨道 {self.cfg.movers[mover].track} 上 {list(pos)}"
+                f" —— 梁在移动体到不了的地方（配置/拓扑有错）")
+        return None
+
     def _pickup_node(self, mv_name: str, frm) -> str:
         """取件点：单点名直接用；数组则取**本车轨道上的第一个候选**
         （多线各自成环 → 各回各线的起点）；都没有就退回第一个。"""
@@ -373,9 +415,10 @@ class SimulationEngine:
         return total_m / (mv.speed * 3600.0)
 
     def _worst_move_h(self, step) -> float:
-        """move 步最坏时长：基础=整环/speed；带 from 时先空驶≤1环再载运≤1环 → ×2。"""
+        """move 步最坏时长：基础=整环/speed；带取件点（from / from_bound）时
+        先空驶≤1环、再载运≤1环 → ×2。"""
         h = self._track_worst_move(step.move["mover"])
-        return h * 2 if "from" in step.move else h
+        return h * 2 if ("from" in step.move or step.move.get("from_bound")) else h
 
     def _guard_h(self) -> float:
         """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待/走行）× 5 + 余量。"""
@@ -892,10 +935,11 @@ class SimulationEngine:
         #    另一片梁可能正占着它，"读早了"会算出错误的空驶距离）。
         origin = self._mover_pos[mv_name]
         if step.move.get("from_bound"):
-            # 取件点 = 本梁绑定台座当前所在节点（梁就在那台车上）——
-            # 多线各棚时"去哪个养护棚取梁"只有运行时才知道，写不进配置
-            binder = next((k for k in bound if k in self.cfg.movers), None)
-            pickup = self._mover_pos[binder] if binder else origin
+            # 取件点 = 本梁此刻所在的那个**有位置的**载体：
+            # 卸梁那步绑的是台车（梁就在那台车上）；装车那步绑的是存梁位
+            # （台座已在 place_storage 放走，梁停在哪个存梁位只有运行时才知道）——
+            # 同一个开关、同一套解析，不必为每种"从 A 吊到 B"各写一条规则。
+            pickup = self._beam_location(mv_name, held, bound, beam) or origin
         elif "from" in step.move:
             pickup = self._pickup_node(mv_name, step.move["from"])
         else:

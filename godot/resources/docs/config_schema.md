@@ -170,7 +170,10 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 - `mover` = **已定义的移动体名**或**池名**，且不能与普通资源键重名；
 - `to` / `from` 必须在 mover **自己轨道的 positions** 内；`to` 为数组时，
   **池里每台车至少要有 1 个候选落在自己轨道上**；
-- `from_bound`（取件点 = 本梁绑定台座当前所在节点）与 `from` **互斥**；
+- `from_bound`（取件点 = 本梁**此刻所在**的那个有位置的载体：绑定的台车 / `occupy` 占住的
+  存梁位/养护棚/模板位；运行时才知道，写不进配置）与 `from` **互斥**；
+  **取件点运行时才知道时一律用它**（尤其是"从存梁位装车"这种——写死 `from` 会在
+  多候选位时永远只认第一个候选）；
 - `bind = true` 只能用在**池名**上；
 - `occupy = true` 只能配数组 `to`，且**每个候选节点都必须有同名 cap-1 资源**。
 
@@ -230,8 +233,14 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 出养护棚                 leave_cure        release_slot=true
 龙门吊卸到存梁位          move              move={mover='g1', to=[候选存梁位], from_bound=true, occupy=true}
 落位、放台座              place_storage     release_bound=true, release=['bed']
-等架梁/装车/腾存梁位       wait_install → to_truck(move) → leave_storage(release_slot=true)
+等架梁                    wait_install
+装车 ★取件点必须写        to_truck         move={mover='g1', to=装车位, from_bound=true}
+腾存梁位                 leave_storage    release_slot=true
 ```
+> ★ `to_truck` **不写 `from_bound` 就是错的**：引擎会退回"从龙门吊当前位置出发"，
+> 而中间隔着 `wait_install`（可能几百小时，龙门吊去伺候别的梁了），
+> 于是要么从**别的存梁位**开过去（画面上梁从错误的地方被吊起）、要么根本不动（梁瞬移消失）。
+> 见 `TODO.md` 第 11 条。
 
 **按位建模时**：`resources.<站id> = 1`，`form_sets = 0`、`storage_capacity = 0`，
 `curing_shed` 不再需要（由各养护棚站承担）。
