@@ -646,5 +646,10 @@ t=240.011  attach g1 sto1          ★ 从**本梁自己那个**存梁位取梁�
 t=240.046  detach    tru           放到装车位
 ```
 
-**Godot 侧测试未跑**（本机 `godot` 不在 PATH）。这一步回放代码一行没动、线格式只增不改，
-风险为零；跑第 2 步之前请先 `godot --headless --script res://tests/runner.gd` 过一遍。
+**Godot 侧 15/15 全过**（`test_viewer.gd` 是**真跑**、不是 `VIEWER SKIP` —— 它读的
+`results/raceway_demo/trace.json` 正是带新荷载事件的那份）。这一步回放代码一行没动、
+线格式只增不改，前端本来就是零风险。
+
+> 跑的时候才发现：`DEVELOPMENT.md` 附录 B 原来只说"跑 `runner.gd`"，而那个**只是 M0 冒烟**
+> （3 条），不是这套前端测试。已补上逐个跑 15 个 `tests/test_*.gd` 的命令，
+> 并写明 `test_viewer.gd` 在 trace 缺失时会 `VIEWER SKIP` + 退出码 0（看着像通过）。

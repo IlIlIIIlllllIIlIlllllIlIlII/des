@@ -621,5 +621,22 @@ API：
 python -m beamyard.main run --scenario config/<name>/scenario.toml --process config/<name>/process.toml --demand-file config/<name>/demand.toml -r 1 --out results/<name> --export-trace results/<name>/trace.json
 
 # Godot headless 测试
-godot --headless --script res://tests/runner.gd
+godot --headless --path <仓库>/godot --script res://tests/runner.gd   # 只是 M0 冒烟，**不是全套**
 ```
+
+`tests/runner.gd` 只有 M0 那三条（数据往返/容量表/layout IO），**不代表整套前端测试通过**。
+那 15 个 `tests/test_*.gd` 是**各自独立的 SceneTree 脚本**，逐个跑，各自打印 `XXX OK` /
+`XXX FAIL` 并以 0/1 退出（提交信息里的"Godot 15/15"指的就是它们）：
+
+```bash
+cd godot
+for f in tests/test_*.gd; do
+  godot --headless --path "$PWD" --script "res://$f" >/dev/null 2>&1 \
+    && echo "OK   $f" || echo "FAIL $f"
+done
+```
+
+注意 `tests/test_viewer.gd` 读 `res://../results/raceway_demo/trace.json` —— **磁盘上没有
+就打印 `VIEWER SKIP` 并以 0 退出**（看着像通过，其实什么都没跑）。所以前端测试前先跑一次
+后端导出（上面的命令）。另外这类脚本解析失败时会**挂死而不是退出**（见 `TODO.md` 第 8 条），
+批量跑时给个超时兜底。
