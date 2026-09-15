@@ -490,7 +490,7 @@ static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: 
 			# 它刚把梁放到那个位，所以就在那儿）。代价：中间被别的梁借用过会少一段空驶。
 			var tt := RouteStep.new()
 			tt.name = "to_truck"
-			tt.move = {"mover": "gantry1", "to": truck_id}
+			tt.move = {"mover": "gantry1", "to": truck_id, "from_bound": true}
 			steps.append(tt)
 		else:
 			steps.append(_move_step("to_truck", storage_id, truck_id))

@@ -180,7 +180,7 @@ wait_until = 'install'
 [[routes.B32]]
 name = 'to_truck'
 process_time = 0
-move = { mover = 'g1', to = 'tru' }
+move = { mover = 'g1', to = 'tru', from_bound = true }
 
 [[routes.B32]]
 name = 'leave_storage'
