@@ -29,7 +29,7 @@
 		"pallet": [
 			"p1",
 			"p2",
-			"pallet"
+			"p3"
 		]
 	},
 	"movers": [
@@ -48,10 +48,10 @@
 			"track": "pallet_raceway_fw2"
 		},
 		{
-			"id": "pallet",
+			"id": "p3",
 			"kind": "pallet",
 			"speed_mps": 1.0,
-			"start": "pallet",
+			"start": "p3",
 			"track": "pallet_raceway_fw22"
 		},
 		{
@@ -425,8 +425,8 @@
 		},
 		{
 			"capacity": 1,
-			"id": "pallet",
-			"label": "2#移动台座",
+			"id": "p3",
+			"label": "3#移动台座",
 			"offset_m": 9.80547587076823,
 			"params": {
 				"speed_mps": 1.0
@@ -438,8 +438,8 @@
 		},
 		{
 			"capacity": 1,
-			"id": "form",
-			"label": "2#模板",
+			"id": "f3f",
+			"label": "3#模板",
 			"offset_m": 41.7892252604167,
 			"plan_d_m": 8.0,
 			"plan_w_m": 20.0,
@@ -448,8 +448,8 @@
 		},
 		{
 			"capacity": 1,
-			"id": "cure",
-			"label": "2#养护棚",
+			"id": "cure3",
+			"label": "3#养护棚",
 			"offset_m": 109.469258626302,
 			"plan_d_m": 8.0,
 			"plan_w_m": 20.0,
@@ -488,23 +488,23 @@
 		},
 		{
 			"edges": {
-				"cure-pallet": 310.72526550293,
-				"form-cure": 67.6800333658854,
-				"pallet-form": 31.9837493896484
+				"cure3-p3": 310.72526550293,
+				"f3f-cure3": 67.6800333658854,
+				"p3-f3f": 31.9837493896484
 			},
 			"id": "pallet_raceway_fw22",
 			"kind": "ring",
 			"order": [
-				"pallet",
-				"form",
-				"cure"
+				"p3",
+				"f3f",
+				"cure3"
 			]
 		},
 		{
 			"edges": {
-				"cure-sto1": 75.5307413736979,
+				"cure3-sto1": 75.5307413736979,
 				"cure1-cure2": 0.261769612630218,
-				"cure2-cure": 0.738210042317704,
+				"cure2-cure3": 0.738210042317704,
 				"f1f-f2f": 0.473642985026039,
 				"f2f-rebar": 43.2107747395833,
 				"rebar-cure1": 23.4692789713542,
@@ -518,7 +518,7 @@
 				"rebar",
 				"cure1",
 				"cure2",
-				"cure",
+				"cure3",
 				"sto1",
 				"tru"
 			]

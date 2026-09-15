@@ -38,7 +38,13 @@ func _test_real(doc: TraceDoc) -> void:
 		elif kind == "path":
 			paths += 1
 	_expect(rings >= 1 and paths >= 1, "台车环 %d 条 + 开放轨 %d 条" % [rings, paths])
-	_expect(doc.movers.size() == 3, "3 个移动体，实际 %d" % doc.movers.size())
+	# 移动体个数**不写死**（布局加一条生产线就多一台台车）。查结构：每台都挂了轨道。
+	_expect(doc.movers.size() >= 2, "trace 里有多台移动体，实际 %d" % doc.movers.size())
+	var no_track := 0
+	for mv in doc.movers:
+		if str(doc.mover_track(str(mv))) == "":
+			no_track += 1
+	_expect(no_track == 0, "每台移动体都挂了轨道（缺 %d）" % no_track)
 	_expect(doc.beams.size() == 8, "8 片梁")
 
 	# 段键解析

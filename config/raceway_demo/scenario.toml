@@ -7,15 +7,16 @@ name = 'raceway_demo'
 # rebar_stations：钢筋加工区工位数：同时可绑扎几个钢筋笼
 rebar_stations = 1
 # beds：制梁台座数【常为瓶颈】：每片梁占台座 = 模板安装+浇筑+养护+拆模
-beds = 2
+# 台车模型下 beds = 移动台座槽位数 = 台车数（本布局 3 条前进线 → 3 台）
+beds = 3
 # form_sets：模板套数：台座占用期间配套占一套模板；数太少模板会比台座更卡
 form_sets = 0
 # concrete_placers：混凝土浇筑工位数：同时可浇筑几片梁
-concrete_placers = 2
+concrete_placers = 3
 # tension_jacks：张拉设备数（初张拉/终张拉合并为一个工序）
-tension_jacks = 2
+tension_jacks = 3
 # grout_machines：压浆设备数
-grout_machines = 2
+grout_machines = 3
 # gantry_cranes：龙门吊/提梁机数（移梁、装车共用）
 gantry_cranes = 0
 # storage_capacity：存梁台位数【决定存梁缓冲】：梁在此等到架梁时刻才放行
@@ -54,11 +55,15 @@ resources.sto3 = 1
 resources.sto4 = 1
 resources.f1f = 1
 resources.f2f = 1
+resources.f3f = 1
 resources.cure1 = 1
 resources.cure2 = 1
+resources.cure3 = 1
 
 # ---- 自定义资源中文名（可选）：报表/图例/行标签显示 ----
 resource_labels.bed = '移动台座'
+# 池名不能和任何移动体重名（后端里池与移动体各占一个资源键，同名会被并成一个）。
+# 三条线的台座站点因此叫 p1/p2/p3，池才叫得了 `pallet`。
 resource_labels.pallet = '移动台座池'
 resource_labels.rebar_crew = '钢筋绑扎班组'
 resource_labels.jig = '胎架'
@@ -70,10 +75,13 @@ resource_labels.sto3 = '存梁台座3'
 resource_labels.sto4 = '存梁台座4'
 resource_labels.f1f = '1#模板'
 resource_labels.f2f = '2#模板'
+resource_labels.f3f = '3#模板'
 resource_labels.cure1 = '1#养护棚'
 resource_labels.cure2 = '2#养护棚'
+resource_labels.cure3 = '3#养护棚'
 resource_labels.p1 = '1#移动台座'
 resource_labels.p2 = '2#移动台座'
+resource_labels.p3 = '3#移动台座'
 resource_labels.g1 = '龙门吊'
 # ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----
 resource_labels_short.bed = '台座'
@@ -88,8 +96,11 @@ resource_labels_short.sto3 = '存梁台座3'
 resource_labels_short.sto4 = '存梁台座4'
 resource_labels_short.f1f = '1#模板'
 resource_labels_short.f2f = '2#模板'
+resource_labels_short.f3f = '3#模板'
 resource_labels_short.cure1 = '1#养护棚'
 resource_labels_short.cure2 = '2#养护棚'
+resource_labels_short.cure3 = '3#养护棚'
 resource_labels_short.p1 = '1#移动台座'
 resource_labels_short.p2 = '2#移动台座'
+resource_labels_short.p3 = '3#移动台座'
 resource_labels_short.g1 = '龙门吊'

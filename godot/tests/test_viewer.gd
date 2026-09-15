@@ -47,9 +47,25 @@ func _initialize() -> void:
 	for sid in groups:
 		for rk in (groups[sid] as Array):
 			by_res[rk] = int(by_res.get(rk, 0)) + 1
-	_expect(int(by_res.get("storage", 0)) == 4, "4 个站点归到 storage，实际 %d" % int(by_res.get("storage", 0)))
-	_expect(int(by_res.get("curing_shed", 0)) == 2, "2 个站点归到 curing_shed")
-	_expect(int(by_res.get("form", 0)) == 2, "2 个站点归到 form")
+	# 不写死个数（布局加一条生产线就多一个棚/模板），改查**映射关系**：
+	# 每个养护棚/模板/存梁台座站点都必须出现在它该去的那个资源分组里。
+	# 注意不能用"站点数 == 计数"来比：站点 id 可能**恰好等于资源键**
+	# （本布局第 3 条线就有个站点叫 `form`），那时它贡献 `["form","form"]`、被数两次。
+	var bad: Array = []
+	for s in layout.stations:
+		var sd := s as StationDef
+		var want_key := ""
+		if sd.type == "storage":
+			want_key = "storage"
+		elif sd.type == "cure" or sd.type == "curing":
+			want_key = "curing_shed"
+		elif sd.type == "form":
+			want_key = "form"
+		else:
+			continue
+		if not (groups.get(sd.id, []) as Array).has(want_key):
+			bad.append("%s(%s)" % [sd.id, sd.type])
+	_expect(bad.is_empty(), "每个工位都归到该去的资源键（缺 %s）" % str(bad))
 	var jigs: Array = groups.get("jigs", [])
 	_expect(jigs == ["jig"], "胎架站对应唯一的 jig 资源，实际 %s" % str(jigs))
 	var band: Array = v.get("_band_res")
