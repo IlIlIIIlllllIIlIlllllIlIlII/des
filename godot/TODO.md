@@ -577,29 +577,40 @@ def _detach(self, load, node, t):         # 放下 / 卸车
 |---|---|---|
 | `beamyard/model.py` | `Load` / `Leg` + `_loads` + `load_place` / `_load_pickup` / `_attach` / `_detach`；**删 `_beam_location`**；`_exec_move` 的 `from_bound` 改查表、腿对象化 | ✅ 第 1 步 |
 | `beamyard/monitor.py` | `LoadEvent` + `on_load_attached` / `on_load_detached` | ✅ 第 1 步 |
-| `beamyard/trace.py` | `load_attached` / `load_detached` 事件 + `_EVENT_ORDER`（`version` **不动**） | ✅ 第 1 步 |
+| `beamyard/trace.py` | `load_attached` / `load_detached` 事件 + `_EVENT_ORDER` | ✅ 第 1 步 |
+| `beamyard/monitor.py` | 腿名去后缀后，`OccRecord`/`StepRecord`/`WaitRecord` 各加 `dh` | ✅ 第 2 步 |
+| `beamyard/model.py` | 逐段/逐腿报**裸步名** + `dh`（`_leg_name` 删除） | ✅ 第 2 步 |
+| `beamyard/trace.py` | `meta.version` 2 → **3**；段/工序/等待事件写 `dh` | ✅ 第 2 步 |
+| `godot/scripts/trace/trace_doc.gd` | 版本闸门升 3；`dh` 改读字段；腿/工序归并键带 `dh`；新增 `load_carriers` | ✅ 第 2 步 |
+| `godot/scripts/trace/replay_controller.gd` | `carried_by()` 改读荷载事件（不再扫占用者） | ✅ 第 2 步 |
+| `godot/scenes/viewer/trace_viewer.gd` | `_step_cn(name, dh)`（删 `_clean_step` 的 split `@`） | ✅ 第 2 步 |
+| `godot/tests/dump_replay_state.gd` | 逐帧状态导出（改线格式的对照基准，新建） | ✅ 第 2 步 |
 | `tests/test_load.py` | 三条不变量的牙（新建） | ✅ 第 1 步 |
-| `godot/scripts/trace/trace_doc.gd` | 删"靠腿名判空驶"，改读 `Leg.kind` 与荷载事件 | 第 2 步 |
-| `godot/scenes/viewer/trace_viewer.gd:894` | 删"载着梁 = 非空驶 且 没被别人吊着"（第三处反推，也是最后一处） | 第 2 步 |
 | `beamyard/config.py` `MoverDef` | 加 `mode` / `retains`；新增 `LoadKindDef` + `load_kinds` 表 | 第 3 步 |
 | `beamyard/model.py` `_check_mover_move` | 加"能力覆盖"静态校验 | 第 3 步 |
 | `beamyard/config.py` `StepDef.move` | 加可选 `load`（本步搬的是哪类荷载）—— 为骨架/内模板留的口子 | 第 3 步之后 |
 
-**两处与原计划的偏差（实施时改的）**：
+**三处与原计划的偏差（实施时改的）**：
 
 - **`OccRecord` 不加 `load` 字段**（原计划有）。回放要的"这一刻谁载着谁"，由
   `load_attached`/`load_detached` 的**交替区间**就能读出来；再在每条线段上挂一份
   载体归属，就是给同一个事实又开一个真相源（正是第 13.4 要避免的）。
-- **`meta.version` 第 1 步不动**：线格式只**增**不改（既有 8 类事件与 `meta` 逐字节不变），
-  v2 消费方原样能读。升 **3** 留到第 2 步回放真正改读时 —— 那时"腿名带不带 `@空驶`"
-  才从线格式里退场。按仓库惯例**不做静默降级**：回放读到 v2 要 `push_error` 要求重导。
+- **`trace_viewer.gd:894` 那个 `dh` 守卫删不掉**（原计划说"第三处反推，整块删"）——
+  实施时发现**它不是冗余的**：那里的 `carried.get(str(b), name)` 缺省值是 `name`
+  （"占着这台车却没被别处载着 ⇒ 就是本台的载荷"），于是空驶腿上门接骨架时
+  （`bind` 一绑、梁还在胎架上就占着台车）会被误判成载荷、给空车上了梁的颜色。
+  守卫挡的正是这一类。**该块保持不动。**
+- **`meta.version` 第 1 步不动、第 2 步才升 3**：第 1 步线格式只**增**不改
+  （既有 8 类事件与 `meta` 逐字节不变），v2 消费方原样能读；第 2 步"腿名带不带 `@空驶`"
+  才真正退场，此时必须升。按仓库惯例**不做静默降级**：回放读到 v2 要 `push_error` 要求重导。
 
 ### 13.7 三步迁移（每步单独验收）
 
 1. **纯记账** ✅ **已完成（2026-09）**：`_loads` + attach/detach 事件 + `_beam_location` 改查表。
    验收 = 现有测试全过 **且回放逐帧与改前一致**。像 v2 那次一样，画面**没有任何变化** ——
    价值是**删掉一份反推**，不是修好了什么。实测见下。
-2. **回放改读**：删上面那两处反推，改读事件。验收 = 画面仍逐帧一致。
+2. **回放改读** ✅ **已完成（2026-09）**：腿名去 `@空驶` 后缀、"空不空"变 `dh` 字段，
+   `version` 升 3；回放改读字段与荷载事件。验收 = 画面仍逐帧一致。实测见 13.10。
 3. **能力校核**：`mode` / `retains` / `modes` 三字段 + 静态校验。
    验收 = 一个负例配置（用台车去吊骨架）必须报错。
 
@@ -649,6 +660,40 @@ t=240.046  detach    tru           放到装车位
 **Godot 侧 15/15 全过**（`test_viewer.gd` 是**真跑**、不是 `VIEWER SKIP` —— 它读的
 `results/raceway_demo/trace.json` 正是带新荷载事件的那份）。这一步回放代码一行没动、
 线格式只增不改，前端本来就是零风险。
+
+### 13.10 第 2 步实测（2026-09）
+
+线格式真的变了，trace JSON 当然不同，所以**不能比 JSON** —— 比的是**回放推导出来的状态**。
+为此新增 `godot/tests/dump_replay_state.gd`：在 1071 个采样点（每个事件时刻 ±1e-4，
+再补 2h 粗网格）上导出 `carried_by()` / `mover_at()` / `leg_at()` / `active_beams()` /
+`busy_resources()`，**改线格式前后各跑一次**比对。
+
+| | 结果 |
+|---|---|
+| 核心事件（1342 条，去掉荷载事件后） | 除 `step`/`dh` 外**逐条相同** |
+| 旧带 `@空驶` 的 217 处 ↔ 新带 `dh` 的 217 处 | **索引一一对应** |
+| `step` 变化 217 处 | **全部**恰好是"去掉 `@空驶` 后缀"，无一例外 |
+| **逐帧回放状态（1071 帧）** | **0 不同** |
+| makespan / g1 走行 | 480.4779 h / 31 趟 3,012.394 m，不变 |
+| Python | 204 passed（199 + 4 条 `test_load.py` + 1 条 `test_trace_segments.py`） |
+| Godot | 15/15 |
+
+**两个实测踩到的坑，都已固化成断言**：
+
+1. **腿名一去后缀，按名字归并/筛选就串了。** `_build_mover_legs` 与 `_build_step_intervals`
+   按 `(step, beam)` 归并 —— `to_truck@空驶` 与 `to_truck` 现在同名，会把空驶腿和载运腿
+   **并成一条**，那条腿的 `from→to` 变成"停车位置→目的地"，移动体在回放里斜穿过去、
+   "先去取件"那一折凭空消失。归并键已加上 `dh`。同类的还有 `tests/test_mover_pool.py`
+   里 `r.step == "to_cure"` 的筛选（把空驶腿也捞进来了）。
+2. **"停在车上" ≠ "正在被搬运"。** `carried_by()` 原本是"扫移动体占用者 + 判空驶腿"，
+   语义其实是"**正在被搬运**"（两个消费方都依赖它：工位格位的抑制、移动体上色）。
+   改成只读"荷载挂在车上"之后，台车**停着**时（浇筑/养护就是在台车上做的）也算被载着 ——
+   **747/1071 帧画面变了**（梁被从工位格位挪到车上）。最终实现 = 荷载归属（读事件）**且**
+   在走载运腿，逐帧回到 0 不同。牙在 `test_replay.gd`（去掉腿条件即报"没有'停在车上'的时刻"）。
+
+> **这一步也把第 1 步那个"死数据"问题解决了**：`load_attached` / `load_detached` 在第 1 步
+> 没有任何消费方（坏了也没人知道），现在 `carried_by()` 直接读它 —— 从"引擎的自述"
+> 变成"回放的依据"。
 
 > 跑的时候才发现：`DEVELOPMENT.md` 附录 B 原来只说"跑 `runner.gd`"，而那个**只是 M0 冒烟**
 > （3 条），不是这套前端测试。已补上逐个跑 15 个 `tests/test_*.gd` 的命令，

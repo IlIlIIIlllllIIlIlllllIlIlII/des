@@ -24,8 +24,14 @@ var mover_segs: Dictionary = {}
 ## 一条腿 = 一次位移（空驶到取件点，或载着梁走到目的地），中间可能跨好几条物理段。
 ## 龙门吊的横移是"整条腿走完才横移到位"，逐段做会把中间节点也当成目的地、来回乱摆，
 ## 所以要从 mover_segs 归并出腿。后端每条腿恰好对应一个 on_step 记录（model.py），
-## 所以"连续的、同名 step 且同一片梁"就是一条腿。
+## 所以"连续的、同名 step、同一片梁**且同一个 dh**"就是一条腿（v3 起腿名是裸步名，
+## 空驶腿与载运腿同名，不带 dh 会把它们并成一条）。
 var mover_legs: Dictionary = {}
+## 荷载在谁身上：load_id -> [{carrier, t0, t1}]（按 t0 升序）。
+## 由 `load_attached` / `load_detached` 成对配出来 —— 后端 `_attach` 换载体时会
+## **先补一条 detach**，所以每片梁的事件严格交替，"谁载着它"能**直接读**出来，
+## 不必再去扫移动体的占用者反推（那正是 TODO 第 13 条要消灭的那种反推）。
+var load_carriers: Dictionary = {}
 
 
 static func load_file(p: String) -> TraceDoc:
@@ -50,9 +56,13 @@ func ingest(d: Dictionary) -> void:
 	meta = d.get("meta", {}) as Dictionary
 	# v2 起轨道段的 occ_acquire 带 step/frm/to。老 trace 缺这些字段时，回放会**静默**把
 	# 行程方向画反、把空车画成载着梁 —— 所以这里直接报错，要求重新导出，不做静默降级。
+	# v3 起腿名是**裸步名**，"空不空"改由 `dh` 字段说（v2 是 `to_truck@空驶` 这种名字后缀）。
+	# 拿旧回放读 v3：没有 `@` 时它把**每一条腿**都当载运腿，空车全画成载着梁。
+	# 两头都是静默画错，所以版本闸门跟着升。
 	var ver := int(meta.get("version", 1))
-	if ver < 2:
-		push_error("trace 版本 %d 过旧：轨道段的 occ_acquire 缺 step/frm/to，回放会画错。" % ver
+	if ver < 3:
+		push_error("trace 版本 %d 过旧：腿名还带 `@空驶` 后缀、事件缺 `dh` 字段，" % ver
+			+ "回放认不出空驶腿（会把空车画成载着梁）。"
 			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
@@ -66,6 +76,7 @@ func ingest(d: Dictionary) -> void:
 	_build_step_intervals()
 	_build_mover_segs()
 	_build_mover_legs()
+	_build_load_carriers()
 
 
 
@@ -115,16 +126,17 @@ func _build_mover_segs() -> void:
 				if mv == "" or not mover_segs.has(mv):
 					continue
 				var lst: Array = mover_segs[mv]
-				# 段的方向与腿名**由引擎直接给出**（trace v2 的 occ_acquire 带 step/frm/to）：
-				# 段键本身与方向无关（同一条物理段两向互斥），所以不再靠"这一段起点 ==
-				# 上一段的终点"还原走向；腿名也不再靠"这一刻梁处在哪个工序区间"去猜 ——
-				# 后者会猜错，把空车画成载着梁（见 godot/TODO.md 第 12 条）。
+				# 段的方向、腿名、空不空**全由引擎直接给出**：v2 起 occ_acquire 带
+				# step/frm/to，v3 起再带 `dh`。段键本身与方向无关（同一条物理段两向互斥），
+				# 所以不再靠"这一段起点 == 上一段的终点"还原走向；腿名也不再靠
+				# "这一刻梁处在哪个工序区间"去猜 —— 后者会猜错，把空车画成载着梁
+				# （见 godot/TODO.md 第 12 / 13 条）。
 				var ends := segment_ends(res)
 				var lfrm := str(e.get("frm", ends[0]))
 				var lto := str(e.get("to", ends[1]))
 				var lstep := str(e.get("step", ""))
 				lst.append({"a": lfrm, "b": lto, "t_in": t, "t_out": INF,
-					"beam": beam, "step": lstep, "dh": lstep.contains("@")})
+					"beam": beam, "step": lstep, "dh": bool(e.get("dh", false))})
 				var key0 := "%s|%s" % [res, beam]
 				var q0: Array = open.get(key0, [])
 				q0.append({"mover": mv, "idx": lst.size() - 1})
@@ -165,7 +177,11 @@ func _build_mover_legs() -> void:
 		var cur := {}
 		for s0 in (mover_segs[mv] as Array):
 			var s := s0 as Dictionary
-			var key := "%s|%s" % [str(s.get("step", "")), str(s.get("beam", ""))]
+			# 归并键**必须带 dh**：v3 起腿名是裸步名，`to_truck@空驶` 与 `to_truck` 现在同名 ——
+			# 不带 dh 就会把空驶腿与载运腿**并成一条**，那条腿的 from→to 变成
+			# "停车位置→目的地"，回放里移动体直接斜穿过去，"先去取件"那一折凭空消失。
+			var key := "%s|%s|%d" % [str(s.get("step", "")), str(s.get("beam", "")),
+				int(bool(s.get("dh", false)))]
 			if cur.is_empty() or str(cur["key"]) != key:
 				cur = {"key": key, "step": str(s.get("step", "")), "beam": str(s.get("beam", "")),
 					"from": str(s["a"]), "to": str(s["b"]),
@@ -176,6 +192,52 @@ func _build_mover_legs() -> void:
 				cur["to"] = str(s["b"])
 				cur["t1"] = float(s["t_out"])
 		mover_legs[str(mv)] = legs
+
+
+## 荷载 → 载体区间。后端每片梁的事件**严格交替**（attach / detach / attach …，
+## 换载体时 `_attach` 会先补一条 detach），所以成对配即可。
+func _build_load_carriers() -> void:
+	load_carriers.clear()
+	var open: Dictionary = {}   # load_id -> {carrier, t0}
+	for e0 in events:
+		var e := e0 as Dictionary
+		var ty := str(e.get("type", ""))
+		if ty != "load_attached" and ty != "load_detached":
+			continue
+		var lid := str(e.get("load", ""))
+		if lid == "":
+			continue
+		var t := float(e.get("t", 0.0))
+		if ty == "load_attached":
+			open[lid] = {"carrier": str(e.get("carrier", "")), "t0": t}
+		else:
+			var o = open.get(lid)
+			if o == null:
+				continue            # 没配上的 detach：不是交替序列，忽略（不该发生）
+			open.erase(lid)
+			var od := o as Dictionary
+			var lst: Array = load_carriers.get(lid, [])
+			lst.append({"carrier": str(od["carrier"]), "t0": float(od["t0"]), "t1": t})
+			load_carriers[lid] = lst
+	# 未闭合的（trace 截断 / 仿真结束时还在车上）补到时间轴末尾
+	for lid2 in open:
+		var od2 := open[lid2] as Dictionary
+		var lst2: Array = load_carriers.get(lid2, [])
+		lst2.append({"carrier": str(od2["carrier"]), "t0": float(od2["t0"]), "t1": horizon_h})
+		load_carriers[lid2] = lst2
+
+
+## t 时刻这荷载被谁载着（没人载 = ""）。
+## 口径与 `mover_at` 一致：**区间左闭右开** —— t == 上车时刻算在车上，
+## t == 放下时刻算已放下（放下事件在那一刻已被 `_apply_until` 应用过）。
+func load_carrier_at(load_id: String, t: float) -> String:
+	for r0 in (load_carriers.get(load_id, []) as Array):
+		var r := r0 as Dictionary
+		if t < float(r["t0"]):
+			break
+		if t < float(r["t1"]):
+			return str(r["carrier"])
+	return ""
 
 
 ## 该移动体在 t 时刻所在的那条腿；不在任何腿上（还没开始走 / 两条腿之间停着）返回 {}。
@@ -226,15 +288,17 @@ func _build_step_intervals() -> void:
 				# work_start = 真正开始作业的时刻，取该步最后一次 wait_served
 				# （= 本步要的资源都拿到手了）。算进度必须用 work_start，
 				# 否则"等了 136h 才拿到胎架、刚开工"会显示成 90%（实测 B32-004）。
-				open["%s|%s" % [beam, step]] = {
-					"beam": beam, "step": step, "start": t, "work_start": t}
+				# 键带 dh：v3 起腿名是裸步名，空驶腿与载运腿同名，只按名字配对会串。
+				var dh0 := bool(e.get("dh", false))
+				open["%s|%s|%d" % [beam, step, int(dh0)]] = {
+					"beam": beam, "step": step, "start": t, "work_start": t, "dh": dh0}
 			"wait_served":
-				var ow = open.get("%s|%s" % [beam, step])
+				var ow = open.get("%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))])
 				if ow != null:
 					var owd := ow as Dictionary
 					owd["work_start"] = maxf(float(owd["work_start"]), t)
 			"beam_step_end":
-				var key := "%s|%s" % [beam, step]
+				var key := "%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))]
 				var o = open.get(key)
 				if o == null:
 					continue
@@ -242,7 +306,8 @@ func _build_step_intervals() -> void:
 				var od := o as Dictionary
 				var lst: Array = step_intervals.get(beam, [])
 				lst.append({"step": step, "start": float(od["start"]),
-					"work_start": float(od["work_start"]), "end": t})
+					"work_start": float(od["work_start"]), "end": t,
+					"dh": bool(od.get("dh", false))})
 				step_intervals[beam] = lst
 	# 未闭合的（trace 截断）补一个到时间轴末尾的区间，避免查不到
 	for key in open:
@@ -250,7 +315,8 @@ func _build_step_intervals() -> void:
 		var b := str(od2["beam"])
 		var lst2: Array = step_intervals.get(b, [])
 		lst2.append({"step": str(od2["step"]), "start": float(od2["start"]),
-			"work_start": float(od2["work_start"]), "end": horizon_h})
+			"work_start": float(od2["work_start"]), "end": horizon_h,
+			"dh": bool(od2.get("dh", false))})
 		step_intervals[b] = lst2
 	for b2 in step_intervals:
 		(step_intervals[b2] as Array).sort_custom(

@@ -38,6 +38,10 @@ class WaitRecord:
     step: Optional[str]
     t_request: float
     t_acquire: Optional[float] = None
+    # 空驶腿（轨道段的等待也一样）：**凡是带腿名的记录都得说清空不空** ——
+    # 否则同一条腿上，占用事件说 `dh:true`、等待事件什么都不说，
+    # 消费端按"缺省=载运"读就自相矛盾。见 OccRecord.dh。
+    dh: bool = False
 
 
 @dataclass
@@ -51,9 +55,13 @@ class OccRecord:
     # 原来回放靠"这段行程起点时刻、那片梁处在哪个工序区间"**猜**腿名（段键与方向无关，
     # 还要靠"这一段起点==上一段终点"**还原**走向），猜错就会把空车画成载着梁 ——
     # 见 godot/TODO.md 第 12 条。
-    step: Optional[str] = None   # 腿名，如 "to_truck@空驶"（带 @ 即空驶腿）
+    step: Optional[str] = None   # 腿名（**裸步名**，如 "to_truck"）
     frm: Optional[str] = None    # 段起点节点（移动体实际走行方向）
     to: Optional[str] = None     # 段终点节点
+    # 空驶腿：车上没载东西（车去取件那一段）。**是字段，不是腿名后缀** ——
+    # 在此之前这个物理事实被编码进腿名字符串（`to_truck@空驶`），回放再
+    # `contains("@")` 解析回来，于是同一个事实被反推三遍（godot/TODO.md 第 13 条）。
+    dh: bool = False
 
 
 @dataclass
@@ -62,6 +70,7 @@ class StepRecord:
     step: str
     start: float  # 含等待的请求时刻
     end: float    # 本步执行完毕时刻
+    dh: bool = False   # 空驶腿（move 步里"去取件点"那一段）；见 OccRecord.dh
 
 
 @dataclass
@@ -111,8 +120,9 @@ class StatsCollector:
         self._open_occ: dict[tuple[str, str], deque[OccRecord]] = {}
 
     # ------------------------------------------------------------------
-    def on_wait_start(self, resource: str, beam_id: str, step: str, t_request: float) -> None:
-        rec = WaitRecord(resource, beam_id, step, t_request)
+    def on_wait_start(self, resource: str, beam_id: str, step: str, t_request: float,
+                      dh: bool = False) -> None:
+        rec = WaitRecord(resource, beam_id, step, t_request, dh=dh)
         self.waits.append(rec)
         self._open_waits.setdefault((resource, beam_id), deque()).append(rec)
 
@@ -131,13 +141,15 @@ class StatsCollector:
     def on_acquire(self, resource: str, beam_id: str, t_acquire: float,
                    step: Optional[str] = None,
                    frm: Optional[str] = None,
-                   to: Optional[str] = None) -> None:
-        """开启占用区间。`step`/`frm`/`to` 只有轨道段占用才传（腿名与实际走行方向）。"""
+                   to: Optional[str] = None,
+                   dh: bool = False) -> None:
+        """开启占用区间。`step`/`frm`/`to`/`dh` 只有轨道段占用才传
+        （腿名、实际走行方向、是不是空驶腿）。"""
         wq = self._open_waits.get((resource, beam_id))
         if wq:   # 没排过队（或已经 on_wait_served 结掉了）就安静跳过
             wq.popleft().t_acquire = t_acquire
         # 开启占用区间
-        occ = OccRecord(resource, beam_id, t_acquire, step=step, frm=frm, to=to)
+        occ = OccRecord(resource, beam_id, t_acquire, step=step, frm=frm, to=to, dh=dh)
         self.occ.append(occ)
         self._open_occ.setdefault((resource, beam_id), deque()).append(occ)
 
@@ -165,9 +177,10 @@ class StatsCollector:
             LoadEvent(t=t, load_id=load_id, action="detach",
                       carrier=None, node=node, kind=kind))
 
-    def on_step(self, beam_id: str, step: str, t_start: float, t_end: float) -> None:
+    def on_step(self, beam_id: str, step: str, t_start: float, t_end: float,
+                dh: bool = False) -> None:
         if self.record_steps:
-            self.steps.append(StepRecord(beam_id, step, t_start, t_end))
+            self.steps.append(StepRecord(beam_id, step, t_start, t_end, dh=dh))
 
     def on_beam_done(self, beam_id: str, produce_time: float, ship_time: float) -> None:
         self.beam_done[beam_id] = (produce_time, ship_time)

@@ -107,24 +107,15 @@ LEG_LADEN = "laden"
 class Leg:
     """搬运作业里的一条腿。
 
-    腿名**不是语义**：`@空驶` 只是显示（`_leg_name`），第 2 步起由 `kind` 派生。
-    在此之前"车上有没有载着东西"是被编码进腿名字符串里的，回放再解析一遍 ——
-    一个物理事实编码进显示格式，于是三处各自反推（godot/TODO.md 第 13 条）。
+    "空不空"是 `kind` 这个**字段**，不是腿名的一部分 —— `kind` 直接变成 trace 里的
+    `dh` 字段。第 2 步之前它被编码进腿名字符串（`to_truck@空驶`），回放再
+    `contains("@")` 解析回来：一个物理事实编码进显示格式，于是三处各自反推
+    （godot/TODO.md 第 13 条）。
     """
 
     to: str
     kind: str                       # LEG_DEADHEAD | LEG_LADEN
     load: Optional[str] = None      # 这条腿上载的是谁（空驶腿恒为 None）
-
-
-def _leg_name(step_name: str, leg: Leg) -> str:
-    """腿的**显示名**：空驶腿带 `@空驶` 后缀。
-
-    这是**显示**，不是语义 —— "车上有没有载着东西"这个物理事实归 `leg.kind`。
-    回放靠后缀判空驶是第 13 条之前的做法（第 2 步起改读 `kind` 与荷载事件）；
-    在此之前这个后缀仍会进去 trace，好让画面逐帧不变。
-    """
-    return f"{step_name}@空驶" if leg.kind == LEG_DEADHEAD else step_name
 
 
 @dataclass
@@ -1026,7 +1017,8 @@ class SimulationEngine:
             yield req_m
             # 占用报告**必须留在这里**：回放的 `_build_mover_segs` 靠"移动体占用区间"
             # 把行程段归到正确的移动体上；报晚了这些段会失去归属、被算到别的移动体头上。
-            # 至于"空车那趟不该上梁的颜色"，由下面的**腿名 `@空驶`** 解决（回放现成的规则）。
+            # 至于"空车那趟不该上梁的颜色"，由腿上的 **`dh` 字段**解决（v3 起是显式字段，
+            # 原来是 `@空驶` 名字后缀 —— 见 godot/TODO.md 第 13 条第 2 步）。
             collector.on_acquire(mv_name, beam, env.now)
         if want_bind and not keep_mover:
             # 绑定：台车与池槽都记进 bound（池槽是"我占着一台"的令牌，保持一致才好让
@@ -1076,7 +1068,9 @@ class SimulationEngine:
         mv = self.cfg.movers[mv_name]
         speed_h = mv.speed * 3600.0  # 米/小时
         for leg in legs:
-            rec_name = _leg_name(step.name, leg)
+            # 腿名报**裸步名**，"空不空"由 `dh` 这个**字段**说 —— 不再把物理事实编码进
+            # 字符串、再让回放 `contains("@")` 解析回来（godot/TODO.md 第 13 条第 2 步）。
+            dh = leg.kind == LEG_DEADHEAD
             # 载运腿开头 = **挂钩/上车那一刻**（取件点）。已在车上（如台车从模板位
             # 一路开到养护棚：荷载一直在 p1 上）就不再重复挂。
             ld = self._loads.get(leg.load) if leg.load else None
@@ -1086,12 +1080,12 @@ class SimulationEngine:
             leg_edges = self._route_edges(mv_name, leg.to)
             for a, b, length_m in leg_edges:
                 ek = self.cfg.segment_key(mv.track, a, b)
-                collector.on_wait_start(ek, beam, rec_name, env.now)
+                collector.on_wait_start(ek, beam, step.name, env.now, dh=dh)
                 rq = self._req(resources, ek, item)
                 yield rq
-                # 段键与方向无关（同一物理段两向互斥），所以**实际走行方向**（a→b）
-                # 和**腿名**（带 @ 即空驶）一并报上去 —— 回放据此直接画，不必再反推。
-                collector.on_acquire(ek, beam, env.now, step=rec_name, frm=a, to=b)
+                # 段键与方向无关（同一物理段两向互斥），所以**实际走行方向**（a→b）、
+                # **腿名**与**是不是空驶腿**一并报上去 —— 回放据此直接画，不必再反推。
+                collector.on_acquire(ek, beam, env.now, step=step.name, frm=a, to=b, dh=dh)
                 yield env.timeout(length_m / speed_h)
                 t_rel = env.now
                 resources[ek].release(rq)
@@ -1102,7 +1096,7 @@ class SimulationEngine:
                 s[2] += length_m / speed_h  # 累计小时
             if leg_edges:  # 该腿实际走了路才算一趟
                 self._mover_stats[mv_name][0] += 1
-            collector.on_step(beam, rec_name, t_leg, env.now)
+            collector.on_step(beam, step.name, t_leg, env.now, dh=dh)
 
         # ④ 到位：只有"本步临时取的"才释放（绑定的那台要留给后续 move 用）
         self._mover_pos[mv_name] = to

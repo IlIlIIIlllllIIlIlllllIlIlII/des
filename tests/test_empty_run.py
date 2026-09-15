@@ -20,14 +20,19 @@ def _pickup_cfg(move_from="C", start="A", n_beams=1, **kw):
 
 
 def _steps(out):
-    return [(r.step, r.start, r.end) for r in out.steps]
+    """(步名, 起, 止, 是否空驶腿)。
+
+    步名从 trace v3 起是**裸步名**（`@空驶` 后缀退场）——"空不空"看第 4 位。
+    """
+    return [(r.step, r.start, r.end, r.dh) for r in out.steps]
 
 
 def test_empty_leg_then_loaded_timing():
     """from='C', start A：空驶 A→C（200m），载运 C→B 顺时针 C→D→A→B（300m）。"""
     out = SimulationEngine(_pickup_cfg()).run_replication(0)
     steps = _steps(out)
-    assert steps[0][0] == "move@空驶" and steps[1][0] == "move"
+    assert steps[0][0] == "move" and steps[0][3], "第一腿应是空驶（车先开去取件点）"
+    assert steps[1][0] == "move" and not steps[1][3], "第二腿应是载运"
     assert abs((steps[0][2] - steps[0][1]) - 200.0 / 3600.0) < 1e-12
     assert abs((steps[1][2] - steps[1][1]) - 300.0 / 3600.0) < 1e-12
 
@@ -55,11 +60,10 @@ def test_two_beams_auto_reposition():
     """
     cfg = _pickup_cfg(move_from="A", n_beams=2)
     out = SimulationEngine(cfg).run_replication(0)
-    # 梁2 的空驶腿：step 名含 @空驶
-    l2_empty = next(r for r in out.steps
-                    if r.beam_id == "B32-002" and r.step.endswith("@空驶"))
+    # 梁2 的空驶腿：`dh` 标记（不是名字后缀）
+    l2_empty = next(r for r in out.steps if r.beam_id == "B32-002" and r.dh)
     l1 = [r for r in out.steps if r.beam_id == "B32-001"]
-    assert l2_empty.step == "move@空驶"
+    assert l2_empty.step == "move"
     assert l2_empty.start >= l1[0].end - 1e-9  # 龙门吊被梁1 占用完才空驶
 
 
@@ -107,7 +111,7 @@ def test_gantt_has_empty_leg_step(tmp_path):
     from beamyard.analyze import plot_gantt
 
     out = SimulationEngine(_pickup_cfg()).run_replication(0)
-    assert any(r.step.endswith("@空驶") for r in out.steps)
+    assert any(r.dh for r in out.steps)
     p = str(tmp_path / "g.png")
     plot_gantt(out.steps, p, order=["B32-001"])
     assert os.path.getsize(p) > 1000

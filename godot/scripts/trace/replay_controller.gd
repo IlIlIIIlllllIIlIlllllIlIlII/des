@@ -179,24 +179,30 @@ func res_occupants(res: String) -> Array:
 	return out
 
 
-## 此刻**真的被某台移动体载着**的梁 → 那台移动体的名字。
+## 此刻**正在被某台移动体搬运**的荷载 → 那台移动体的名字。
 ##
-## 为什么需要它：`bind` 把梁和台车绑上之后，要到 `place_storage` 才解除；所以龙门吊把梁
-## 吊走的那一段，梁在资源上**同时**还"贴着"台车。回放若照资源占用上色，就会把同一片梁
-## 同时画在台车上和龙门吊上 —— 看着像"龙门吊走了、梁还留在台座上"，到站才瞬移过去。
-## 判定口径：那台移动体当前所处的**腿**不是空驶腿（`dh`），才算真的载着它
-## （空车开过去取梁的路上不算）。
+## 注意是"**正在被搬运**"，不是"停在车上" —— 两个事实合起来才算：
+##
+## ① **荷载挂在那台移动体身上**：读 `load_attached` / `load_detached` 的交替区间，
+##    那是引擎 `Load.carrier` 直接报出来的。**不再扫移动体的占用者反推** ——
+##    `bind` 一绑，梁在资源上整段都"占着"台车，龙门吊把它吊走那一段更是**同时**
+##    占着台车；照占用上色会把同一片梁同时画在台车和龙门吊上（"梁没跟着龙门吊走"
+##    的观感就是这么来的）。
+## ② **那台移动体此刻正在走一条载运腿**（`dh=false`）。少了这条会凭空多出**几百帧**
+##    "梁被挪到车上"：`bind` 之后梁全程挂在台车上（浇筑/养护就是在台车上做的），
+##    但"停在车上"不该画成"正在被搬运" —— 那时梁画在它占着的工位格位里即可。
 func carried_by() -> Dictionary:
 	var out: Dictionary = {}
 	if doc == null:
 		return out
-	for mv in doc.movers:
-		var name := str(mv)
+	for lid in doc.load_carriers:
+		var name := doc.load_carrier_at(str(lid), h)
+		if name == "":
+			continue
 		var leg := doc.leg_at(name, h)
 		if leg.is_empty() or bool(leg.get("dh", false)):
 			continue
-		for b in res_occupants(name):
-			out[str(b)] = name
+		out[str(lid)] = name
 	return out
 
 

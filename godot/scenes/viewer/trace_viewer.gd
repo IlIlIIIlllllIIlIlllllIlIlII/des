@@ -538,7 +538,9 @@ func _update_beam_rows() -> void:
 				step_lbl.text = "—"
 			bar.value = 1.0
 		else:
-			step_lbl.text = "%s  %.0f%%" % [_step_cn(str(iv["step"])), _doc.step_progress(id, _rc.h) * 100.0]
+			step_lbl.text = "%s  %.0f%%" % [
+				_step_cn(str(iv["step"]), bool(iv.get("dh", false))),
+				_doc.step_progress(id, _rc.h) * 100.0]
 			bar.value = _doc.step_progress(id, _rc.h)
 
 
@@ -548,10 +550,6 @@ func _beam_produced(id: String) -> float:
 
 func _beam_shipped(id: String) -> float:
 	return float((_rc.beams.get(id, {}) as Dictionary).get("shipped", -1.0))
-
-
-func _clean_step(s: String) -> String:
-	return s.split("@", true, 1)[0] if s.contains("@") else s
 
 
 ## 兜底模板里的步骤名 → 中文（只在面板上显示；AI 生成的其它名字原样显示）
@@ -568,13 +566,14 @@ const STEP_CN := {
 }
 
 
-func _step_cn(s: String) -> String:
-	var base := _clean_step(s)
-	var cn := str(STEP_CN.get(base, ""))
+## 步骤名 → 中文。v3 起腿名是**裸步名**，"空不空"由 `dh` 传进来 ——
+## 原来是名字里的 `@空驶` 后缀（`_clean_step` 先 split 掉再查表）。
+func _step_cn(s: String, dh: bool = false) -> String:
+	var cn := str(STEP_CN.get(s, ""))
 	if cn == "":
-		return base
+		return s
 	# 空驶腿（move 步里"去取件点"那一段）单独标出来，否则看不出在跑空车
-	return cn + "·空驶" if s.contains("@") else cn
+	return cn + "·空驶" if dh else cn
 
 
 func _beam_color(id: String) -> Color:

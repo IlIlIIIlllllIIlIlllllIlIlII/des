@@ -94,6 +94,45 @@ func _test_real(doc: TraceDoc) -> void:
 				% [str(mv), str(s["a"]), prev])
 			prev = str(s["b"])
 
+	# 荷载归属（trace v3）：由 `load_attached` / `load_detached` 的交替区间配出来，
+	# 不再扫移动体的占用者反推（TODO 第 13 条）。
+	_expect(int(doc.meta.get("version", 0)) >= 3,
+		"trace 版本 >= 3（腿名裸名 + `dh` 字段），实际 %d" % int(doc.meta.get("version", 0)))
+	_expect(doc.load_carriers.size() > 0, "有荷载的载体区间")
+	var cb := ReplayController.new(doc)
+	var attached := 0
+	var carried := 0
+	var parked := 0       # 挂在车上、但没在搬（车停着）—— 与"正在被搬运"必须分得开
+	var bad_owner := 0
+	# 采样点必须落在**腿的区间内**才看得到"正在被搬运"：载运腿很短（几十秒），
+	# 按小时粗采样会全部落空。取事件时刻即可 —— 每条腿的起点本身就是一个段 acquire 事件。
+	var tset := {}
+	for e0 in doc.events:
+		tset[float((e0 as Dictionary).get("t", 0.0))] = true
+	var times: Array = tset.keys()
+	times.sort()
+	for t0 in times:
+		var tt := float(t0)
+		cb.seek(tt)
+		var by := cb.carried_by()
+		carried += by.size()
+		for lid in doc.load_carriers:
+			var owner := doc.load_carrier_at(str(lid), tt)
+			if owner == "":
+				continue
+			attached += 1
+			if by.has(str(lid)):
+				if str(by[str(lid)]) != owner:
+					bad_owner += 1
+			else:
+				parked += 1
+	_expect(attached > 0, "时间轴上有荷载挂在车上（%d 个采样）" % attached)
+	_expect(carried > 0, "有'正在被搬运'的时刻（%d）" % carried)
+	# 本题的牙：把"停在车上"也算成"正在被搬运"会凭空多出几百帧"梁被挪到车上"
+	# （实测 747/1071 帧），所以两者必须真的分得开。
+	_expect(parked > 0, "有'停在车上、没在搬'的时刻（%d）" % parked)
+	_expect(bad_owner == 0, "carried_by 给的载体与荷载挂的载体一致（不符 %d 次）" % bad_owner)
+
 	# 行进中的位置必须落在该轨道的**相邻**节点上（环轨单向、直线轨可双向）
 	var moving := 0
 	var tn := 0.0

@@ -37,11 +37,16 @@ def test_step_events_pair_with_records():
     cfg = _demo_cfg()
     out = SimulationEngine(cfg).run_replication(0)
     tr = build_trace(cfg, out)["events"]
-    starts = {(e["beam"], e["step"], e["t"]) for e in tr if e["type"] == "beam_step_start"}
-    ends = {(e["beam"], e["step"], e["t"]) for e in tr if e["type"] == "beam_step_end"}
+    # 键里带 dh：腿名已是**裸步名**（trace v3 起 `@空驶` 退场），
+    # 同一个步名会同时有空驶腿与载运腿 —— 只按 (beam, step, t) 去重会漏计
+    starts = {(e["beam"], e["step"], e["t"], bool(e.get("dh")))
+              for e in tr if e["type"] == "beam_step_start"}
+    ends = {(e["beam"], e["step"], e["t"], bool(e.get("dh")))
+            for e in tr if e["type"] == "beam_step_end"}
     assert len(starts) == len([r for r in out.steps])
     assert len(ends) == len(starts)
-    assert "move@空驶" in {s[1] for s in starts}  # 空驶腿也导出
+    # 空驶腿也导出，且靠 dh 字段认（不再是名字后缀）
+    assert any(e.get("dh") for e in tr if e["type"] == "beam_step_start")
 
 
 def test_meta_contains_scene_info():

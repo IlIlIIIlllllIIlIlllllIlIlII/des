@@ -75,7 +75,9 @@ def test_pool_priority_edd():
     cfg = _pallet_cfg(n_pallets=1, n_beams=3, beds=3,
                       dispatch="edd", install=(960.0, 100.0, 500.0))
     out = SimulationEngine(cfg).run_replication(0)
-    steps = [r for r in out.steps if r.step == "to_cure"]
+    # 腿名已是**裸步名**（trace v3）：同一个 `to_cure` 会同时有空驶腿与载运腿，
+    # 只按名字筛会把空驶腿也捞进来（原来靠 `to_cure@空驶` 的 @ 把它排除）。
+    steps = [r for r in out.steps if r.step == "to_cure" and not r.dh]
     order = [r.beam_id for r in steps]
     assert order == ["B32-001", "B32-002", "B32-003"]  # 首台即时授予A；随后紧急度100→500→(960已发) 顺序
 
@@ -84,7 +86,7 @@ def test_pool_deadhead_return():
     """车初始在 cure，取件点 load → 先空驶回 load 再载运到 cure。"""
     cfg = _pallet_cfg(n_pallets=1, n_beams=1, beds=1, starts=("cure",))
     out = SimulationEngine(cfg).run_replication(0)
-    assert any(str(r.step).endswith("@空驶") for r in out.steps)
+    assert any(r.dh for r in out.steps)
     assert out.mover_stats["pallet1"][0] >= 2  # 空驶腿 + 载运腿
 
 

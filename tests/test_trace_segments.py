@@ -8,6 +8,10 @@
 两者都是反推，猜错就会把空车画成载着梁（第 11 条那个 bug 就死在这条缝里）。
 trace v2 起 `occ_acquire` 直接带 `step` / `frm` / `to`，回放只读不猜。
 
+**trace v3**（TODO 第 13 条第 2 步）再拿掉最后一处名字装饰：腿名变成**裸步名**，
+"空不空"改由显式 `dh` 字段说（段事件与 beam_step 事件都带）—— 引擎本来就知道
+（`Leg.kind`），不该让回放 `contains("@")` 从名字里解析回来。
+
 本测试锁住这个契约：少了字段，回放会**静默**画错方向与载运关系，必须当场挡下来。
 """
 from __future__ import annotations
@@ -39,8 +43,9 @@ def _segments(trace: dict) -> list[dict]:
 
 
 def test_trace_version_supports_explicit_segments(trace):
-    assert trace["meta"]["version"] >= 2, (
-        "trace 版本 < 2：轨道段没有 step/frm/to，回放只能反推")
+    assert trace["meta"]["version"] >= 3, (
+        "trace 版本 < 3：腿名里还带 `@空驶` 后缀、也没有 `dh` 字段，"
+        "回放只能解析字符串判空驶（TODO 第 13 条第 2 步）")
 
 
 def test_every_segment_carries_leg_and_direction(trace):
@@ -55,12 +60,33 @@ def test_every_segment_carries_leg_and_direction(trace):
             f"{e}：方向 {e['frm']}->{e['to']} 与段键 {a}-{b} 对不上")
 
 
-def test_leg_name_is_consistent_with_deadhead_marking(trace):
-    """腿名带 `@` 即空驶腿 —— 回放靠它不给空车上梁的颜色。"""
-    dh = [e for e in _segments(trace) if "@" in str(e["step"])]
+def test_leg_name_is_bare_and_deadhead_is_a_field(trace):
+    """腿名是**裸步名**；"空不空"归 `dh` 字段，不是名字后缀。
+
+    在此之前空驶腿靠 `to_truck@空驶` 这种**名字装饰**表达，回放得 `contains("@")`
+    解析回来 —— 把物理事实编码进显示格式，于是同一个事实被反推三遍
+    （TODO 第 13 条）。引擎本来就知道（`Leg.kind`），现在直接报字段。
+    """
+    segs = _segments(trace)
+    assert segs, "样例里没有任何轨道段行程（用例失去意义，检查数据集）"
+    bad = sorted({str(e["step"]) for e in segs if "@" in str(e["step"])})
+    assert not bad, f"腿名里还剩 `@` 装饰（第 2 步要把它从线格式里拿掉）：{bad}"
+    dh = [e for e in segs if e.get("dh")]
     assert dh, "样例里没有空驶腿（用例失去意义，检查数据集）"
-    # 载运腿与空驶腿必须能区分开；两类都要存在
-    assert any("@" not in str(e["step"]) for e in _segments(trace)), "没有载运腿"
+    assert any(not e.get("dh") for e in segs), "没有载运腿"
+
+
+def test_step_events_carry_deadhead_field(trace):
+    """beam_step 事件同样带 `dh` —— 工序面板靠它显示「装车·空驶」。
+
+    只看段事件不够：面板读的是 `beam_step_*`，腿名一去后缀，不带 `dh` 就再也
+    分不出空驶腿了（那一条腿的标签会退化成裸的「装车」）。
+    """
+    starts = [e for e in trace["events"] if e["type"] == "beam_step_start"]
+    assert starts, "样例里没有 beam_step_start（用例失去意义）"
+    assert any(e.get("dh") for e in starts), "beam_step_start 里没有一条空驶腿"
+    bad = sorted({str(e["step"]) for e in starts if "@" in str(e["step"])})
+    assert not bad, f"beam_step 的腿名里还剩 `@` 装饰：{bad}"
 
 
 def test_segments_within_a_leg_chain_head_to_tail(trace):

@@ -7,8 +7,8 @@
 2. **搬到了才算占用**：目标工位的 `occ_acquire` 不早于该梁移动体的最后一段行程 ——
    排队那几十小时归"等待"，不该算成"台座被占用"（否则利用率与回放格位都会提前亮）。
 
-外加一条：`bind` 的移动（空车开过去接骨架，如 `pallet_to_form`）必须标成 `@空驶` ——
-回放据此不给空车上"载着梁"的颜色。
+外加一条：`bind` 的移动（空车开过去接骨架，如 `pallet_to_form`）必须标成**空驶腿**
+（trace v3 起是 `dh` 字段，不再是 `@空驶` 名字后缀）—— 回放据此不给空车上"载着梁"的颜色。
 """
 from __future__ import annotations
 
@@ -96,8 +96,8 @@ def test_to_truck_fetches_from_the_beams_own_pedestal(demo):
 
         legs = [o for o in out.occupancy
                 if o.beam_id == beam and str(o.step or "").startswith("to_truck")]
-        dh = [o for o in legs if "@" in str(o.step)]
-        load = [o for o in legs if "@" not in str(o.step)]
+        dh = [o for o in legs if o.dh]
+        load = [o for o in legs if not o.dh]
         assert dh, f"{beam}: 装车没有空驶取件腿 —— 龙门吊没去取梁（梁会瞬移）"
         assert load, f"{beam}: 装车没有载梁腿"
 
@@ -110,7 +110,7 @@ def test_to_truck_fetches_from_the_beams_own_pedestal(demo):
 
 
 def test_bind_move_marks_fetch_trip_as_deadhead(demo):
-    """空车开过去接骨架那趟（bind 且无取件点）要标 @空驶，回放才不会给它上梁的颜色。"""
+    """空车开过去接骨架那趟（bind 且无取件点）要标 `dh`，回放才不会给它上梁的颜色。"""
     cfg, out = demo
     binds = [s.name for r in cfg.routes.values() for s in r
              if s.move and s.move.get("bind") and "from" not in s.move
@@ -118,8 +118,8 @@ def test_bind_move_marks_fetch_trip_as_deadhead(demo):
     if not binds:
         pytest.skip("该工序链里没有 bind 且无取件点的移动步")
 
-    names = {str(r.step) for r in out.steps}
-    missing = [b for b in binds if f"{b}@空驶" not in names]
+    marked = {str(r.step) for r in out.steps if r.dh}
+    missing = [b for b in binds if b not in marked]
     assert not missing, (
-        f"这些 bind 移动没有标成空驶：{missing}（回放会把空车画成载着梁）"
-        f"；实际出现过的步名：{sorted(n for n in names if any(b in n for b in binds))}")
+        f"这些 bind 移动没有标成空驶腿：{missing}（回放会把空车画成载着梁）"
+        f"；实际标了 dh 的步名：{sorted(marked)}")

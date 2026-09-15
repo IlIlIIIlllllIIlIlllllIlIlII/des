@@ -33,8 +33,14 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
     meta = {
         # v2：轨道段的 occ_acquire 带上了 step/frm/to（腿名与实际走向），
         #     回放据此直接画，不再靠"这一刻梁处在哪个工序区间"猜腿名、
-        #     也不再靠"这一段起点==上一段终点"还原走向。老 trace 没有这些字段。
-        "version": 2,
+        #     也不再靠"这一段起点==上一段终点"还原走向。
+        # v3：腿名里的 `@空驶` 后缀**退场**，"空不空"改由显式 `dh` 字段说
+        #     （段事件与 beam_step 事件都带 true 才写）。回放不再 `contains("@")`
+        #     解析字符串 —— 一个物理事实不该编码进显示格式（TODO 第 13 条）。
+        #     注意**老回放读 v3 会静默画错**：没有 `@` 时它把**每一条腿**都当载运腿，
+        #     空车全被画成载着梁（正是 v2 那条注释说过的老 bug）。所以读到老版本要
+        #     报错要求重导，不做静默降级。
+        "version": 3,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
@@ -79,27 +85,33 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         ev.append(kw)
 
     # 梁工序步：进入=step.start（含等待），离开=step.end
+    # 空驶腿（move 步里"去取件点"那一段）标 `dh` —— 面板据此显示「装车·空驶」。
     for r in out.steps:
-        add(r.start, "beam_step_start", beam=r.beam_id, step=r.step)
-        add(r.end, "beam_step_end", beam=r.beam_id, step=r.step)
+        kw = {"dh": True} if r.dh else {}
+        add(r.start, "beam_step_start", beam=r.beam_id, step=r.step, **kw)
+        add(r.end, "beam_step_end", beam=r.beam_id, step=r.step, **kw)
     # 资源占用（含移动体、轨道段）
     for o in out.occupancy:
         kw: dict = {"resource": o.resource, "beam": o.beam_id}
         if o.step is not None:
-            # 轨道段：腿名（带 @ 即空驶）+ 实际走行方向，一并给出，回放直接读
+            # 轨道段：腿名 + 实际走行方向 + 是不是空驶腿，一并给出，回放直接读
             kw["step"] = o.step
             kw["frm"] = o.frm
             kw["to"] = o.to
+            if o.dh:
+                kw["dh"] = True
         add(o.start, "occ_acquire", **kw)
         end = o.end if o.end is not None else out.makespan_h
         add(end, "occ_release", resource=o.resource, beam=o.beam_id)
     # 排队（等待资源）
+    # 带腿名的等待（轨道段的），空不空一并说清 —— 与占用/工序事件同一口径
     for w in out.waits:
+        kw = {"dh": True} if w.dh else {}
         add(w.t_request, "wait_queued", resource=w.resource, beam=w.beam_id,
-            step=w.step)
+            step=w.step, **kw)
         if w.t_acquire is not None:
             add(w.t_acquire, "wait_served", resource=w.resource, beam=w.beam_id,
-                step=w.step)
+                step=w.step, **kw)
     # 荷载挂/脱：被搬的东西从此有身份 —— 回放不必再从"腿名带不带 @空驶"反推
     # 车上有没有载着东西（见 godot/TODO.md 第 13 条）。字段按"有才写"的口径，
     # 与轨道段那三个字段一致：attach 带取件点、detach 带落点。

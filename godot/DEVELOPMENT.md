@@ -417,21 +417,37 @@ speed = 0.5   # 米/秒
 
 ### 6.1 trace 结构速查（后端 `beamyard/trace.py` 权威）
 `{"meta": {...}, "events": [...]}`
-- `meta`：`version=1`、`scenario`、`time_unit="hour"`、`horizon_h`、`seed`、`completion_event`、`beams[]{id,type,release_time_h,due_h,install_h}`、`resources{key:{cap,label}}`（含 mover 与轨道段 `ring:A-B`）、`tracks{name:{kind,positions,edges}}`、`movers{name:{track,start,speed_mps}}`、`mover_stats`。
+- `meta`：`version`（**当前 3**）、`scenario`、`time_unit="hour"`、`horizon_h`、`seed`、`completion_event`、`beams[]{id,type,release_time_h,due_h,install_h}`、`resources{key:{cap,label}}`（含 mover 与轨道段 `ring:A-B`）、`tracks{name:{kind,positions,edges}}`、`movers{name:{track,start,speed_mps}}`、`mover_stats`。
 - `events[]` 已按 `(t, 类型稳定序, beam)` 排序；每个 `{t, type, ...}`：
 
 | type | 附加字段 | 回放用途 |
 |---|---|---|
-| `beam_step_start` | `beam, step` | 工序进入（进度窗口起点） |
-| `beam_step_end` | `beam, step` | 工序结束（进度窗口终点） |
-| `occ_acquire` | `resource, beam` | 梁占资源第 1 空闲格 / mover 占段 |
+| `beam_step_start` | `beam, step`（+ `dh`） | 工序进入（进度窗口起点） |
+| `beam_step_end` | `beam, step`（+ `dh`） | 工序结束（进度窗口终点） |
+| `occ_acquire` | `resource, beam`；**轨道段**再加 `step, frm, to`（+ `dh`） | 梁占资源第 1 空闲格 / mover 占段 |
 | `occ_release` | `resource, beam` | 释放（未闭合以 makespan 补齐） |
-| `wait_queued` | `resource, beam, step` | 排队标记（可选 UI） |
-| `wait_served` | `resource, beam, step` | 出队 |
+| `wait_queued` / `wait_served` | `resource, beam, step`（+ `dh`） | 排队标记 / 出队 |
+| `load_attached` | `load, kind, carrier`（+ `node`=取件点） | 荷载上车（**谁载着谁**的直接来源） |
+| `load_detached` | `load, kind, node`（=落点） | 荷载放下 |
 | `beam_produced` | `beam` | 产成高亮 |
 | `beam_shipped` | `beam` | 装车（梁移出，卡车闪烁） |
 
-- 龙门吊移动编码：move 步内 mover（cap-1）占全程，`ring:A-B` 段连续 acquire/release，`Δt = 边长/(speed*3600)`；步名带 `@空驶` 后缀为空驶腿。
+**`dh`（空驶腿）只写 true，不写 false**（仓库惯例"有才写"）。**凡是带腿名的事件都得带它** ——
+段占用、段等待、工序事件都算；只给一部分会让同一条腿出现自相矛盾的描述。
+
+**版本闸门**：`TraceDoc.ingest` 读到 `version < 3` 直接 `push_error` 要求重新导出，
+**不做静默降级**。v2→v3 的差别是腿名里的 `@空驶` 后缀退场、改为 `dh` 字段：
+拿旧回放读 v3 会把**每一条腿**都当载运腿、空车全画成载着梁 —— 只错在画面上，不报错。
+
+**腿名归并键必须带 `dh`**（`_build_mover_legs` / `_build_step_intervals`）：腿名已是裸步名，
+`to_truck@空驶` 与 `to_truck` 现在同名，不带 `dh` 会把空驶腿和载运腿并成一条 ——
+那条腿的 `from→to` 变成"停车位置→目的地"，移动体在回放里斜穿过去，"先去取件"那一折凭空消失。
+
+**荷载归属**（`TraceDoc.load_carriers` / `load_carrier_at`）：由 `load_attached` / `load_detached`
+**成对配区间**。后端 `_attach` 换载体时会**先补一条 detach**（龙门吊把梁从台车上吊起来那一刻，
+台车就不载它了），所以每片梁的事件严格交替，直接配即可。
+
+- 龙门吊移动编码：move 步内 mover（cap-1）占全程，`ring:A-B` 段连续 acquire/release，`Δt = 边长/(speed*3600)`；腿名是**裸步名**，是不是空驶腿看 `dh` 字段（trace v3 起；v2 是步名带 `@空驶` 后缀）。
 
 ### 6.1A 实现说明（M4 已落地，与设计稿的差异）
 
@@ -507,7 +523,8 @@ API：
 - `play(dt, speed)`：切到 `h += dt*speed`，从游标增量应用 `t <= h` 的事件；到 horizon 自动暂停。
 - `mover_arc_pos(mover, h)`：对段列表，命中 `[t_in, t_out)` 时按 `(h - t_in)/(t_out - t_in)` 在线性段 a→b 内插值（**恒沿 positions 正向**——与 `results/demo_ring/trace.json` 实测一致）；空闲停在最后到达点。
 - 工序进度条：`(h - step_start) / (step_end - step_start)` 夹取 0..1。
-- `step_strip()`：去掉 `@` 之后内容用于显示；`is_deadhead(step) = step.contains("@空驶")`（空驶腿仅 mover 运动、梁在取件点等待）。
+- 空驶腿：**腿名没有后缀**（trace v3 起），看 `dh` 字段 —— 段事件/工序事件都带；
+  `_step_cn(name, dh)` 显示成「装车·空驶」。空驶腿仅 mover 运动、荷载在取件点等待。
 
 ### 6.4 播放 UI（`TraceViewer.tscn`）
 播放/暂停、倍速 OptionButton（0.5/1/2/4/8×）、`HSlider 0..horizon_h`（拖动 → `seek` 每帧）、时间标签（X h，换算第 N 天 = floor(h/24)）、载入 trace / 载入 layout、返回编辑按钮；状态栏显示梁数 / 事件数。
