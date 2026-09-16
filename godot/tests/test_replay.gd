@@ -96,9 +96,13 @@ func _test_real(doc: TraceDoc) -> void:
 
 	# 荷载归属（trace v3）：由 `load_attached` / `load_detached` 的交替区间配出来，
 	# 不再扫移动体的占用者反推（TODO 第 13 条）。
-	_expect(int(doc.meta.get("version", 0)) >= 3,
-		"trace 版本 >= 3（腿名裸名 + `dh` 字段），实际 %d" % int(doc.meta.get("version", 0)))
+	# 荷载**停在哪个节点**（trace v5）：由 `load_placed` / `load_detached` / `load_attached`
+	# 配出来，不再从资源账本反推 —— 那正是"台车已占模板位、骨架还在胎架上"画错的原因。
+	_expect(int(doc.meta.get("version", 0)) >= 5,
+		"trace 版本 >= 5（含 `load_placed` —— 荷载停在哪个节点），实际 %d"
+			% int(doc.meta.get("version", 0)))
 	_expect(doc.load_carriers.size() > 0, "有荷载的载体区间")
+	_expect(doc.load_nodes.size() > 0, "有荷载的节点区间（`load_placed`）")
 	var cb := ReplayController.new(doc)
 	var attached := 0
 	var carried := 0

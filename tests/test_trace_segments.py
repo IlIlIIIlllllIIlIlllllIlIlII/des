@@ -43,9 +43,9 @@ def _segments(trace: dict) -> list[dict]:
 
 
 def test_trace_version_supports_explicit_segments(trace):
-    assert trace["meta"]["version"] >= 3, (
-        "trace 版本 < 3：腿名里还带 `@空驶` 后缀、也没有 `dh` 字段，"
-        "回放只能解析字符串判空驶（TODO 第 13 条第 2 步）")
+    assert trace["meta"]["version"] >= 5, (
+        "trace 版本 < 5：段事件缺 `mover`、荷载缺 `load_placed` —— "
+        "回放只好按老办法反推（丢段 / 把梁画错地方），见 TODO 第 13 条")
 
 
 def test_every_segment_carries_leg_and_direction(trace):

@@ -185,11 +185,14 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 ### 3.4 普通步
 - `hold ⊆ acquire`；`release` 里的资源必须**前面已经持有**；
 - `release_at ∈ {end, start}`，`wait_until ∈ {"", install}`；
-- `at = '<节点名>'`：**本步开始时把荷载放到这个节点上**（"骨架此刻在胎架上"）。
+- `at = '<节点名>'`：**本步开工时把荷载放到这个节点上**（"骨架此刻在胎架上"）。
   值必须是某条轨道上的节点（建引擎时静态校验，不在任何轨道上直接报错）。
   位置**持续有效**到下一步把它搬走（`move` 步的装/卸改写它），中途不必重复声明。
-  与 `move`/`parallel`/`wait_free` 互斥。**不产生 `load_attached/detached` 事件** ——
-  那两个的语义是"换载体"，荷载在节点之间停着不是。
+  与 `move`/`parallel`/`wait_free` 互斥。
+  **时刻是"开工"不是"排队"**：`acquire` 的资源都到手了才写 —— 胎架容量 1、别人正占着时，
+  排队那一片的骨架不可能已经在那张胎架上。
+  事件上**只产生 `load_placed`**（"停在哪个节点"），不产生 `load_attached/detached` ——
+  后两个的语义是"换载体"，荷载在节点之间停着不是。
 - `wait_free` 步只等一个资源空闲，不能带其它字段；
 - **`acquire` 的键必须在 scenario 里注册过**，否则报"引用了未注册资源"。
 

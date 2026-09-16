@@ -101,6 +101,56 @@ func _initialize() -> void:
 				lit += 1
 	_expect(lit > 0, "有站点格位被点亮（%d）" % lit)
 
+	# ---- "梁在哪儿"由引擎说了算（trace v5 的 `load_placed`）----
+	# 报障：时间标签是 %.1f，所以"t=16.7"其实横跨 16.65–16.75，正好圈住 001 的骨架
+	# 从胎架吊到 1#模板位这一整段。旧画法在这一段把同一片梁画在**三处**
+	# （f1f 格位 + 胎架格位 + 台车框），吊起来后又从所有格位消失。三个采样点：
+	#   16.61–16.66 台车已停在模板位、龙门吊还没把骨架吊起来
+	#   16.66–16.69 龙门吊吊着骨架走
+	#   16.69 之后   骨架落到模板位上
+	var seg1 := 16.6300
+	v.call("_seek", seg1)
+	await process_frame
+	var s1: Dictionary = v.get("_slot_map")
+	_expect(_cell(s1, "jigs") == "B32-001",
+		"t=%.4f 骨架画在胎架格位（实际 %s）" % [seg1, str(s1.get("jigs", []))])
+	_expect(_cell(s1, "f1f") == "",
+		"t=%.4f 1#模板格位空着 —— 台车占了工位，可骨架还压在胎架上（实际 %s）"
+			% [seg1, str(s1.get("f1f", []))])
+	var r1: Dictionary = v.get("_riders")
+	_expect((r1.get("p1", []) as Array).is_empty(),
+		"t=%.4f 台车框上不印梁号 —— 它停在模板位，但骨架不在它上面（实际 %s）"
+			% [seg1, str(r1.get("p1", []))])
+
+	var seg3 := 16.7100
+	v.call("_seek", seg3)
+	await process_frame
+	var s3: Dictionary = v.get("_slot_map")
+	_expect(_cell(s3, "f1f") == "B32-001",
+		"t=%.4f 骨架落到 1#模板位（实际 %s）" % [seg3, str(s3.get("f1f", []))])
+	var r3: Dictionary = v.get("_riders")
+	_expect((r3.get("p1", []) as Array).is_empty(),
+		"t=%.4f 台车框不再重复画一份 —— 一片梁只画（格位优先，实际 %s）"
+			% [seg3, str(r3.get("p1", []))])
+
+	# 一片梁只画一份：整条时间轴上抽查，任何时刻都不该有梁被画两遍
+	var doubled: Array = []
+	for probe in [0.0, 16.6300, 16.7100, 60.0, 135.6, 240.2, 300.0, 480.3]:
+		v.call("_seek", float(probe))
+		await process_frame
+		var cnt := {}
+		for k in (v.get("_slot_map") as Dictionary):
+			for b in ((v.get("_slot_map") as Dictionary)[k] as Array):
+				if str(b) != "":
+					cnt[str(b)] = int(cnt.get(str(b), 0)) + 1
+		for k2 in (v.get("_riders") as Dictionary):
+			for b2 in ((v.get("_riders") as Dictionary)[k2] as Array):
+				cnt[str(b2)] = int(cnt.get(str(b2), 0)) + 1
+		for bid in cnt:
+			if int(cnt[bid]) > 1:
+				doubled.append("t=%.1f %s×%d" % [float(probe), str(bid), int(cnt[bid])])
+	_expect(doubled.is_empty(), "任何时刻一片梁只被画一份（实际 %s）" % str(doubled))
+
 	# 移动体沿物理轨道定位：位置必须落在轨道上。
 	# 直接取每段行程的**中点**检查（台车单步常常只有几分钟，按整点采样碰不上）
 	var doc: TraceDoc = v.get("_doc")
@@ -258,3 +308,9 @@ func _initialize() -> void:
 func _expect(cond: bool, msg: String) -> void:
 	if not cond:
 		_fails.append(msg)
+
+
+## 站点格位里第一个格子画的梁（空格 = ""）。格位数按容量算，空数组也算空。
+func _cell(slot_map: Dictionary, station: String) -> String:
+	var a: Array = slot_map.get(station, [])
+	return str(a[0]) if a.size() > 0 else ""

@@ -436,7 +436,7 @@ python -m beamyard.main run --config config/demo_ring/base.toml -r 1 \
 ```json
 {
   "meta": {
-    "horizon_h": 960.0, "version": 1, "time_unit": "hour", "seed": 42,
+    "horizon_h": 960.0, "version": 5, "time_unit": "hour", "seed": 42,
     "beams":    [{"id":"B32-001","type":"B32","install_h":960.0}, ...],
     "resources":{"bed":{"cap":2,"label":"制梁台座"}, "gantry1":{"cap":1,...}, ...},
     "tracks":   {"ring":{"kind":"ring","positions":["rebar","bed",...],"edges":{"rebar-bed":150,...}}},

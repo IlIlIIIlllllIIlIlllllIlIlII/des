@@ -32,6 +32,13 @@ var mover_legs: Dictionary = {}
 ## **先补一条 detach**，所以每片梁的事件严格交替，"谁载着它"能**直接读**出来，
 ## 不必再去扫移动体的占用者反推（那正是 TODO 第 13 条要消灭的那种反推）。
 var load_carriers: Dictionary = {}
+## 荷载**停在哪个节点**：load_id -> [{node, t0, t1}]（按 t0 升序）。
+## 由 `load_placed`（工序陈述"骨架在胎架上"）与 `load_detached`（落点）设、
+## 由 `load_attached`（上车 = 不在任何节点上）清。
+## **这就是"这片梁此刻在哪儿"的权威答案** —— 从前没有它，回放只能从**资源账本**
+## 反推，而账本记的是"谁占着哪个工位"：台车把骨架运到模板位那一刻账本就已说它
+## 占着 `f1f`，可骨架还压在胎架上（见 godot/TODO.md 第 13 条）。
+var load_nodes: Dictionary = {}
 
 
 static func load_file(p: String) -> TraceDoc:
@@ -62,12 +69,19 @@ func ingest(d: Dictionary) -> void:
 	# v4 起轨道段的 occ_acquire 带 `mover`（这一段哪台车走的）。v4 之前的 trace 没有它，
 	# 老回放只能按"梁此刻占着谁"反推 —— 一片梁同时占着绑定的台车 + 来吊运的龙门吊时，
 	# 反推会丢段（台车开去养护棚那段凭空消失，回放里瞬移）。同样是静默画错。
+	# v5 起多一种荷载事件 `load_placed`（荷载**停在哪个节点**上）。v5 之前的 trace 没有它，
+	# 回放不知道梁在哪儿，只能从**资源账本**反推"谁占着工位就算谁在" —— 台车把骨架送到
+	# 模板位那一刻账本就说它占着 `f1f`，而骨架还压在胎架上：同一片梁被同时画在模板位、
+	# 胎架和台车上（实测 t=16.6119–16.6555）。同样是静默画错 —— 老回放读 v5 之前不会报错，
+	# 它认不出 `load_placed`，静静按老办法反推、照旧画错。
 	var ver := int(meta.get("version", 1))
-	if ver < 4:
+	if ver < 5:
 		push_error("trace 版本 %d 过旧，回放认不出来：" % ver
 			+ "v2 之前缺 step/frm/to（行程方向会画反）、v3 之前腿名带 `@空驶` 后缀"
 			+ "（空车会被画成载着梁）、v4 之前段事件缺 `mover`"
-			+ "（一片梁被两辆车交替搬时，后一辆的行程段会整段丢失）。"
+			+ "（一片梁被两辆车交替搬时，后一辆的行程段会整段丢失）、"
+			+ "v5 之前缺 `load_placed`（梁停在哪个节点只能从资源账本反推，"
+			+ "台车已占模板位而骨架还在胎架上时，同一片梁会被画两份）。"
 			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
@@ -82,6 +96,7 @@ func ingest(d: Dictionary) -> void:
 	_build_mover_segs()
 	_build_mover_legs()
 	_build_load_carriers()
+	_build_load_nodes()
 
 
 
@@ -246,6 +261,62 @@ func load_carrier_at(load_id: String, t: float) -> String:
 			break
 		if t < float(r["t1"]):
 			return str(r["carrier"])
+	return ""
+
+
+## 荷载 → "停在哪个节点"区间。三种事件：`load_placed`（工序陈述）与 `load_detached`
+## （落点）都**设**节点，`load_attached`（上了车）**清**节点。
+##
+## 与载体那套的区别：attach/detach **严格交替**，成对配即可；而 `placed` 是**覆盖式**写
+## （`_mark_load_at` 直接盖掉 `Load.node`），两次设之间可以没有清 ——
+## 所以这里来一次新设就把前一段**收口**，不是丢弃。
+func _build_load_nodes() -> void:
+	load_nodes.clear()
+	var open: Dictionary = {}   # load_id -> {node, t0}
+	for e0 in events:
+		var e := e0 as Dictionary
+		var ty := str(e.get("type", ""))
+		if ty != "load_placed" and ty != "load_detached" and ty != "load_attached":
+			continue
+		var lid := str(e.get("load", ""))
+		if lid == "":
+			continue
+		var t := float(e.get("t", 0.0))
+		var o = open.get(lid)
+		if ty == "load_attached":
+			# 上了车 = 不在任何节点上（位置改从载体读）。此前那段到此收口。
+			if o != null:
+				_close_node(lid, o as Dictionary, t)
+			open.erase(lid)
+			continue
+		var nd := str(e.get("node", ""))
+		if nd == "":
+			continue            # 没带节点的事件没资格陈述位置
+		if o != null:
+			_close_node(lid, o as Dictionary, t)   # 覆盖式：前一段到此为止
+		open[lid] = {"node": nd, "t0": t}
+	# 未闭合的（trace 截断 / 仿真结束时还停着）补到时间轴末尾
+	for lid2 in open:
+		_close_node(str(lid2), open[lid2] as Dictionary, horizon_h)
+
+
+func _close_node(load_id: String, seg: Dictionary, t1: float) -> void:
+	if t1 <= float(seg["t0"]):
+		return                  # 零长度（同刻设了又上车）：等于没停过，不记
+	var lst: Array = load_nodes.get(load_id, [])
+	lst.append({"node": str(seg["node"]), "t0": float(seg["t0"]), "t1": t1})
+	load_nodes[load_id] = lst
+
+
+## t 时刻这荷载**停在哪个节点**；不在任何节点上（在车上 / 引擎还没说过）返回 ""。
+## 口径与 `load_carrier_at` 一致：**左闭右开** `[t0, t1)`。
+func load_node_at(load_id: String, t: float) -> String:
+	for r0 in (load_nodes.get(load_id, []) as Array):
+		var r := r0 as Dictionary
+		if t < float(r["t0"]):
+			break
+		if t < float(r["t1"]):
+			return str(r["node"])
 	return ""
 
 

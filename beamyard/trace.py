@@ -18,9 +18,12 @@ from .model import ReplicationOutput
 __all__ = ["export_trace", "build_trace"]
 
 # 同刻事件稳定次序（排序用）。**相对次序**才是契约，数值本身不是 ——
-# load_attached/detached 插进来时，其余事件彼此的先后原样保持。
+# 荷载事件插进来时，其余事件彼此的先后原样保持。
+# `load_placed` 与 `load_detached` 同序：两者都写"此刻它在哪个节点"，
+# 同刻一起出现时要按 add 的先后原样落定（同 t 的排序是稳定的）。
 _EVENT_ORDER = {
-    "beam_step_start": 1, "occ_acquire": 2, "load_detached": 3, "load_attached": 4,
+    "beam_step_start": 1, "occ_acquire": 2, "load_detached": 3, "load_placed": 3,
+    "load_attached": 4,
     "wait_queued": 5, "wait_served": 6, "occ_release": 7, "beam_step_end": 8,
     "beam_produced": 9, "beam_shipped": 10,
 }
@@ -46,7 +49,15 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
         #     （龙门吊一释放就把台车那条记录抹了，台车开去养护棚的段整段丢失）。
         #     老回放读 v4 不会不知道 mover 而退回反推 —— 它压根不读这个字段，
         #     仍按老办法反推、仍会丢段，所以同样要求重导，不做静默降级。
-        "version": 4,
+        # v5：荷载多了一种事件 `load_placed` —— "此刻它**停在哪个节点**上"
+        #     （`StepDef.at`，如"骨架绑在胎架上"）。此前这个事实只存在于引擎的
+        #     `Load.node` 里，回放读不到，只好从**资源账本**反推"梁在哪儿"：
+        #     台车把骨架运到模板位那一刻账本就已经说它占着 `f1f`（`occupy`），
+        #     而骨架那时还压在胎架上 —— 于是回放画成"梁已经在模板上、还同时出现在
+        #     胎架上、台车也被涂成梁色"。老回放读 v5 之前**不会报错**：它认不出
+        #     `load_placed`，静静按老办法反推，照旧画错（实测 t=16.6119–16.6555）。
+        #     所以版本闸门跟着升到 5。
+        "version": 5,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
@@ -121,16 +132,20 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         if w.t_acquire is not None:
             add(w.t_acquire, "wait_served", resource=w.resource, beam=w.beam_id,
                 step=w.step, **kw)
-    # 荷载挂/脱：被搬的东西从此有身份 —— 回放不必再从"腿名带不带 @空驶"反推
-    # 车上有没有载着东西（见 godot/TODO.md 第 13 条）。字段按"有才写"的口径，
-    # 与轨道段那三个字段一致：attach 带取件点、detach 带落点。
+    # 荷载三种时刻：挂 / 脱 / 停在某节点（见 godot/TODO.md 第 13 条）。
+    # 字段按"有才写"的口径，与轨道段那三个字段一致：attach 带取件点，
+    # detach 与 placed 都带所在节点。有 `placed` 之后，回放回答"这片梁此刻在哪个
+    # 节点"是**直接读**，不必再去扫资源账本 —— 账本记的是"谁占着哪个工位"，
+    # 台车把骨架运到模板位那一刻就已经占着 `f1f` 了，而骨架那时还压在胎架上。
+    _LOAD_ACTION = {"attach": "load_attached", "detach": "load_detached",
+                    "placed": "load_placed"}
     for e in out.loads:
         kw = {"load": e.load_id, "kind": e.kind}
         if e.carrier is not None:
             kw["carrier"] = e.carrier
         if e.node is not None:
             kw["node"] = e.node
-        add(e.t, "load_attached" if e.action == "attach" else "load_detached", **kw)
+        add(e.t, _LOAD_ACTION[e.action], **kw)
 
     # 产成 / 装车
     for bid, pt, sh in out.beam_times:

@@ -409,7 +409,8 @@ class SimulationEngine:
         load.since = t
         collector.on_load_detached(load.id, load.kind, node, t)
 
-    def _mark_load_at(self, load_id: str, node: str, t: float) -> None:
+    def _mark_load_at(self, load_id: str, node: str, t: float,
+                      collector: StatsCollector) -> None:
         """把荷载放到某个节点上 —— `Load` 的**第三处写入口**（`StepDef.at`）。
 
         前两处（`_attach` / `_detach`）写的是**搬运的结果**：移动体把它带到了哪儿。
@@ -420,9 +421,13 @@ class SimulationEngine:
           就只读载体。此时若声明的节点与载体此刻的位置**对不上**，是配置在说一件不
           成立的事 → 直接报错；若对得上则什么都不做（陈述为真，但已经记着了）。
           这一条不是洁癖：以前"同一个事实两份记录"漂开的代价就是第 11 条那个 bug。
-        - **不产生事件**。attach/detach 的语义是"换载体"，荷载在节点之间凭空出现不是。
-          事件流里"谁载着它"因此仍然只由真实搬运产生（`tests/test_load.py` 第 1 条按
-          attach/detach 严格交替来读）。
+        - **报事件（`load_placed`）**。位置**真的变了**才报 —— 上面两个早退分支什么都不报。
+          曾经这里是不报的，理由是"事件流只由真实搬运产生"；代价是消费侧
+          （`godot/` 回放）读不到"荷载停在哪个节点"，只能从**资源账本**反推，
+          于是台账与 `Load.node` 漂开的那段（台车已占模板位、骨架还压在胎架上）
+          被画成"梁已经在模板上" —— 见 godot/TODO.md 第 13 条。
+          载体的语义不受影响：attach/detach 仍严格交替，`placed` 是另一种事件，
+          不参与那套交替（`tests/test_load.py` 第 1 条按 action 过滤后照断）。
         - `_loads` 里没登记的荷载直接忽略 —— 配置在描述一件引擎还不知道的东西，
           这里没有报错的立场（`load_place` 同样查不到就返回 None）。
         """
@@ -438,6 +443,7 @@ class SimulationEngine:
             return
         load.node = node
         load.since = t
+        collector.on_load_placed(load.id, load.kind, node, t)
 
     def _pickup_node(self, mv_name: str, frm) -> str:
         """取件点：单点名直接用；数组则取**本车轨道上的第一个候选**
@@ -775,11 +781,6 @@ class SimulationEngine:
         debug = self.cfg.scenario.debug
         idx = self._idx
         t_start = env.now
-        # 0) at：本步开始时把荷载放到声明的那个节点上（`Load` 的第三处写入口）。
-        #    放在最前面 —— 它陈述的是**本步开始时**的位置（"该绑扎了，骨架在胎架上"），
-        #    后面的等待/占用都不该影响这句话的真假。
-        if step.at:
-            self._mark_load_at(beam, step.at, t_start)
         # 0) wait_free：等待目标资源空闲（不占用，探针 request 拿到即释放；不记监控）
         if step.wait_free:
             tgt = resources[step.wait_free]
@@ -822,6 +823,17 @@ class SimulationEngine:
             yield req
             collector.on_acquire(k, beam, env.now)
             held[k] = req
+
+        # 2.5) at：**拿到资源之后**才把荷载放到声明的那个节点上（`Load` 的第三处写入口）。
+        #      `at` 陈述的是"真的开工了，骨架在胎架上" —— 排队等胎架的梁还没开工：
+        #      胎架容量 1、别人正占着，它的骨架不可能正在那张胎架上。
+        #      曾经这句写在函数最开头（请求资源之前），于是 t=0 时 8 片梁的
+        #      `Load.node` 全变成 `jigs`、而只有 001 拿着 jig 资源 —— 引擎自己两本账
+        #      就先打架了；回放一旦改读 `Load.node`，会把 8 片梁一起画到胎架上。
+        #      时刻取 `env.now`（真拿到资源那一刻），不是 `t_start`（含排队的请求时刻），
+        #      否则事件流会把"等了 135h 才轮到我"写成"我从 t=0 就在胎架上"。
+        if step.at:
+            self._mark_load_at(beam, step.at, env.now, collector)
 
         # 3) 工序节拍（wait_until="install"：等待到该梁架梁时刻，install_h 缺省视为 0）
         if step.wait_until == "install":

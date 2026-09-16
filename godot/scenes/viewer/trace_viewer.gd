@@ -26,6 +26,10 @@ var _rp: RailPath = null
 var _res_groups: Dictionary = {}   # 工序资源键 -> Array[StationDef]（不含移动体）
 var _band_res: Array = []          # 布局里没有对应站点的工序资源（张拉/压浆/横移台车…）
 var _slot_map: Dictionary = {}     # 站点 id -> Array[String]：该站点各格里的梁（内层类共享此引用）
+## 移动体 -> Array[String]：这台车此刻"载着"谁（MoverLayer 涂色 + 印梁号用）。
+## 由 `_update_slots()` 每帧算一次、原地更新（内层类共享此引用），
+## 与站点格位同源 —— 否则"一片梁被画两份"这类毛病没地方核。
+var _riders: Dictionary = {}
 var _band_y := 0.0                 # 设备带的 y（按内容包围盒动态放）
 ## 动作慢放：有移动体在走时把播放速度压到 SLOW_MOVE_SPEED，看得见它走。
 ## 一次移动只有几分钟（相对几百小时的时间轴），不压就完全是"瞬移"。
@@ -432,6 +436,7 @@ func _refresh() -> void:
 ## 而不是每个台座都画 4 格。
 func _update_slots() -> void:
 	_slot_map.clear()
+	_riders.clear()
 	if _rc == null or _layout == null:
 		return
 	# 资源 → 映射到它的站点（按布局声明顺序）
@@ -455,6 +460,7 @@ func _update_slots() -> void:
 		arr.fill("")
 		_slot_map[sd2.id] = arr
 	var carried := _rc.carried_by()
+	var placed := {}                # 本帧已落格的梁：一片梁只落一份
 	for rk3 in res_stations:
 		var occ := _rc.res_occupants(str(rk3))
 		# 正被别的移动体吊着走的梁，不再画在它"名义上还占着"的格位里（否则同一片梁
@@ -464,15 +470,61 @@ func _update_slots() -> void:
 			if not carried.has(str(b)):
 				shown.append(b)
 		occ = shown
-		var n := 0
 		for s3 in (res_stations[rk3] as Array):
 			var sd3 := s3 as StationDef
 			var arr3: Array = _slot_map.get(sd3.id, [])
-			for i in arr3.size():
-				if n < occ.size():
-					arr3[i] = occ[n]
+			var n := 0
+			for b in occ:
+				var bid := str(b)
+				if placed.has(bid):
+					continue
+				# **引擎说了位置就听引擎的**（trace v5 的 `load_placed`）。账本说这片梁
+				# 占着本站的工位，可引擎说它此刻在**别的**节点上 —— 就不画在这一格。
+				# 两本账本该一致；不一致的那几帧正是从前画错的地方：台车把骨架运到模板位
+				# 的那一刻账本就已说它占着 `f1f`（`occupy`），而骨架还压在胎架上
+				# （实测 t=16.6119–16.6555，见 godot/TODO.md 第 13 条）。
+				# 引擎**没说**（在车上 / 还不知道）时不否决 —— 扁平池的老模型
+				# （`storage` 容量池摊到 4 个台座）里就此退化成原来的顺序分配。
+				var at_now := _rc.doc.load_node_at(bid, _rc.h)
+				if at_now != "" and at_now != sd3.id:
+					continue
+				if n < arr3.size():
+					arr3[n] = bid
 					n += 1
+					placed[bid] = true
 			_slot_map[sd3.id] = arr3
+	_update_riders(carried, placed)
+
+
+## 每台移动体此刻"载着"谁 —— MoverLayer 涂色与印梁号读的就是这一份
+## （`godot/tests/dump_replay_state.gd` 也读它，两边必须同一份，不能各算各的）。
+##
+## 四条都要满足：① 账本说这台车占着这片梁；② 没被**别的**移动体载着
+## （`carried` 默认回落到车名 = "账本说的就是它"，所以这一条只否决"被别人载着"）；
+## ③ 这台车不在空驶腿 —— `bind` 是在移动开始时就把车绑给这片梁的，
+## 空车去取件的路上资源上已经"占着"梁了，不挡住就会画成"车还没到、梁已在车上"；
+## ④ **这片梁本帧没被画进任何格位**（`placed`）—— 一片梁只画一份，格位优先。
+##
+## 第 ④ 条不是洁癖：浇筑/初凝/蒸养全程梁就停在台车上，`bind` 把它一直绑着，
+## 于是它**同时**出现在格位里和台车框上（实测"两个 001"）。而
+## `ReplayController.carried_by()` 早写明取舍："停在车上时画在它占着的工位格位里即可" ——
+## 这半句一直没落地。反过来，梁在车上又**不在**任何格位里时（如 `release_slot`
+## 提前释放工位、梁还没上车那段）照旧画在车上，所以不会出现"哪都没有"。
+func _update_riders(carried: Dictionary, placed: Dictionary) -> void:
+	for mv0 in _rc.doc.movers:
+		var mv := str(mv0)
+		if bool(_rc.mover_at(mv, _rc.h).get("dh", false)):
+			continue
+		var rs: Array = []
+		for b in _rc.res_occupants(mv):
+			var bid := str(b)
+			if str(carried.get(bid, mv)) != mv:
+				continue
+			if placed.has(bid):
+				continue
+			rs.append(bid)
+		if not rs.is_empty():
+			_riders[mv] = rs
 
 
 func _build_beam_rows() -> void:
@@ -604,7 +656,7 @@ func _rebuild_static() -> void:
 	_band_y = _content_bounds().end.y + 60.0
 	(_rail_layer as RailLayer).set_data(_layout)
 	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _beam_colors, _band_res, _band_y)
-	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _wrap_pairs())
+	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _wrap_pairs(), _riders)
 	_update_slots()
 
 
@@ -830,17 +882,21 @@ class MoverLayer:
 	var _rc: ReplayController
 	var _colors: Dictionary = {}
 	var _wraps: Dictionary = {}     # 轨道名 -> [闭环边起点, 闭环边终点]
+	## 移动体 -> Array[String]：这台车载着谁。**由主场景每帧算好**（与站点格位同源），
+	## 这里只读 —— 谁"载着"、谁"停在格位里"必须出自同一次计算，否则一片梁会被画两份。
+	var _riders: Dictionary = {}
 	## 龙门吊一条腿里，用来横移到目的地的那一段占整条腿的比例（其余时间横向不动）。
 	## 调大 = 横移更慢更显眼。
 	const GANTRY_TRAVERSE_FRAC := 0.3
 
 	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary,
-			wraps: Dictionary) -> void:
+			wraps: Dictionary, riders: Dictionary) -> void:
 		_layout = layout
 		_rp = rp
 		_rc = rc
 		_colors = colors
 		_wraps = wraps
+		_riders = riders
 		queue_redraw()
 
 	func _draw() -> void:
@@ -872,7 +928,6 @@ class MoverLayer:
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
 			items.append({"name": name, "kind": kind, "info": info, "p": p, "n": n})
-		var carried := _rc.carried_by()   # 本帧谁真的被吊着（每帧算一次，别放进下面的循环）
 		for it0 in items:
 			var it := it0 as Dictionary
 			var name := str(it["name"])
@@ -891,16 +946,10 @@ class MoverLayer:
 			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * (box.y + 6.0))
 			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
 			# 载着梁 → 用梁的颜色填充，一眼看出哪台车上有梁。
-			# **空驶腿不算**：`bind` 是在移动开始时就把台座绑给这片梁的，
-			# 所以它空车去接骨架的路上，资源上已经"占着"这片梁了 —— 直接上色会画成
-			# "台座还没到、梁就已经在车上"（实测用户报"空驶回模板时已被 003 占用"）。
-			# 谁"载着"这片梁：本台处于空驶腿时不算，被别人（如龙门吊）吊着走时也不算 ——
-			# 否则同一片梁会同时画在台车和龙门吊上（"梁没跟着龙门吊走"的观感就是这么来的）。
-			var riders: Array = []
-			if not bool(info.get("dh", false)):
-				for b in _rc.res_occupants(name):
-					if str(carried.get(str(b), name)) == name:
-						riders.append(b)
+			# **名单由主场景每帧算好**（`TraceViewer._update_riders`），与站点格位同源：
+			# 空驶腿不算、被别的移动体吊着走时不算、**已经画在某个格位里的也不算**
+			# （一片梁只画一份，见那里的注释）。
+			var riders: Array = _riders.get(name, [])
 			if not riders.is_empty():
 				col = _bcolor(str(riders[0]))
 			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:

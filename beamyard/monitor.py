@@ -81,18 +81,20 @@ class StepRecord:
 
 @dataclass
 class LoadEvent:
-    """荷载与载体的挂/脱时刻：「谁在什么时候上了谁的车、又从哪儿下来」。
+    """荷载的三种时刻：「谁在什么时候上了谁的车、从哪儿下来、又停在哪个节点上」。
 
     这是引擎里那份 `Load` 实体的**产出**，不是它的副本 —— 边界上只传 id 与字符串，
     实体的权威状态在 `model._loads`。所以回放不必再从"腿名带不带 `@空驶`"
-    反推车上有没有东西（见 godot/TODO.md 第 13 条）。
+    反推车上有没有东西、也不必从**资源账本**反推"梁停在哪个节点"
+    （见 godot/TODO.md 第 13 条）。
     """
 
     t: float
     load_id: str
-    action: str                     # "attach"（吊起/上车）| "detach"（放下/下车）
+    # "attach"（吊起/上车）| "detach"（放下/下车）| "placed"（停在某节点，如 `StepDef.at`）
+    action: str
     carrier: Optional[str] = None   # attach 专用：上了谁（移动体名）
-    node: Optional[str] = None      # attach = 取件点；detach = 落点
+    node: Optional[str] = None      # attach = 取件点；detach = 落点；placed = 所在节点
     kind: str = ""                  # 荷载种类（beam / 将来 cage、inner_form）
 
 
@@ -169,8 +171,10 @@ class StatsCollector:
     # ------------------------------------------------------------------
     # 荷载：挂 / 脱
     # ------------------------------------------------------------------
-    # 只有这两个回调 —— 引擎里写 `Load` 的地方也就只有 `_attach`/`_detach` 两处。
+    # 三个回调对应引擎里写 `Load` 的三处（`_attach` / `_detach` / `_mark_load_at`）。
     # 采集器不校验配对（它一律幂等追加、不做判断），配对由 tests/test_load.py 断言。
+    # 注意**只有 attach/detach 成对交替** —— `placed` 是"停在节点上"这个另一种事实，
+    # 不参与那套交替（`at` 是覆盖式写，两次 placed 之间可以没有 attach）。
     def on_load_attached(self, load_id: str, kind: str, carrier: str,
                          node: Optional[str], t: float) -> None:
         """荷载上了载体（吊起 / 上车）。`node` = 取件点（从哪儿起的）。"""
@@ -183,6 +187,17 @@ class StatsCollector:
         """荷载离开载体（放下 / 下车）。`node` = 落点（放到哪儿了）。"""
         self.load_events.append(
             LoadEvent(t=t, load_id=load_id, action="detach",
+                      carrier=None, node=node, kind=kind))
+
+    def on_load_placed(self, load_id: str, kind: str, node: str, t: float) -> None:
+        """荷载**停在**某个节点上（工序的陈述，如 `StepDef.at` 的"骨架在胎架上"）。
+
+        与 `on_load_detached` 同形（都带落点、都没有 carrier），区别只在动作：
+        detach 是"从车上下来"，placed 是"本来就在这儿（或凭空出现在这儿）"。
+        回放读它来回答"这片梁此刻在哪个节点"，不必再从资源账本反推。
+        """
+        self.load_events.append(
+            LoadEvent(t=t, load_id=load_id, action="placed",
                       carrier=None, node=node, kind=kind))
 
     def on_step(self, beam_id: str, step: str, t_start: float, t_end: float,

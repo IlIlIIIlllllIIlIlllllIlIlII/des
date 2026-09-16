@@ -6,15 +6,21 @@
 同一个物理事实被反推三遍 —— 第 11 条那个 bug（回放里装车没有吊运动作）就死在这条缝里：
 引擎的记账没错，错的是"从记账反推取件点"的规则，而回放侧又是另一套反推。
 
-现在引擎里有一份显式的 `Load`，写入口只有 `_attach` / `_detach` 两处。本文件锁住：
+现在引擎里有一份显式的 `Load`，写入口有三处：`_attach` / `_detach`（真实搬运的结果）
+与 `_mark_load_at`（工序的陈述，`StepDef.at`）。本文件锁住：
 
-1. **事件严格交替、名字都是真的**：attach 一定指名一台已定义的移动体、
-   detach 一定给落点，attach/detach 交替出现（不会连着上两次车）；
+1. **attach/detach 严格交替、名字都是真的**：attach 一定指名一台已定义的移动体、
+   detach 一定给落点，两者交替出现（不会连着上两次车）。
+   `placed` 是**另一种**事件（"停在哪个节点"），不参与这套交替 —— 所以先按 action
+   过滤出 attach/detach 子序列再断；
 2. **投影**：`Load` 是占用账本的**投影**、不是第二本账 ——
    记着 carrier=M，那一刻就必须真的占着 M。
    两本账一旦各说各话，回放就会画出引擎没发生过的事（第 11 条）；
 3. **取件点不再反推**：荷载在移动体够不着的地方时**直接报错**，
-   不静默退回"从当前位置出发" —— 静默做错事正是这个 bug 藏了几百小时的原因。
+   不静默退回"从当前位置出发" —— 静默做错事正是这个 bug 藏了几百小时的原因；
+4. **位置不再反推（v5）**：`placed` 事件把"荷载停在哪个节点"直接报出来，
+   回放不必从资源账本反推"梁在哪儿"。而 `at` 写的是**开工**时刻的位置 ——
+   排队等胎架的梁还没开工，它的骨架不可能已经在那张胎架上（容量 1）。
 """
 from __future__ import annotations
 
@@ -54,6 +60,11 @@ def test_load_events_alternate_and_name_real_things(demo):
 
     交替这条不是形式要求 —— 它保证"谁载着它"能**直接读**出来：
     在这两个事件之间。以前得靠腿名字符串反推。
+
+    **只对 attach/detach 断交替**：`placed`（"停在哪个节点"）是另一种事实，
+    它由 `_mark_load_at` **覆盖式**写出（`at` 两次设之间可以没有 attach），
+    压根不在"谁载着它"这条不变量的适用范围里。所以先按 action 过滤出子序列再断 ——
+    仍然读**原始**事件列表（不是引擎另给的什么投影），牙还在。
     """
     cfg, out = demo
     nodes = {str(p) for td in cfg.tracks.values() for p in td.positions}
@@ -64,11 +75,12 @@ def test_load_events_alternate_and_name_real_things(demo):
 
     checked = 0
     for load_id, evs in per.items():
-        assert evs[0].action == "attach", f"{load_id}: 第一件事应该是上车，不是下车"
-        assert evs[-1].action == "detach", f"{load_id}: 最后应该落了地（装车）"
-        for i, e in enumerate(evs):
+        seq = [e for e in evs if e.action in ("attach", "detach")]
+        assert seq[0].action == "attach", f"{load_id}: 第一件事应该是上车，不是下车"
+        assert seq[-1].action == "detach", f"{load_id}: 最后应该落了地（装车）"
+        for i, e in enumerate(seq):
             if i:
-                assert evs[i - 1].action != e.action, (
+                assert seq[i - 1].action != e.action, (
                     f"{load_id}: {e.t:.3f}h 连着两次 {e.action} —— "
                     f"换载体必须先脱旧车，否则消费侧又得自己推")
             if e.action == "attach":
@@ -78,10 +90,14 @@ def test_load_events_alternate_and_name_real_things(demo):
             else:
                 assert e.carrier is None, f"{load_id}: detach 不该带 carrier"
                 assert e.node is not None, f"{load_id}: detach 必须给落点"
+            checked += 1
+        for e in evs:
+            if e.action == "placed":
+                assert e.carrier is None, f"{load_id}: placed 不该带 carrier（它没在车上）"
+                assert e.node is not None, f"{load_id}: placed 必须给节点"
             if e.node is not None:
                 assert e.node in nodes, (
                     f"{load_id}: {e.t:.3f}h 的 {e.node!r} 不是任何轨道上的节点")
-            checked += 1
     assert checked > 0
 
 
@@ -271,6 +287,44 @@ def test_at_that_is_not_a_track_node_is_rejected_statically():
     """
     with pytest.raises(ModelConfigError, match="不是任何轨道上的节点"):
         SimulationEngine(_at_cfg("no_such_place"))
+
+
+def test_at_is_written_when_work_starts_not_when_queuing(demo):
+    """`at` 报的是**开工**时刻的位置，不是排队那一刻的。
+
+    t=0 时 8 片梁一起进 `rebar_bind`，而胎架容量是 1 —— 只有一片真开工。
+    写成"步一开始就写"，8 片梁的 `Load.node` 全变成 `jigs`、而 `jig` 资源只有一片
+    拿着：引擎自己两本账先打架，回放（v5 起直接读这个事实）会把 8 片梁一起画到胎架上。
+
+    两边**各自独立**取值：一边读荷载事件（`placed` 的时刻），一边读**占用账本**
+    （什么时候真拿到胎架）。只在一边打转就测不出"写早了"。
+    """
+    cfg, out = demo
+    got_jig = {}
+    for w in out.waits:
+        if w.resource == "jig" and w.t_acquire is not None:
+            got_jig[w.beam_id] = min(got_jig.get(w.beam_id, float("inf")), w.t_acquire)
+    assert got_jig, "样例里没有胎架占用记录（用例失去意义）"
+
+    said_jigs = {}
+    for e in out.loads:
+        if e.action == "placed" and e.node == "jigs":
+            said_jigs[e.load_id] = min(said_jigs.get(e.load_id, float("inf")), e.t)
+    assert said_jigs, "一个 placed 事件都没有（用例失去意义）"
+
+    queued = 0
+    for bid, t_got in sorted(got_jig.items()):
+        if bid not in said_jigs:
+            continue
+        if t_got > 1e-9:
+            queued += 1
+        assert said_jigs[bid] >= t_got - 1e-9, (
+            f"{bid}: {said_jigs[bid]:.4f}h 就说它的骨架在胎架上，"
+            f"可胎架到 {t_got:.4f}h 才真拿到 —— "
+            f"排队等胎架的梁还没开工，骨架不可能已经在那张胎架上")
+    assert queued > 0, (
+        "样例里没有任何一片梁等过胎架 —— 这条断言没牙（失去意义）："
+        f"胎架占用时刻 {sorted(got_jig.values())}")
 
 
 @pytest.mark.parametrize("kwargs, why", [

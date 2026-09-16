@@ -417,7 +417,7 @@ speed = 0.5   # 米/秒
 
 ### 6.1 trace 结构速查（后端 `beamyard/trace.py` 权威）
 `{"meta": {...}, "events": [...]}`
-- `meta`：`version`（**当前 3**）、`scenario`、`time_unit="hour"`、`horizon_h`、`seed`、`completion_event`、`beams[]{id,type,release_time_h,due_h,install_h}`、`resources{key:{cap,label}}`（含 mover 与轨道段 `ring:A-B`）、`tracks{name:{kind,positions,edges}}`、`movers{name:{track,start,speed_mps}}`、`mover_stats`。
+- `meta`：`version`（**当前 5**）、`scenario`、`time_unit="hour"`、`horizon_h`、`seed`、`completion_event`、`beams[]{id,type,release_time_h,due_h,install_h}`、`resources{key:{cap,label}}`（含 mover 与轨道段 `ring:A-B`）、`tracks{name:{kind,positions,edges}}`、`movers{name:{track,start,speed_mps}}`、`mover_stats`。
 - `events[]` 已按 `(t, 类型稳定序, beam)` 排序；每个 `{t, type, ...}`：
 
 | type | 附加字段 | 回放用途 |
@@ -429,15 +429,19 @@ speed = 0.5   # 米/秒
 | `wait_queued` / `wait_served` | `resource, beam, step`（+ `dh`） | 排队标记 / 出队 |
 | `load_attached` | `load, kind, carrier`（+ `node`=取件点） | 荷载上车（**谁载着谁**的直接来源） |
 | `load_detached` | `load, kind, node`（=落点） | 荷载放下 |
+| `load_placed` | `load, kind, node`（=所在节点） | 荷载**停在**某个节点（工序陈述，如"骨架在胎架上"） |
 | `beam_produced` | `beam` | 产成高亮 |
 | `beam_shipped` | `beam` | 装车（梁移出，卡车闪烁） |
 
 **`dh`（空驶腿）只写 true，不写 false**（仓库惯例"有才写"）。**凡是带腿名的事件都得带它** ——
 段占用、段等待、工序事件都算；只给一部分会让同一条腿出现自相矛盾的描述。
 
-**版本闸门**：`TraceDoc.ingest` 读到 `version < 3` 直接 `push_error` 要求重新导出，
-**不做静默降级**。v2→v3 的差别是腿名里的 `@空驶` 后缀退场、改为 `dh` 字段：
-拿旧回放读 v3 会把**每一条腿**都当载运腿、空车全画成载着梁 —— 只错在画面上，不报错。
+**版本闸门**：`TraceDoc.ingest` 读到 `version < 5` 直接 `push_error` 要求重新导出，
+**不做静默降级**。每一版都是"老回放读新 trace **只错在画面上、不报错**"：
+v2 之前缺 `step`/`frm`/`to`（行程方向画反）、v3 之前腿名带 `@空驶` 后缀
+（空车画成载着梁）、v4 之前段事件缺 `mover`（一片梁被两辆车交替搬时后一辆的段整段丢失）、
+**v5 之前缺 `load_placed`**（梁在哪儿只能从资源账本反推 —— 台车已占模板位、骨架还在胎架上时，
+同一片梁会被画在三个地方）。
 
 **腿名归并键必须带 `dh`**（`_build_mover_legs` / `_build_step_intervals`）：腿名已是裸步名，
 `to_truck@空驶` 与 `to_truck` 现在同名，不带 `dh` 会把空驶腿和载运腿并成一条 ——
@@ -446,6 +450,13 @@ speed = 0.5   # 米/秒
 **荷载归属**（`TraceDoc.load_carriers` / `load_carrier_at`）：由 `load_attached` / `load_detached`
 **成对配区间**。后端 `_attach` 换载体时会**先补一条 detach**（龙门吊把梁从台车上吊起来那一刻，
 台车就不载它了），所以每片梁的事件严格交替，直接配即可。
+
+**荷载位置**（`TraceDoc.load_nodes` / `load_node_at`）：由 `load_placed`（工序陈述）与
+`load_detached`（落点）**设**、`load_attached`（上了车）**清**。注意它与载体那套**口径不同**：
+载体严格交替、成对配即可；位置是**覆盖式**的（`_mark_load_at` 直接盖掉 `Load.node`），
+两次设之间可以没有清，所以来一次新设就把前一段**收口**。
+`load_node_at` 返回空串 = "不在任何节点上"（在车上，或引擎还没说过），
+**调用方要把空串当成"不知道"而不是"不在场"** —— `trace_viewer.gd` 的格位否决就靠这条。
 
 - 龙门吊移动编码：move 步内 mover（cap-1）占全程，`ring:A-B` 段连续 acquire/release，`Δt = 边长/(speed*3600)`；腿名是**裸步名**，是不是空驶腿看 `dh` 字段（trace v3 起；v2 是步名带 `@空驶` 后缀）。
 
@@ -623,11 +634,13 @@ API：
     `_mover_pos` 之后的**第二份显式状态**（"被搬的东西在哪、被谁载着"）。
     写入口只有**三处**：`_attach` / `_detach`（搬运的结果）、`_mark_load_at`
     （工序的陈述，即 `StepDef.at`；在载体上时要么什么都不做、要么报错，绝不两处同时有值）。
-    位置**只存一份**（在载体上时 `node` 为 None，读载体）。`Load` 是占用账本的
-    **投影、不仲裁** —— 谁拿到车仍只由 cap-1 资源说了算。
+    `_mark_load_at` 在 `_exec_step` 里**排在 acquire 之后**（"开工了"才算数，排队不算），
+    时刻取 `env.now`。位置**只存一份**（在载体上时 `node` 为 None，读载体）。
+    `Load` 是占用账本的**投影、不仲裁** —— 谁拿到车仍只由 cap-1 资源说了算。
     换载体时 `_attach` 会先补一条 `detach`（龙门吊把梁从台车上吊起那一刻），
     使每片梁的事件**严格交替**。产出 `LoadEvent` → trace 的
-    `load_attached` / `load_detached`（回放据此不必再解析腿名里的 `@空驶`）。
+    `load_attached` / `load_detached` / `load_placed`（回放据此不必再解析腿名里的 `@空驶`、
+    也不必从资源账本反推"梁在哪儿"）。
     不变量见 `tests/test_load.py`。详见 `TODO.md` 第 13 条；
   - `move.to_bound=true`：目标位 = **本梁 `bound` 里那台移动体**此刻所在的节点
     （运行时才解得出，静态 `_check_mover_move` 全跳过，改由 `_exec_move` 里的
