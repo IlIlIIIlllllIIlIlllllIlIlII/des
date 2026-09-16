@@ -593,8 +593,13 @@ API：
 ## 附录 A：后端关键引用（实现时对照）
 - `beamyard/config.py` — `ScenarioParams`/`StepDef`/`TrackDef`/`MoverDef`/`RunConfig`；`_parse_*` 与 `_build_*_lines`；`build_resource_capacities`（复数→单数锁序）；`full_capacity_registry`。
   **StepDef（2026-09 新增）**：`release_bound` / `release_slot` 两个布尔字段；
-  `move` 字典允许键 `{mover, to, from, from_bound, bind, occupy}`，其中 `to`/`from`
+  `move` 字典允许键 `{mover, to, to_bound, from, from_bound, bind, occupy}`，其中 `to`/`from`
   可以是位置名**或位置名数组**（数组 = 候选位，运行时挑）。
+  **目标位 `to` 与 `to_bound` 恰好给一个**（后者见下）；`to_bound` 与 `bind` 互斥。
+  `at = '<节点名>'`：本步开始时把**荷载**放到这个节点上（`TODO.md` 第 13.11 条）。
+  值必须是某条轨道上的节点 —— 建引擎时静态校验（`_validate_load_marks`），
+  与 `_load_pickup` 的运行时闸门同一个口径。位置**持续有效**到下一次搬运改写它；
+  与 `move`/`parallel`/`wait_free` 互斥；**不产生荷载事件**（那是"换载体"专用）。
 - `beamyard/model.py` — `_exec_move` / `_exec_step` / `_beam_flow`。
   **多线独立节点绑定（2026-09 新增）**：
   - 每梁一份 `bound: dict[str, object]`（运行时绑定的实体 → request 句柄）。
@@ -616,12 +621,24 @@ API：
     "从当前位置出发"**（静默做错事正是那个 bug 藏了几百小时的原因）；
   - **荷载（`Load`，2026-09 新增）**：`_loads: dict[beam_id, Load]` —— 引擎里继
     `_mover_pos` 之后的**第二份显式状态**（"被搬的东西在哪、被谁载着"）。
-    写入口只有 `_attach` / `_detach` 两处；位置**只存一份**（在载体上时 `node` 为 None，
-    读载体）。`Load` 是占用账本的**投影、不仲裁** —— 谁拿到车仍只由 cap-1 资源说了算。
+    写入口只有**三处**：`_attach` / `_detach`（搬运的结果）、`_mark_load_at`
+    （工序的陈述，即 `StepDef.at`；在载体上时要么什么都不做、要么报错，绝不两处同时有值）。
+    位置**只存一份**（在载体上时 `node` 为 None，读载体）。`Load` 是占用账本的
+    **投影、不仲裁** —— 谁拿到车仍只由 cap-1 资源说了算。
     换载体时 `_attach` 会先补一条 `detach`（龙门吊把梁从台车上吊起那一刻），
     使每片梁的事件**严格交替**。产出 `LoadEvent` → trace 的
     `load_attached` / `load_detached`（回放据此不必再解析腿名里的 `@空驶`）。
     不变量见 `tests/test_load.py`。详见 `TODO.md` 第 13 条；
+  - `move.to_bound=true`：目标位 = **本梁 `bound` 里那台移动体**此刻所在的节点
+    （运行时才解得出，静态 `_check_mover_move` 全跳过，改由 `_exec_move` 里的
+    **运行时轨道闸门**兜底，口径与 `_load_pickup` 一致）。
+    注意它去的是**绑定的那台车**，不是本步的 `mover` —— 吊运步里前者是台车、后者是龙门吊。
+    检修时先看这条：**解出的节点必须真的在本移动体的轨道上**；
+  - ④' 的**到站补挂**判据是 `keep_mover and load_place(ld.id) == to`：
+    "车确实停在了荷载所在的那个节点上"才算接上了货。少了后半句，台车开到模板位时
+    会把**还压在胎架上**的骨架记成已上车，之后 `load_place` 跟着台车漂走；
+  - 段事件报 `mover`（哪台车在走这一段）：回放不再按"梁此刻占着谁"反推归属 ——
+    一片梁可以同时占着绑定的台车与来吊运的龙门吊，反推会丢段（`TODO.md` 第 13.11 条）；
   - `StepDef.release_bound` / `release_slot`：在**任何 acquire 之前**分别释放绑定的移动体 /
     占用的目标位资源（时机通常不同：卸梁放台座、架梁放行才腾存梁位）；
   - `_beam_flow` 末尾兜底释放未还的绑定，避免监控里留下永不闭合的占用。

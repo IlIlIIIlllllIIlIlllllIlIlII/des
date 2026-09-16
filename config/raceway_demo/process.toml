@@ -37,11 +37,25 @@ acquire = ['jig', 'rebar_crew']
 hold = ['jig']
 release = []
 release_at = 'end'
+# 骨架在胎架上绑扎 —— 这一刻它**在 jigs** 这个位置（不是"只有数量、没有在哪"的 jig 资源池）。
+# `at` 写的就是这件事：本步开始时把荷载放到该节点上，一直有效到龙门吊把它吊走。
+# 少了这一句，龙门吊吊运时取件点解析不出（荷载没有位置）→ 吊运退化成原地不动/从当前位置出发。
+at = 'jigs'
 
 [[routes.B32]]
 name = 'pallet_to_form'
 process_time = 0
 move = { mover = 'pallet', to = ['f1f', 'f2f', 'f3f'], bind = true, occupy = true }
+
+# 龙门吊把骨架从胎架吊到**本线台车此刻所在的模板位**。
+# 两端都用 `*_bound`，配置里一个节点名都不用写：
+#   取件点 = 骨架此刻在哪（rebar_bind 的 at 声明了它在 jigs）；
+#   目标位 = 本梁绑定的那台台车此刻在哪（pallet_to_form 刚把它开到 f1f/f2f/f3f）。
+# 注意这条 move 的 mover 是龙门吊 g1，而绑定的车是台车 —— 两个移动体不是同一个。
+[[routes.B32]]
+name = 'hoist_cage'
+process_time = 0
+move = { mover = 'g1', from_bound = true, to_bound = true }
 
 [[routes.B32]]
 name = 'release_jigs'
@@ -229,10 +243,21 @@ edges.'cure3-p3' = 310.725266   # 回程（绕返回线）
 # 不含模板位/钢筋区 —— 本布局两端都有横移轨，龙门吊不需要去模板位换向。
 # 4 个存梁台座沿轨里程相同（都在 x=2280），靠**横向**区分，相邻正好 10 m：
 # 大车停在同一个位置，小车横着走 10 m 就到下一个台座。
+#
+# **顺序即路径**：`path` 轨按 positions 的先后决定 `_route_edges` 怎么走，所以
+# 新加的站要按沿轨里程插进去。三个模板位（x≈555~562）和胎架（x=720）都在
+# cure1（x=1361.6）之前，依次排在最前。
+# 边长一律 `(Δx_px + Δy_px) / 12`（布局 px → 米），别手抄：
+#   用 `python - <<` 读 layout.json 重算一遍核对（见 godot/TODO.md 第 10 条）。
 [tracks.gan_line]
 kind = 'path'
-positions = ['cure1', 'cure2', 'cure3', 'sto1', 'sto2', 'sto3', 'sto4', 'tru']
+positions = ['f1f', 'f2f', 'f3f', 'jigs', 'cure1', 'cure2', 'cure3',
+             'sto1', 'sto2', 'sto3', 'sto4', 'tru']
 # 相邻边长度（米）
+edges.'f1f-f2f' = 15.473643
+edges.'f2f-f3f' = 20.000000
+edges.'f3f-jigs' = 23.210775
+edges.'jigs-cure1' = 78.469279
 edges.'cure1-cure2' = 15.261770
 edges.'cure2-cure3' = 20.738210
 edges.'cure3-sto1' = 115.531000

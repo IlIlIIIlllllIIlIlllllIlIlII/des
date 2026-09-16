@@ -59,10 +59,15 @@ func ingest(d: Dictionary) -> void:
 	# v3 起腿名是**裸步名**，"空不空"改由 `dh` 字段说（v2 是 `to_truck@空驶` 这种名字后缀）。
 	# 拿旧回放读 v3：没有 `@` 时它把**每一条腿**都当载运腿，空车全画成载着梁。
 	# 两头都是静默画错，所以版本闸门跟着升。
+	# v4 起轨道段的 occ_acquire 带 `mover`（这一段哪台车走的）。v4 之前的 trace 没有它，
+	# 老回放只能按"梁此刻占着谁"反推 —— 一片梁同时占着绑定的台车 + 来吊运的龙门吊时，
+	# 反推会丢段（台车开去养护棚那段凭空消失，回放里瞬移）。同样是静默画错。
 	var ver := int(meta.get("version", 1))
-	if ver < 3:
-		push_error("trace 版本 %d 过旧：腿名还带 `@空驶` 后缀、事件缺 `dh` 字段，" % ver
-			+ "回放认不出空驶腿（会把空车画成载着梁）。"
+	if ver < 4:
+		push_error("trace 版本 %d 过旧，回放认不出来：" % ver
+			+ "v2 之前缺 step/frm/to（行程方向会画反）、v3 之前腿名带 `@空驶` 后缀"
+			+ "（空车会被画成载着梁）、v4 之前段事件缺 `mover`"
+			+ "（一片梁被两辆车交替搬时，后一辆的行程段会整段丢失）。"
 			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
@@ -99,13 +104,18 @@ func _stable_sort_by_t() -> void:
 	events = out
 
 
-## 移动体逐段行程：移动体资源 acquire..release 之间，落在它自己轨道上的段 acquire/release。
-## 同一轨道可能有多台移动体（如 p1/p2 共跑 pallet_raceway），所以按"梁当前乘的那台"归属。
+## 移动体逐段行程：段 acquire/release → 归到**引擎在事件里点名的**那台移动体名下。
+##
+## v4 之前这里靠"这片梁此刻占着哪台移动体"反推归属（本函数里那个 `beam_mover`）。
+## 那个反推默认**一片梁同时只占一台移动体**，而 `bind` 的台车是长期占着的、
+## 龙门吊又来吊运一趟 —— 龙门吊一释放就把台车那条记录抹了，紧接着台车开去养护棚的
+## 轨道段**整段丢失**（回放里台车瞬移）。同一轨道上有多台车（p1/p2 共跑返回线）时，
+## 反推更本就是猜。现在 `occ_acquire` 直接带 `mover`，归属不用推 ——
+## 与 v2 的 step/frm/to、v3 的 dh 同一个做法（见 godot/TODO.md 第 12 / 13 条）。
 func _build_mover_segs() -> void:
 	mover_segs.clear()
 	for mv in movers:
 		mover_segs[str(mv)] = []
-	var beam_mover: Dictionary = {}
 	# "res|beam" -> **队列**（不是单条目）：同一根梁可以对同一段键连续取两次
 	# （空驶腿最后一段还没释放，载运腿的第一段又是同一个键 —— 尤其直线轨的段键与方向无关，
 	#  来回走都落到同一个键上）。取-放是 FIFO 的（采集端也按 FIFO 配对），
@@ -119,10 +129,11 @@ func _build_mover_segs() -> void:
 		var beam := str(e.get("beam", ""))
 		var t := float(e.get("t", 0.0))
 		if ty == "occ_acquire":
-			if is_mover(res):
-				beam_mover[beam] = res
-			elif is_segment(res):
-				var mv := str(beam_mover.get(beam, ""))
+			if is_segment(res):
+				# **哪台车走的**也由引擎直接给出（v4 起带 `mover`）—— 不再从
+				# "梁此刻占着谁"反推。缺这个字段的就是 v4 之前的 trace，
+				# `ingest` 的版本闸门已经拦掉了；这里安静跳过即可（不静默按老语义推）。
+				var mv := str(e.get("mover", ""))
 				if mv == "" or not mover_segs.has(mv):
 					continue
 				var lst: Array = mover_segs[mv]
@@ -142,9 +153,7 @@ func _build_mover_segs() -> void:
 				q0.append({"mover": mv, "idx": lst.size() - 1})
 				open[key0] = q0
 		elif ty == "occ_release":
-			if is_mover(res):
-				beam_mover.erase(beam)
-			elif is_segment(res):
+			if is_segment(res):
 				var key := "%s|%s" % [res, beam]
 				var q: Array = open.get(key, [])
 				if q.is_empty():

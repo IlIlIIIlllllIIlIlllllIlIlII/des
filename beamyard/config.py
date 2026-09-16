@@ -12,7 +12,11 @@
                 如拆模完成台座才空出）；"start"= 本步开始前先释放再获取
                 （如装车一开始存梁位就腾出，且避免与获取的龙门吊产生循环等待）；
     wait_until— 动态等待："install"= 本步等待到该梁 install_h（架梁/放行时刻）为止，
-                duration = max(0, install_h - env.now)；install_h 为空则视为 0（立即返回）。
+                duration = max(0, install_h - env.now)；install_h 为空则视为 0（立即返回）；
+    at        — 本步开始时把**荷载**放到这个节点上（"骨架此刻在胎架上"那种陈述）。
+                值必须是某条轨道的节点名（静态校验）。位置**持续有效**到下一次
+                move 步把它搬走（`_attach`/`_detach` 改写），物理上对得上：
+                绑扎完骨架还在胎架上，直到龙门吊把它吊走。
 - 资源持有不再显式声明"继续持有"，凡未 release 的都自动延续。
 - 无环保证：引擎强制"只向更高锁序资源发起新请求；有较低序资源在手时先 release"，
   因此存梁/装车等步骤不会形成循环等待（详见 model.py 与 README）。
@@ -78,6 +82,7 @@ class StepDef:
     wait_free: str = ""        # ""(默认) | 资源键：等待该资源空闲（不占用），期间已持有保持
     parallel: tuple[str, ...] = ()  # 并行子工序名列表（fork/join，引用 RunConfig.parallel）
     move: dict = field(default_factory=dict)  # 见下方 move 键说明；非空=纯移动步
+    at: str = ""               # 本步开始时把荷载放到这个节点上（轨道节点名）；见模块 docstring
     # 释放"运行时绑定的实体"（名字运行时才知道，配置里写不出来）：
     #   release_bound = 释放 move.bind 绑定的**移动体**（连它占的池槽一起）
     #   release_slot  = 释放 move.occupy 占住的**目标位资源**（如存梁位）
@@ -114,17 +119,33 @@ class StepDef:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
                     f"hold/release/release_at/wait_until/parallel/wait_free（纯移动步）")
-            allowed = {"mover", "to", "from", "from_bound", "bind", "occupy"}
-            missing = {"mover", "to"} - set(self.move)
+            allowed = {"mover", "to", "to_bound", "from", "from_bound", "bind", "occupy"}
             unknown = set(self.move) - allowed
-            if missing or unknown:
+            if "mover" not in self.move or unknown:
                 raise ValueError(
-                    f"StepDef['{self.name}'].move 需含 mover 与 to"
+                    f"StepDef['{self.name}'].move 需含 mover 与 to|to_bound"
                     f"（可选 from=取件点、bind=绑定台座、occupy=占用目标位资源），"
                     f"实际 {self.move}")
-            if not self.move.get("mover") or not self.move.get("to"):
+            if not self.move.get("mover"):
                 raise ValueError(
-                    f"StepDef['{self.name}'].move 的 mover/to 不能为空")
+                    f"StepDef['{self.name}'].move 的 mover 不能为空")
+            # 目标位：写死的 `to` 与运行时的 `to_bound` **恰好给一个**。
+            # to_bound = 本梁绑定的那台车此刻在哪就去哪 —— 吊运步里 mover 是龙门吊、
+            # 绑定的车是台车，两者不是同一个，"送到哪儿"只有运行时才知道。
+            given_to = [k for k in ("to", "to_bound") if k in self.move]
+            if len(given_to) != 1:
+                raise ValueError(
+                    f"StepDef['{self.name}'].move 的 to 与 to_bound 必须恰好给一个，"
+                    f"实际 {given_to or '都没给'}")
+            if self.move.get("to_bound") and self.move.get("bind"):
+                raise ValueError(
+                    f"StepDef['{self.name}']: move 的 to_bound 与 bind 不能同时给 —— "
+                    f"to_bound 去的是**本梁早先某步绑定**的那台车所在处，"
+                    f"bind 是这一步才挑车绑定，说的不是一台车")
+            if "to_bound" in self.move and not isinstance(self.move["to_bound"], bool):
+                raise ValueError(
+                    f"StepDef['{self.name}'].move 的 to_bound 必须是 true/false，"
+                    f"实际 {self.move['to_bound']!r}")
             if "from" in self.move:
                 frm = self.move["from"]
                 if isinstance(frm, str):
@@ -138,22 +159,26 @@ class StepDef:
                         f"StepDef['{self.name}'].move 的 from 必须是非空位置名"
                         f"（或位置名数组：多线各自成环时只在本车轨道上挑），"
                         f"实际 {frm!r}")
-            to_spec = self.move["to"]
-            if isinstance(to_spec, str):
-                if not to_spec.strip():
-                    raise ValueError(f"StepDef['{self.name}'].move 的 to 不能为空串")
-            elif isinstance(to_spec, (list, tuple)):
-                if not to_spec or any(not isinstance(t, str) or not t.strip() for t in to_spec):
-                    raise ValueError(
-                        f"StepDef['{self.name}'].move 的 to 若为数组，必须是非空的非空位置名列表，"
-                        f"实际 {to_spec!r}")
-                if len(set(to_spec)) != len(to_spec):
-                    raise ValueError(
-                        f"StepDef['{self.name}'].move 的 to 数组不能有重复位置：{to_spec!r}")
+            if "to" not in self.move:
+                to_spec = None         # to_bound：目标运行时才知道，静态没有可查的
             else:
-                raise ValueError(
-                    f"StepDef['{self.name}'].move 的 to 必须是位置名或位置名数组，"
-                    f"实际 {to_spec!r}")
+                to_spec = self.move["to"]
+                if isinstance(to_spec, str):
+                    if not to_spec.strip():
+                        raise ValueError(f"StepDef['{self.name}'].move 的 to 不能为空串")
+                elif isinstance(to_spec, (list, tuple)):
+                    if not to_spec or any(not isinstance(t, str) or not t.strip()
+                                          for t in to_spec):
+                        raise ValueError(
+                            f"StepDef['{self.name}'].move 的 to 若为数组，"
+                            f"必须是非空的非空位置名列表，实际 {to_spec!r}")
+                    if len(set(to_spec)) != len(to_spec):
+                        raise ValueError(
+                            f"StepDef['{self.name}'].move 的 to 数组不能有重复位置：{to_spec!r}")
+                else:
+                    raise ValueError(
+                        f"StepDef['{self.name}'].move 的 to 必须是位置名或位置名数组，"
+                        f"实际 {to_spec!r}")
             for flag in ("bind", "occupy", "from_bound"):
                 if flag in self.move and not isinstance(self.move[flag], bool):
                     raise ValueError(
@@ -164,9 +189,24 @@ class StepDef:
                     f"StepDef['{self.name}']: move 的 from 与 from_bound 不能同时给"
                     f"（from_bound = 取件点取本梁此刻所在的那个有位置的载体："
                     f"绑定的台车 / occupy 占住的工位，运行时才知道）")
-            if self.move.get("occupy") and isinstance(to_spec, str):
+            if self.move.get("occupy") and not isinstance(to_spec, (list, tuple)):
                 raise ValueError(
-                    f"StepDef['{self.name}']: occupy 只用于 to 为数组（在候选位里挑一个空闲的）")
+                    f"StepDef['{self.name}']: occupy 只用于 to 为数组"
+                    f"（在候选位里挑一个空闲的）")
+        if self.at:
+            if not isinstance(self.at, str):
+                raise ValueError(
+                    f"StepDef['{self.name}'].at 必须是节点名（字符串），实际 {self.at!r}")
+            if self.move:
+                raise ValueError(
+                    f"StepDef['{self.name}']: at 与 move 不能同时给"
+                    f"（move 步的荷载位置由上车/落地的那个节点决定，不由声明决定）")
+            if self.parallel:
+                raise ValueError(f"StepDef['{self.name}']: at 不能与 parallel 同时出现")
+            if self.wait_free:
+                raise ValueError(
+                    f"StepDef['{self.name}']: at 不能与 wait_free 同时出现"
+                    f"（wait_free 步只等待资源空闲，不做事）")
         for flag in ("release_bound", "release_slot"):
             if getattr(self, flag):
                 if self.move:
@@ -597,6 +637,7 @@ def _parse_routes(raw: dict) -> dict:
                 release_at=st.get("release_at", "end"),
                 wait_until=st.get("wait_until", ""),
                     wait_free=st.get("wait_free", ""),
+                at=st.get("at", ""),
                 release_bound=bool(st.get("release_bound", False)),
                 release_slot=bool(st.get("release_slot", False)),
             ))
@@ -628,6 +669,7 @@ def _parse_parallel(raw: dict) -> dict:
                     release_at=st.get("release_at", "end"),
                     wait_until=st.get("wait_until", ""),
                     wait_free=st.get("wait_free", ""),
+                    at=st.get("at", ""),
                     release_bound=bool(st.get("release_bound", False)),
                     release_slot=bool(st.get("release_slot", False)),
                 ))
@@ -875,6 +917,8 @@ def _build_routes_lines(routes) -> list[str]:
          "#   release      = 本步要『归还』的已占资源（在更早的步 acquire/hold 过）",
          "#   release_at   = 'end' 本步做完才释放（默认）/ 'start' 开始前先释放再占用",
          "#   wait_until   = 'install' 本步等待到该梁架梁时刻才结束（存梁缓冲，别删）",
+         "#   at           = 本步开始时把被搬运物放到这个轨道节点上（如 at = 'jigs'",
+         "#                  表示骨架此刻在胎架上）；一直有效到下一步把它搬走",
          "#",
          "# ★ 资源释放的两套机制（别搞混）：",
          "#   ① 自动释放：本步『新获取』但没写进 hold 的资源 → 步结束自动归还（一次性使用）",
@@ -908,6 +952,8 @@ def _build_routes_lines(routes) -> list[str]:
             L += [f"[[routes.{typ}]]", f'name = {st.name!r}', f"process_time = {pt}",
                   f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
                   f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+            if st.at:
+                L.append(f"at = {st.at!r}")
             if st.release_bound:
                 L.append("release_bound = true")
             if st.release_slot:
@@ -921,11 +967,14 @@ def _build_routes_lines(routes) -> list[str]:
 
 
 def _move_body(move: dict) -> str:
-    """move 行内表的正文：mover, from?, to(可为数组), from_bound?, bind?, occupy?（键序固定）。"""
+    """move 行内表的正文：mover, from?, to|to_bound, from_bound?, bind?, occupy?（键序固定）。"""
     parts = [f"mover = {move['mover']!r}"]
     if "from" in move:
         parts.append(f"from = {move['from']!r}")
-    parts.append(f"to = {move['to']!r}")
+    if move.get("to_bound"):
+        parts.append("to_bound = true")
+    else:
+        parts.append(f"to = {move['to']!r}")
     if move.get("from_bound"):
         parts.append("from_bound = true")
     if move.get("bind"):

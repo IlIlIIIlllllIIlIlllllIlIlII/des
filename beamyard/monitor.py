@@ -62,6 +62,12 @@ class OccRecord:
     # 在此之前这个物理事实被编码进腿名字符串（`to_truck@空驶`），回放再
     # `contains("@")` 解析回来，于是同一个事实被反推三遍（godot/TODO.md 第 13 条）。
     dh: bool = False
+    # 这一段是**哪台移动体**走的。引擎在腿循环里本来就知道（`mv_name`），直接给出来。
+    # 从前回放靠"这片梁此刻占着哪台移动体"**反推** —— 那个反推默认"一片梁同时只占一台
+    # 移动体"，在 `bind`（台车绑给本梁、长期占着）**加上**龙门吊吊运（临时再占一台）之后
+    # 就不成立了：龙门吊一释放，反推表里那条记录被抹掉，紧接着台车开去养护棚的段就
+    # **整段丢失**（回放里台车瞬移）。同一个事实又一次被反推了三遍，第 13 条的续集。
+    mover: Optional[str] = None  # 走这一段的移动体名
 
 
 @dataclass
@@ -142,14 +148,16 @@ class StatsCollector:
                    step: Optional[str] = None,
                    frm: Optional[str] = None,
                    to: Optional[str] = None,
-                   dh: bool = False) -> None:
-        """开启占用区间。`step`/`frm`/`to`/`dh` 只有轨道段占用才传
-        （腿名、实际走行方向、是不是空驶腿）。"""
+                   dh: bool = False,
+                   mover: Optional[str] = None) -> None:
+        """开启占用区间。`step`/`frm`/`to`/`dh`/`mover` 只有轨道段占用才传
+        （腿名、实际走行方向、是不是空驶腿、哪台车在走）。"""
         wq = self._open_waits.get((resource, beam_id))
         if wq:   # 没排过队（或已经 on_wait_served 结掉了）就安静跳过
             wq.popleft().t_acquire = t_acquire
         # 开启占用区间
-        occ = OccRecord(resource, beam_id, t_acquire, step=step, frm=frm, to=to, dh=dh)
+        occ = OccRecord(resource, beam_id, t_acquire, step=step, frm=frm, to=to, dh=dh,
+                        mover=mover)
         self.occ.append(occ)
         self._open_occ.setdefault((resource, beam_id), deque()).append(occ)
 

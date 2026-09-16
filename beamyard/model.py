@@ -129,7 +129,10 @@ class Load:
     **形状上是纯数据**（一个方法都没有）—— 实体性不在方法里，在**被谁写、活多久、
     边界上怎么传**：
 
-      · 写入口只有 `_attach` / `_detach` 两处（多一处就漂）；
+      · 写入口只有 `_attach` / `_detach` / `_mark_load_at` 三处（多一处就漂）——
+        前两处写"被搬动的结果"，第三处写"工序声明的待着"（`StepDef.at`）；
+      · 位置只存一份：在载体上时 `node` 恒为 None，`_mark_load_at` 在载体上时
+        要么什么都不做、要么报错，绝不会两处同时有值；
       · 从开工到交付是同一个，**不许重建**；
       · 边界上**只传 id**（`LoadEvent`、trace 事件里都是字符串），不传对象。
 
@@ -205,6 +208,7 @@ class SimulationEngine:
             raise ModelConfigError(f"dispatch={s.dispatch!r}，应为 'fcfs'|'edd'")
         self._edd = (s.dispatch == "edd")   # edd：按架梁紧急度派工
         self._seq = {it.beam_id: i for i, it in enumerate(self.cfg.demand)}  # 需求序，打破平局
+        self._validate_load_marks()
         self._validate_moves()
 
         if s.completion_event not in ("storage", "ship"):
@@ -248,24 +252,48 @@ class SimulationEngine:
                                           require_empty_at_end=True,
                                           scope=f"parallel[{typ}.{sub_name}]")
 
-    def _validate_moves(self) -> None:
-        """校验 move 步引用与轨道/移动体定义的一致性（主路线与并行子路线统一）。"""
-        base_keys = set(self._caps_base)
-        scan = []
+    def _iter_steps(self):
+        """遍历全部工序步（主路线 + 并行子路线），产出 (标签, StepDef)。
+
+        标签形如 `route[B32].rebar_bind` / `parallel[B32].bind_top.<步名>`，直接进报错信息。
+        """
         for typ, route in self.cfg.routes.items():
             for st in route:
-                if st.move:
-                    scan.append((f"route[{typ}].{st.name}", st))
+                yield f"route[{typ}].{st.name}", st
         for typ, subs in self.cfg.parallel.items():
             for sub_name, sub in subs.items():
                 for st in sub:
-                    if st.move:
-                        scan.append((f"parallel[{typ}.{sub_name}].{st.name}", st))
+                    yield f"parallel[{typ}.{sub_name}].{st.name}", st
+
+    def _validate_load_marks(self) -> None:
+        """校验 `StepDef.at` 声明的荷载位置是**轨道节点**。
+
+        与 `_load_pickup` 的运行时闸门同一个口径：荷载的位置要么是某条轨道上的
+        节点，要么是"没有位置"（`jig`/`bed` 这类只有数量、没有"在哪"的容量池）。
+        `at` 写的正是前者，静态就能查出来 —— 否则这一步要等龙门吊真去取件才炸，
+        报的还是"够不着"，看不出病根在配置。
+        """
+        nodes = {n for td in self.cfg.tracks.values() for n in td.positions}
+        for label, st in self._iter_steps():
+            if st.at and st.at not in nodes:
+                raise ModelConfigError(
+                    f"{label}: at={st.at!r} 不是任何轨道上的节点"
+                    f"（已定义轨道节点：{sorted(nodes)}）—— 荷载的位置只能落在轨道节点上，"
+                    f"否则将来搬运它的移动体够不着")
+
+    def _validate_moves(self) -> None:
+        """校验 move 步引用与轨道/移动体定义的一致性（主路线与并行子路线统一）。"""
+        base_keys = set(self._caps_base)
+        scan = [(label, st) for label, st in self._iter_steps() if st.move]
 
         for label, st in scan:
             mv_name = st.move["mover"]
-            to_spec = st.move["to"]
-            to_list = [to_spec] if isinstance(to_spec, str) else list(to_spec)
+            # `to_bound` 的步没有静态目标位：去的是本梁绑定的那台车**此刻**在哪，
+            # 运行时才解得出 → 这里的 to 相关校验全跳过，由 `_exec_move` 的运行时
+            # 轨道闸门兜底（口径与取件点一致）。
+            to_spec = st.move.get("to")
+            to_list = [] if to_spec is None else (
+                [to_spec] if isinstance(to_spec, str) else list(to_spec))
             pickup = st.move.get("from")
             pool = self.cfg.mover_pools.get(mv_name)
             # bind：登车时从池里挑一台并绑定给本梁（非池名没有"挑一台"的语义）
@@ -381,6 +409,36 @@ class SimulationEngine:
         load.since = t
         collector.on_load_detached(load.id, load.kind, node, t)
 
+    def _mark_load_at(self, load_id: str, node: str, t: float) -> None:
+        """把荷载放到某个节点上 —— `Load` 的**第三处写入口**（`StepDef.at`）。
+
+        前两处（`_attach` / `_detach`）写的是**搬运的结果**：移动体把它带到了哪儿。
+        这一处写的是**工序的陈述**："骨架绑扎完了，此刻在胎架上"。物理上一个是被搬、
+        一个是待着，但记的是同一个字段，所以规矩得一样：
+
+        - **在载体上就不认这条陈述**。位置只存一份（见 `Load` 的 docstring）：上了车
+          就只读载体。此时若声明的节点与载体此刻的位置**对不上**，是配置在说一件不
+          成立的事 → 直接报错；若对得上则什么都不做（陈述为真，但已经记着了）。
+          这一条不是洁癖：以前"同一个事实两份记录"漂开的代价就是第 11 条那个 bug。
+        - **不产生事件**。attach/detach 的语义是"换载体"，荷载在节点之间凭空出现不是。
+          事件流里"谁载着它"因此仍然只由真实搬运产生（`tests/test_load.py` 第 1 条按
+          attach/detach 严格交替来读）。
+        - `_loads` 里没登记的荷载直接忽略 —— 配置在描述一件引擎还不知道的东西，
+          这里没有报错的立场（`load_place` 同样查不到就返回 None）。
+        """
+        load = self._loads.get(load_id)
+        if load is None:
+            return
+        if load.carrier is not None:
+            at_now = self._mover_pos[load.carrier]
+            if at_now != node:
+                raise ModelConfigError(
+                    f"[{load_id}] 工序声明它在 {node!r}，可它正被 {load.carrier} 载着、"
+                    f"此刻在 {at_now!r} —— 荷载的位置只存一份，两个说法对不上是配置错了")
+            return
+        load.node = node
+        load.since = t
+
     def _pickup_node(self, mv_name: str, frm) -> str:
         """取件点：单点名直接用；数组则取**本车轨道上的第一个候选**
         （多线各自成环 → 各回各线的起点）；都没有就退回第一个。"""
@@ -421,8 +479,10 @@ class SimulationEngine:
             raise ModelConfigError(f"{label}: 移动体 {mv_name} speed 必须 > 0，实际 {mv.speed}")
         # to 为候选位数组时，只要求"每台车在**自己的轨道上**至少有一个可用候选"
         # （多线各自成环时，一台车天然只能去本线的那几个位）
+        # to_list 为空 = 这一步写的是 `to_bound`，目标运行时才知道，静态无候选可查：
+        # 由 `_exec_move` 解出目标后照同样的口径兜底报错。
         on_track = [t for t in to_list if t in positions]
-        if not on_track:
+        if to_list and not on_track:
             if len(to_list) == 1:
                 raise ModelConfigError(
                     f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to_list[0]!r}；"
@@ -715,6 +775,11 @@ class SimulationEngine:
         debug = self.cfg.scenario.debug
         idx = self._idx
         t_start = env.now
+        # 0) at：本步开始时把荷载放到声明的那个节点上（`Load` 的第三处写入口）。
+        #    放在最前面 —— 它陈述的是**本步开始时**的位置（"该绑扎了，骨架在胎架上"），
+        #    后面的等待/占用都不该影响这句话的真假。
+        if step.at:
+            self._mark_load_at(beam, step.at, t_start)
         # 0) wait_free：等待目标资源空闲（不占用，探针 request 拿到即释放；不记监控）
         if step.wait_free:
             tgt = resources[step.wait_free]
@@ -939,10 +1004,24 @@ class SimulationEngine:
         """
         beam = item.beam_id
         pool_name = step.move["mover"]
-        to_spec = step.move["to"]
         want_bind = bool(step.move.get("bind"))
         want_occupy = bool(step.move.get("occupy"))
+        want_to_bound = bool(step.move.get("to_bound"))
         t_start = env.now
+        # 目标位 `to_bound`：去**本梁绑定的那台车此刻所在**的节点。
+        # 注意 `bound` 里那台车**不是**本步的 `mv_name` —— 吊运步里 mover 是龙门吊 g1，
+        # 绑定的车是台车 p1："送到哪儿"取决于 p1 停在哪个模板位。两个移动体别搞混。
+        # 解出来是个**单点节点名**，后面照 `to` 为字符串的既有分支走。
+        if want_to_bound:
+            binder = next((k for k in bound if k in self.cfg.movers), None)
+            if binder is None:
+                raise ModelConfigError(
+                    f"[{beam}] {step.name}: move.to_bound 要求本梁已绑定一台移动体"
+                    f"（前面得有个 bind 的步），此刻 bound={sorted(bound)} —— "
+                    f"没有绑定就没有「送到哪」这回事")
+            to_spec = self._mover_pos[binder]
+        else:
+            to_spec = step.move["to"]
 
         # ⓐ 选移动体：本梁已绑定的 → 直接复用；否则池派工；再否则就是具体移动体名
         pool = self.cfg.mover_pools.get(pool_name)
@@ -997,6 +1076,18 @@ class SimulationEngine:
                     f"移动体池 {pool_name} 无空闲台车（池容量与成员数不一致）")
         elif mv_name is None:
             mv_name = pool_name
+
+        # ⓐ' 运行时轨道闸门：`to_bound` 的目标位**静态查不出来**（要去问那台车此刻在哪），
+        #     所以只能在这里兜底 —— 口径与 `_load_pickup` 一致：解出来的节点必须在本移动体
+        #     的轨道上，否则是配置/拓扑错误（如台车停在一个龙门吊轨上没有的工位）。
+        #     不报的话 `_route_edges` 会抛 `ValueError: 'X' is not in list`，看不出病根。
+        if want_to_bound and to_spec not in \
+                self.cfg.tracks[self.cfg.movers[mv_name].track].positions:
+            raise ModelConfigError(
+                f"[{beam}] {step.name}: to_bound 解到 {to_spec!r}，"
+                f"不在移动体 {mv_name} 的轨道 {self.cfg.movers[mv_name].track} 上 "
+                f"{list(self.cfg.tracks[self.cfg.movers[mv_name].track].positions)} —— "
+                f"绑定的那台车停在移动体到不了的地方（配置/拓扑有错）")
 
         # ⓐ'' 移动体定了（单点名 / 非池 / 池里已绑定给本梁的那台车）→ 目标位可以现在就选。
         #     **先把位置占下来，再去独占移动体** —— "有地方放才去搬"。
@@ -1084,8 +1175,12 @@ class SimulationEngine:
                 rq = self._req(resources, ek, item)
                 yield rq
                 # 段键与方向无关（同一物理段两向互斥），所以**实际走行方向**（a→b）、
-                # **腿名**与**是不是空驶腿**一并报上去 —— 回放据此直接画，不必再反推。
-                collector.on_acquire(ek, beam, env.now, step=step.name, frm=a, to=b, dh=dh)
+                # **腿名**、**是不是空驶腿**、**哪台车在走**一并报上去 —— 回放据此直接画，
+                # 不必再反推。（最后这项是"一片梁同时只占一台移动体"这个反推失效后才补的：
+                # `bind` 的台车长期占着本梁，龙门吊吊运又临时占一台，龙门吊一放，
+                # 台车那段行程就被反推表抹掉了 —— 见 monitor.OccRecord.mover。）
+                collector.on_acquire(ek, beam, env.now, step=step.name, frm=a, to=b, dh=dh,
+                                     mover=mv_name)
                 yield env.timeout(length_m / speed_h)
                 t_rel = env.now
                 resources[ek].release(rq)
@@ -1106,14 +1201,18 @@ class SimulationEngine:
         #     （台车从模板位→养护棚→存梁位，全程是 p1）；
         #   · 不留（龙门吊吊一趟就撒手）：把荷载放到目标节点上。
         # 补挂的情形：空车上门接骨架那趟（`bind` 且没有载运腿，如 pallet_to_form）——
-        # 荷载是**到站这一刻才上车**的（在此之前它在胎架上等车来），腿是空驶腿，
-        # 循环里不会挂它，所以在这里补。
+        # 荷载是**到站这一刻才上车**的，腿是空驶腿，循环里不会挂它，所以在这里补。
+        # **补挂的判据是"车确实停在了荷载所在的那个节点上"**（`load_place == to`）：
+        # 台车开到模板位时，骨架可能还压在胎架上等着龙门吊 —— 那时它在 `f1f` 不假，
+        # 但骨架在 `jigs`，这趟并没有接上它。少了这个条件，荷载会被挂到一台
+        # **停在别处**的车上，之后 `load_place` 就跟着那台车漂走了 —— 龙门吊再想
+        # 从胎架取件，取到的会是台车停的那个模板位（"吊运"变成原地不动）。
         ld = self._loads.get(beam)
         if ld is not None and to != "":
             if ld.carrier == mv_name:
                 if not keep_mover:
                     self._detach(ld, to, env.now, collector)
-            elif keep_mover:
+            elif keep_mover and self.load_place(ld.id) == to:
                 self._attach(ld, mv_name, env.now, collector)
 
         if not keep_mover:

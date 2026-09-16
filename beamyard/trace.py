@@ -40,7 +40,13 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
         #     注意**老回放读 v3 会静默画错**：没有 `@` 时它把**每一条腿**都当载运腿，
         #     空车全被画成载着梁（正是 v2 那条注释说过的老 bug）。所以读到老版本要
         #     报错要求重导，不做静默降级。
-        "version": 3,
+        # v4：轨道段的 occ_acquire 再带上 `mover` —— 这一段是**哪台车**走的。
+        #     从前回放按"这片梁此刻占着哪台移动体"反推，默认一片梁同时只占一台；
+        #     `bind` 的台车长期占着本梁、龙门吊又来吊运一趟之后，这个默认不成立
+        #     （龙门吊一释放就把台车那条记录抹了，台车开去养护棚的段整段丢失）。
+        #     老回放读 v4 不会不知道 mover 而退回反推 —— 它压根不读这个字段，
+        #     仍按老办法反推、仍会丢段，所以同样要求重导，不做静默降级。
+        "version": 4,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
@@ -94,10 +100,13 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
     for o in out.occupancy:
         kw: dict = {"resource": o.resource, "beam": o.beam_id}
         if o.step is not None:
-            # 轨道段：腿名 + 实际走行方向 + 是不是空驶腿，一并给出，回放直接读
+            # 轨道段：腿名 + 实际走行方向 + 是不是空驶腿 + 哪台车在走，一并给出，回放直接读。
+            # `mover` 是 v4 加的：回放原先按"这片梁此刻占着哪台移动体"反推，而一片梁
+            # 可以同时占着绑定的台车与临时来吊运的龙门吊，反推会错（见 monitor.OccRecord.mover）。
             kw["step"] = o.step
             kw["frm"] = o.frm
             kw["to"] = o.to
+            kw["mover"] = o.mover
             if o.dh:
                 kw["dh"] = True
         add(o.start, "occ_acquire", **kw)

@@ -36,11 +36,14 @@ def test_target_reserved_before_mover_departs(demo):
     gantry_track = cfg.movers["g1"].track
     seg_prefix = gantry_track + ":"
 
-    # 每片梁在龙门吊轨上的行程段时刻
-    legs: dict[str, list[float]] = {}
+    # 每片梁**每道工序**在龙门吊轨上的行程段时刻。
+    # 必须按步名分组：龙门吊现在不止跑"存梁"这一趟（还有从胎架吊骨架那趟 hoist_cage），
+    # 把全梁的段混在一起取 min，比的就成了"本梁最早那次龙门吊出动"，
+    # 与"等存梁位"根本不是同一件事 —— 断言会假报失败。
+    legs: dict[tuple[str, str], list[float]] = {}
     for o in out.occupancy:
-        if o.resource.startswith(seg_prefix):
-            legs.setdefault(o.beam_id, []).append(o.start)
+        if o.resource.startswith(seg_prefix) and o.step is not None:
+            legs.setdefault((o.beam_id, str(o.step)), []).append(o.start)
     # 每片梁占用存梁位的区间
     beds: dict[str, list] = {}
     for o in out.occupancy:
@@ -51,7 +54,7 @@ def test_target_reserved_before_mover_departs(demo):
     for w in out.waits:
         if w.resource not in ("sto1", "sto2", "sto3", "sto4") or w.t_acquire is None:
             continue
-        seg = legs.get(w.beam_id)
+        seg = legs.get((w.beam_id, str(w.step)))
         occ = beds.get(w.beam_id)
         if not seg or not occ:
             continue

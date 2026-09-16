@@ -165,11 +165,16 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
   凡是台车要绕圈的（跑道型循环流水线），用 `ring`。**
 
 ### 3.3 move 步
-- 只允许键 `{mover, to, from, from_bound, bind, occupy}`；**不能**带
+- 只允许键 `{mover, to, to_bound, from, from_bound, bind, occupy}`；**不能**带
   `process_time/acquire/hold/release/release_at/wait_until/parallel/wait_free`；
 - `mover` = **已定义的移动体名**或**池名**，且不能与普通资源键重名；
-- `to` / `from` 必须在 mover **自己轨道的 positions** 内；`to` 为数组时，
-  **池里每台车至少要有 1 个候选落在自己轨道上**；
+- **目标位 `to` 与 `to_bound` 恰好给一个**：
+  - `to` 必须在 mover **自己轨道的 positions** 内；为数组时，
+    **池里每台车至少要有 1 个候选落在自己轨道上**；
+  - `to_bound = true`：目标 = **本梁绑定的那台移动体此刻所在**的节点（运行时才知道；
+    绑定的那台**不是**本步的 `mover`）。用在"送到台车现在停的地方"这类吊运步上。
+    要求本梁前面已有 `bind` 的步，否则运行时报错；且在 mover 轨道上的检查是**运行时**做的
+    （静态查不出来）。与 `bind` **互斥**（一个说"早先绑的那台"，一个说"现在挑一台"）。
 - `from_bound`（取件点 = 本梁**此刻所在**的那个有位置的载体：绑定的台车 / `occupy` 占住的
   存梁位/养护棚/模板位；运行时才知道，写不进配置）与 `from` **互斥**；
   **取件点运行时才知道时一律用它**（尤其是"从存梁位装车"这种——写死 `from` 会在
@@ -180,6 +185,11 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 ### 3.4 普通步
 - `hold ⊆ acquire`；`release` 里的资源必须**前面已经持有**；
 - `release_at ∈ {end, start}`，`wait_until ∈ {"", install}`；
+- `at = '<节点名>'`：**本步开始时把荷载放到这个节点上**（"骨架此刻在胎架上"）。
+  值必须是某条轨道上的节点（建引擎时静态校验，不在任何轨道上直接报错）。
+  位置**持续有效**到下一步把它搬走（`move` 步的装/卸改写它），中途不必重复声明。
+  与 `move`/`parallel`/`wait_free` 互斥。**不产生 `load_attached/detached` 事件** ——
+  那两个的语义是"换载体"，荷载在节点之间停着不是。
 - `wait_free` 步只等一个资源空闲，不能带其它字段；
 - **`acquire` 的键必须在 scenario 里注册过**，否则报"引用了未注册资源"。
 
@@ -222,7 +232,9 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 
 ```
 绑扎（一步占住胎架）      rebar_bind        acquire=['jig','rebar_crew'] hold=['jig']
-登车定线 ★关键            pallet_to_form    move={mover='pallet', to=[各线模板位], bind=true, occupy=true}
+                                           at='胎架站'   ← 声明"骨架此刻在胎架上"
+台车空车开到本线模板位     pallet_to_form    move={mover='pallet', to=[各线模板位], bind=true, occupy=true}
+龙门吊吊骨架（胎架→台车） hoist_cage        move={mover='g1', from_bound=true, to_bound=true}
 释放胎架                 release_jigs      release=['jig']
 装模/浇筑/初凝/拆模        formwork/pour/wait_initial/strip   （**不再 acquire 扁平 form**）
 拆模完成、腾模板           release_form      release_slot=true
@@ -237,6 +249,11 @@ tension_jack(4) grout_machine(5) gantry(6) storage(7)` → `resources.*`（**按
 装车 ★取件点必须写        to_truck         move={mover='g1', to=装车位, from_bound=true}
 腾存梁位                 leave_storage    release_slot=true
 ```
+> ★ `hoist_cage` 两端都写 `*_bound`，配置里**一个节点名都不用写**：取件点 = 骨架此刻在哪
+> （上一句 `at` 声明的），目标 = 本梁那台台车此刻在哪（`pallet_to_form` 刚把它开过去的模板位）。
+> 注意这条 `move` 的 `mover` 是龙门吊，**不是**绑定的那台台车。要让"胎架站"落在这条轨上，
+> 还得把该站按沿轨里程插进龙门吊轨的 `positions`（顺序即路径）。见 `TODO.md` 第 13.11 条。
+>
 > ★ `to_truck` **不写 `from_bound` 就是错的**：引擎会退回"从龙门吊当前位置出发"，
 > 而中间隔着 `wait_install`（可能几百小时，龙门吊去伺候别的梁了），
 > 于是要么从**别的存梁位**开过去（画面上梁从错误的地方被吊起）、要么根本不动（梁瞬移消失）。
