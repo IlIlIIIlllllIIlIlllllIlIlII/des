@@ -2669,7 +2669,9 @@ class TrackLayer:
 			for r in _rails:
 				_draw_rail(r as Dictionary)
 			return
-		_draw_track_polylines()  # 兼容无 rails 的 v2 旧布局
+		# 兼容无 rails 的 v2 旧布局：那类布局的 tracks 是文件里存的唯一权威（不是现算的），
+		# 只能照着它画。有 rails 的布局走上面的 _draw_rail —— tracks 是推导物，不落盘。
+		_draw_track_polylines()
 
 	func _draw_rail(r: Dictionary) -> void:
 		var ends: Array = r.get("ends", [])

@@ -8,8 +8,13 @@ extends RefCounted
 ## 返回 { "scenario": String, "process": String, "demand": String, "warnings": PackedStringArray }
 static func build(layout: YardLayout) -> Dictionary:
 	var warnings: Array = []
+	# 布局不存推导结果 —— 谁要用谁现推（rails 为空时是 no-op，见 GeneratorUtil.ensure_derived）
+	GeneratorUtil.ensure_derived(layout)
 	var sc := _build_scenario(layout, warnings)
 	var cfg := _build_runconfig(layout, warnings)
+	# 把 scenario 挂进 RunConfig：校验器里"池名与资源键冲突"那条要读 cfg.scenario.extra_resources，
+	# 不挂的话拿到的是空壳、那条校验形同虚设。
+	cfg.scenario = sc
 	warnings.append_array(GeneratorUtil.gantry_span_warnings(layout))
 	var demand := _build_demand(layout)
 	var scenario_toml := TomlWriter.write_scenario(sc, false)

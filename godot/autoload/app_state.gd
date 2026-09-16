@@ -39,6 +39,9 @@ func request_mode(mode: String) -> void:
 func hard_constraints_text() -> String:
 	if current_layout == null:
 		return ""
+	# 布局不存推导结果 —— 这里现推，下面的 tracks/movers 才有真实数据源（rails 为空时 no-op）。
+	# 输出形状一字不改；调用点由 M3 的 PromptBuilder 接（本切片不接）。
+	GeneratorUtil.ensure_derived(current_layout)
 	var lines: PackedStringArray = []
 	lines.append("## 布局硬约束（禁止改动）")
 	# 轨道（v2 多轨道）

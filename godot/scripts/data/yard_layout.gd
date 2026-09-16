@@ -66,26 +66,31 @@ func to_dict() -> Dictionary:
 	var st: Array = []
 	for s in stations:
 		st.append((s as StationDef).to_dict())
-	var tk: Array = []
-	for t in tracks:
-		tk.append((t as Dictionary).duplicate(true))
-	var mv: Array = []
-	for m in movers:
-		mv.append((m as Dictionary).duplicate(true))
 	var dm: Array = []
 	for dr in demand:
 		dm.append((dr as DemandRow).to_dict())
-	return {
+	var d := {
 		"version": SCHEMA_VERSION,
 		"name": name,
 		"stations": st,
 		"rails": rails.duplicate(true),
-		"tracks": tk,
-		"movers": mv,
-		"mover_pools": mover_pools.duplicate(true),
 		"demand": dm,
 		"process_brief": process_brief,
 	}
+	# 有 rails ⇒ tracks/movers/mover_pools 一律**现算**（GeneratorUtil.ensure_derived），不落盘：
+	# 存下来只会变成一份会过期的副本。v2 的这三个键已废弃，读到即忽略（版本守卫仍认 1|2，不升版）。
+	# **无 rails ⇒ 照旧落盘**：v1 的 ring 迁移与老 v2 布局只有这一份权威，丢了就真没了。
+	if rails.is_empty():
+		var tk: Array = []
+		for t in tracks:
+			tk.append((t as Dictionary).duplicate(true))
+		var mv: Array = []
+		for m in movers:
+			mv.append((m as Dictionary).duplicate(true))
+		d["tracks"] = tk
+		d["movers"] = mv
+		d["mover_pools"] = mover_pools.duplicate(true)
+	return d
 
 
 static func from_dict(d: Dictionary) -> YardLayout:
@@ -160,6 +165,12 @@ static func from_dict(d: Dictionary) -> YardLayout:
 				"edges": (rd.get("edges", {}) as Dictionary).duplicate(true),
 			})
 	l.process_brief = str(d.get("process_brief", ""))
+	# 有 rails ⇒ 推导结果一律现算，文件里带的那份（老版本写的）读到就丢，免得它变成会过期的副本。
+	# 无 rails 则保留：那是 v1 ring 迁移与老 v2 布局唯一的权威。
+	if not l.rails.is_empty():
+		l.tracks.clear()
+		l.movers.clear()
+		l.mover_pools.clear()
 	return l
 
 

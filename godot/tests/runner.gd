@@ -113,7 +113,54 @@ func _check_layout_io() -> void:
 		_expect(loaded.name == "demo_t", "LayoutIO name roundtrip")
 		_expect(loaded.stations.size() == 1, "LayoutIO stations count")
 		_expect(loaded.stations[0].pos_px == Vector2(100, 80), "LayoutIO pos roundtrip")
-		_expect(loaded.tracks.size() == 1, "LayoutIO tracks count")
-		_expect(float(((loaded.tracks[0] as Dictionary)["edges"]["bed-truck"])) == 200.0, "LayoutIO edges roundtrip")
-		_expect(loaded.movers.size() == 1, "LayoutIO movers roundtrip")
 		_expect(loaded.demand.size() == 1, "LayoutIO demand roundtrip")
+		# **无 rails 的布局**：tracks/movers 是文件里唯一的权威，必须原样留下（丢了就真没了）
+		_expect(loaded.tracks.size() == 1, "无 rails：tracks 保留（实际 %d）" % loaded.tracks.size())
+		_expect(float(((loaded.tracks[0] as Dictionary)["edges"]["bed-truck"])) == 200.0, "LayoutIO edges roundtrip")
+		_expect(loaded.movers.size() == 1, "无 rails：movers 保留（实际 %d）" % loaded.movers.size())
+	_check_layout_io_rails()
+
+
+## **有 rails 的布局**：tracks/movers/mover_pools 一律现算（GeneratorUtil.ensure_derived），
+## 既不落盘、读回时也丢掉文件里那份 —— 免得它变成会过期的副本。
+func _check_layout_io_rails() -> void:
+	var l := YardLayout.new()
+	l.name = "rails_t"
+	l.scale_m_per_px = 1.0 / 12.0
+	l.rails.append({"id": "gan", "kind": "gantry", "gauge_m": 3.0, "ends": [[0.0, 480.0], [3000.0, 480.0]]})
+	# 两个存梁台座（同在 x=2280、靠 y 错开）—— 推导出一条 path 轨的龙门吊轨至少要有 2 个节点
+	for pair in [["sto1", 300.0], ["sto2", 420.0]]:
+		var s1 := StationDef.new()
+		s1.id = str(pair[0])
+		s1.type = "storage"
+		s1.pos_px = Vector2(2280, float(pair[1]))
+		l.stations.append(s1)
+	# 故意塞进一份"文件里的"推导结果：load 后必须被丢掉、现算出的才是权威
+	l.tracks.append({"id": "stale", "kind": "ring", "order": ["sto1", "sto2"], "edges": {"sto1-sto2": 1.0}})
+	l.movers.append({"id": "stale_g", "kind": "gantry", "track": "stale", "start": "sto1"})
+	var dr := DemandRow.new()
+	dr.beam_type = "B32"
+	dr.qty = 1
+	l.demand.append(dr)
+
+	var d := l.to_dict()
+	for k in ["tracks", "movers", "mover_pools"]:
+		_expect(not d.has(k), "有 rails：to_dict() 不含 %s" % k)
+
+	var path := "user://tmp_m0_rails.json"
+	var err := LayoutIO.save(path, l)
+	_expect(err == OK, "LayoutIO save(rails) err=%s" % str(err))
+	var loaded := LayoutIO.load(path)
+	_expect(loaded != null, "LayoutIO load(rails) not null")
+	if loaded == null:
+		return
+	_expect(loaded.rails.size() == 1, "有 rails：rails 保住（实际 %d）" % loaded.rails.size())
+	_expect(loaded.stations.size() == 2, "有 rails：stations 保住（实际 %d）" % loaded.stations.size())
+	_expect(loaded.demand.size() == 1, "有 rails：demand 保住")
+	_expect(loaded.tracks.is_empty(), "有 rails：tracks 不落盘（实际 %d）" % loaded.tracks.size())
+	_expect(loaded.movers.is_empty(), "有 rails：movers 不落盘（实际 %d）" % loaded.movers.size())
+	_expect(loaded.mover_pools.is_empty(), "有 rails：mover_pools 不落盘")
+	# 现算的才是权威：无跑道角色 → 折返闭环分支，龙门吊轨 id = "gan_loop"；文件里那条 "stale" 不许复活
+	GeneratorUtil.ensure_derived(loaded)
+	_expect(loaded.tracks.size() == 1 and str((loaded.tracks[0] as Dictionary)["id"]) == "gan_loop",
+		"有 rails：ensure_derived 现算出 gan_loop（实际 %s）" % str(loaded.tracks))

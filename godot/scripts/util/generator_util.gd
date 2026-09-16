@@ -99,6 +99,15 @@ static func _angular_sort_ids(layout: YardLayout, exclude: Array) -> Array:
 	return out
 
 
+## "每次现算"的唯一入口：布局**不存**推导出来的 tracks/movers/pools，谁要用谁现推。
+## rails 为空（v1 ring / 老 v2）一律 no-op —— 那些 track 是它们唯一的权威，
+## 推一次就真没了（`build_tracks_from_rails` 开头会 clear()）。
+static func ensure_derived(layout: YardLayout) -> void:
+	if layout == null or layout.rails.is_empty():
+		return
+	build_tracks_from_rails(layout)
+
+
 ## v3：由直线轨（rails）推导 DES 轨（每轨=折返闭环），并派生 movers 与移动体池。
 ## 台车轨：节点 = 挂在该轨上的站（模板/养护棚…，沿 offset）；可挂 移动台座/模板/养护棚。
 ## 龙门吊轨：节点 = 所服务站点（存梁台座/装车台/模板/养护棚/钢筋）投影到轨上的点；
@@ -108,7 +117,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 	if has_raceway_roles(layout):
 		_build_raceway(layout)
 		return
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs"]
 	layout.tracks.clear()
 	layout.movers.clear()
 	layout.mover_pools.clear()
@@ -120,10 +129,9 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var dir := (p1 - p0).normalized()
-		var rail_len_px := p0.distance_to(p1)
 		var rid := str(rd.get("id", "rail"))
 		var kind := str(rd.get("kind", "pallet"))
-		var entries: Array = []  # [{id, offs(米)}]
+		var entries: Array = []  # [{id, frame(沿轨里程/横向, px), pos(世界 px)}]
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
 			if kind == "pallet":
@@ -131,7 +139,10 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 				if sd.rail != rid:
 					continue
 				sd.pos_px = p0 + dir * (sd.offset_m / layout.scale_m_per_px)
-				entries.append({"id": sd.id, "offs": sd.offset_m})
+				# 台车轨上的站横向恒 0，frame 退化成"沿轨里程(px)"
+				entries.append({"id": sd.id,
+					"frame": Vector2(sd.offset_m / maxf(layout.scale_m_per_px, 1e-3), 0.0),
+					"pos": sd.pos_px})
 			else:
 				# 龙门吊轨：只允许龙门吊挂载；其余资源在场内自由/矩阵布置，
 				# 这里仅"投影到轨"生成龙门吊停靠节点（不改变资源位置）
@@ -141,9 +152,9 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 					continue  # 其它资源不允许挂龙门吊轨
 				if sd.type not in SERVED:
 					continue
-				var t := clampf((sd.pos_px - p0).dot(dir) / max(rail_len_px, 1e-6), 0.0, 1.0)
-				entries.append({"id": sd.id, "offs": t * rail_len_px * layout.scale_m_per_px})
-		entries.sort_custom(func(a, b): return float(a["offs"]) < float(b["offs"]))
+				var rf := _rail_frame(sd, layout, p0, dir)
+				entries.append({"id": sd.id, "frame": rf["frame"], "pos": rf["pos"]})
+		entries.sort_custom(_frame_before)
 		if entries.size() < 2:
 			continue
 		var fwd: Array = []
@@ -156,7 +167,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 			positions.append(str(fwd[i]))
 			if i > 0:
 				edges["%s-%s" % [str(fwd[i - 1]), str(fwd[i])]] = \
-					absf(float(entries[i]["offs"]) - float(entries[i - 1]["offs"]))
+					_l1_edge_m(entries[i - 1]["pos"], entries[i]["pos"], layout.scale_m_per_px)
 		var last := str(fwd[fwd.size() - 1])
 		positions.append(last + "_r")
 		edges["%s-%s" % [last, last + "_r"]] = 1.0  # 末端换向台
@@ -165,7 +176,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 			var b := str(fwd[i]) + "_r"
 			positions.append(b)
 			edges["%s-%s" % [a, b]] = \
-				absf(float(entries[i + 1]["offs"]) - float(entries[i]["offs"]))
+				_l1_edge_m(entries[i]["pos"], entries[i + 1]["pos"], layout.scale_m_per_px)
 		var first := str(fwd[0])
 		edges["%s-%s" % [first + "_r", first]] = 1.0  # 首端换向台
 		layout.tracks.append({"id": rid + "_loop", "kind": "ring", "order": positions, "edges": edges})
@@ -360,6 +371,39 @@ static func _edge_len_m(layout: YardLayout, rp: RailPath, a: String, b: String, 
 	return maxf(_station_pos(layout, a).distance_to(_station_pos(layout, b)) * layout.scale_m_per_px, 0.01)
 
 
+## 站点在龙门吊轨坐标系里的位置：x = 沿轨里程(px)，y = **带符号**横向(px)；pos = 它的世界像素位置。
+## 位置一律取 `RailPath.station_pos`（挂轨站按 rail + offset_m 现算；自由站用自己的 pos_px），
+## **不取 sd.pos_px** —— 挂在返回线上的站（如 raceway_gantry 的 rtc）pos_px 从来没被派生过、恒为 (0,0)，
+## 会被投影到轨头第 0 米处。
+## **不做 clamp**：轨外工位就是轨外，夹回轨端等于把真实距离丢掉（后端按真实距离计费）。
+static func _rail_frame(sd: StationDef, layout: YardLayout, p0: Vector2, dir: Vector2) -> Dictionary:
+	var pos := RailPath.station_pos(sd, layout)
+	var d := pos - p0
+	return {"frame": Vector2(d.dot(dir), d.dot(dir.orthogonal())), "pos": pos}
+
+
+## 龙门吊轨节点排序：主键**沿轨里程升序**，次键**带符号横向降序**。
+## 同里程的工位只靠横向区分（raceway_demo 的 sto1..4 同在 x=2280、靠 y 错开 10 m）：
+## 用 `absf` 会把它们排乱，横向用升序会得到 sto4,sto3,sto2,sto1。
+## 水平轨上"横向降序"就等价于"同一里程时画面从上到下（y 递增）"。
+static func _frame_before(a: Variant, b: Variant) -> bool:
+	var fa: Vector2 = (a as Dictionary)["frame"]
+	var fb: Vector2 = (b as Dictionary)["frame"]
+	if absf(fa.x - fb.x) > 1e-6:
+		return fa.x < fb.x
+	return fa.y > fb.y
+
+
+## 龙门吊轨的边长口径 = L1（|Δx| + |Δy|，取**世界像素**坐标再乘米/像素）。
+## **不能用 `_edge_len_m`**：那条口径把"吊具横摆"建模成"轨上投影顶点 ↔ 工位顶点"的边
+## （rail_path.gd 的 hoists 段），两侧工位同在钢轨一侧时会算成 |Δ沿轨| + 距轨和
+## （实测 f2f-f3f 会从 20.0 变 30.0、f3f-jigs 从 23.21 变 53.21）。
+## 台车环仍走 `_edge_len_m` —— 两条口径各有各的权威，不强行统一。
+## 下限 0.01 m 同时满足后端 `> 0` 与前端 validate_runconfig 的 `len <= 0`。
+static func _l1_edge_m(a: Vector2, b: Vector2, scale: float) -> float:
+	return maxf((absf(a.x - b.x) + absf(a.y - b.y)) * scale, 0.01)
+
+
 static func _build_raceway(layout: YardLayout) -> void:
 	# **每条前进线各自成一条闭环**：本线各站 → 线尾（横移轨）→ 返回线 → 线头（横移轨）→ 回起点。
 	# 曾经把 N 条线折叠成一条环，结果每台台座每圈都要穿过**别的线**（空车经过）——
@@ -432,7 +476,7 @@ static func _build_raceway(layout: YardLayout) -> void:
 
 
 static func _build_non_pallet_rings(layout: YardLayout) -> void:
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs"]
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "gantry":
@@ -443,9 +487,8 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var dir := (p1 - p0).normalized()
-		var rail_len_px := p0.distance_to(p1)
 		var rid := str(rd.get("id", "rail"))
-		var entries: Array = []
+		var entries: Array = []  # [{id, frame(沿轨里程/横向, px), pos(世界 px)}]
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
 			if sd.rail == rid and sd.type == "mover":
@@ -454,15 +497,12 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 				continue
 			if sd.type not in SERVED:
 				continue
-			var t := clampf((sd.pos_px - p0).dot(dir) / max(rail_len_px, 1e-6), 0.0, 1.0)
-			entries.append({"id": sd.id, "offs": t * rail_len_px * layout.scale_m_per_px})
-		entries.sort_custom(func(a, b): return float(a["offs"]) < float(b["offs"]))
-		# 多条线同型工位投影到同一 offset → 去重，避免零长边
-		var dedup: Array = []
-		for e in entries:
-			if dedup.is_empty() or absf(float(e["offs"]) - float((dedup[dedup.size() - 1] as Dictionary)["offs"])) > 1e-6:
-				dedup.append(e)
-		entries = dedup
+			var rf := _rail_frame(sd, layout, p0, dir)
+			entries.append({"id": sd.id, "frame": rf["frame"], "pos": rf["pos"]})
+		# **不做"同里程去重"**：4 个存梁台座同在 x=2280、靠 y 错开 10 m，是真实工况。
+		# 旧代码按 offset 去重把它们塌成一个节点（sto2/3/4 消失），后端照样 exit 0 ——
+		# 结果是 8 片梁全挤 sto1、4/8 片晚架。合并节点正是 bug 本身。
+		entries.sort_custom(_frame_before)
 		if entries.size() < 2:
 			continue
 		var positions: Array = []
@@ -475,7 +515,7 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 			positions.append(str(entries[i]["id"]))
 			if i > 0:
 				edg["%s-%s" % [str(entries[i - 1]["id"]), str(entries[i]["id"])]] = \
-					maxf(absf(float(entries[i]["offs"]) - float(entries[i - 1]["offs"])), 0.01)
+					_l1_edge_m(entries[i - 1]["pos"], entries[i]["pos"], layout.scale_m_per_px)
 		var first := str(entries[0]["id"])
 		layout.tracks.append({"id": rid + "_line", "kind": "path", "order": positions, "edges": edg})
 		for sd1 in layout.stations:
@@ -508,12 +548,6 @@ static func _rail_stations_by_offset(layout: YardLayout, rid: String) -> Array:
 			out.append(sd)
 		out.sort_custom(func(a, b): return (a as StationDef).offset_m < (b as StationDef).offset_m)
 	return out
-
-
-static func _offdiff(onrail: Array, i: int, j: int) -> float:
-	var a := onrail[i] as StationDef
-	var b := onrail[j] as StationDef
-	return absf(a.offset_m - b.offset_m)
 
 
 static func _station_pos(layout: YardLayout, id: String) -> Vector2:
