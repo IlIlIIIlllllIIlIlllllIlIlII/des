@@ -164,6 +164,19 @@ static func write_process(cfg: RunConfig) -> String:
 	return "\n".join(PackedStringArray(parts))
 
 
+## "程序补的那三节"（轨道 / 移动体 / 移动体池）的文本。
+##
+## M3 的拼装管线要在**AI 的工序链**后面接上这三节（AI 不写它们）。
+## **必须与 `write_process` 用同一段代码** —— 另写一份，两条路（走 AI / 走兜底）
+## 产出的轨道与移动体就会漂开，而"轨道对不上"要到真跑仿真时才看得出来。
+static func write_program_sections(cfg: RunConfig) -> String:
+	var parts: Array = []
+	parts.append_array(_tracks_lines(cfg.tracks))
+	parts.append_array(_movers_lines(cfg.movers))
+	parts.append_array(_mover_pools_lines(cfg.mover_pools))
+	return "\n".join(PackedStringArray(parts))
+
+
 static func _mover_pools_lines(pools: Dictionary) -> Array:
 	if pools.is_empty():
 		return []

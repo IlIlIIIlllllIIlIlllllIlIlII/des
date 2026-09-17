@@ -9,6 +9,9 @@
 > 细节与理由见 **§13** —— 读 §5~§9 之前先读它，否则会照着已被推翻的设计做。
 > 一句话：`scenario.toml` / `demand.toml` 由程序生成，`process.toml` 里的
 > `[tracks]` / `[movers]` / `[mover_pools]` 也由程序拼；**AI 只交 `[[routes]]` + `[[parallel]]`**。
+>
+> **⚠ 2026-09-17 UI 推迟（用户决定）：先把「逻辑核」做完，界面留到统一 UI 规划。**
+> 细节见 **§15** —— 它改掉了 §5 的 Step 1/7 与执行顺序。
 
 ---
 
@@ -561,3 +564,122 @@ AI 的工序链文本（[[routes]] + [[parallel]]）
 **跑法**（供复现）：`results/m3_probe/gen/` 是程序那半（`gen_fallback.gd` 产出）；
 每份 AI 输出取其 `[[routes]]` 段 + `gen/process.toml` 里 `[tracks.]` 起的那半拼成完整 process.toml，
 再喂 `RunConfig.from_toml_split` + `SimulationEngine` + `python -m beamyard.main run`。
+
+---
+
+## 15. UI 推迟：先做「逻辑核」，界面留到统一 UI 规划（2026-09-17 用户决定）
+
+**决定**：M3 的**界面部分暂不做**，先把整个项目**跑通**；之后对前端 UI 做一次**统一规划**
+（布局编辑器 / 生成对话框 / 设置页 / 回放 四块一起定风格与信息架构）。
+
+**理由**：M3 的价值在**闭环跑通**（对话 → 出工序链 → 拼装 → 解析闸 → 试运行 → 落盘），
+不在界面。现在按"能看"的标准做一版界面，等统一规划时大概率要重做。
+
+### 15.1 拆两层
+
+| | 内容 | 现在做吗 |
+|---|---|---|
+| **逻辑核** | `KeyStore` 的**字段与读写**、`ProviderPresets`、方言层（`ChatClient` 两家）、传输（`ChatJob`）、`PromptBuilder`、拼装 + 节级闸、`RunJob` + 解析闸、**对话闭环状态机**（`GenerateSession`：历史裁剪 / 修订消息 / 一键修复消息构造 / staging 写入 / 落盘与溯源） | ✅ **现在做** |
+| **外壳** | `SettingsDialog`、`GenerateDialog` 的**界面部分**（左右栏、气泡、按钮、结果面板、方案级控件） |  **推迟** |
+
+**关键**：原 Step 7 里的**非界面逻辑**要**先抽出来**（`GenerateSession` 之类），
+别把它写进 `_ready()` 里 —— 否则将来套界面时逻辑和界面绑死，等于重做。
+
+### 15.2 执行顺序（改掉 §5 的 1→9）
+
+| 新序 | 做什么 | 依赖 |
+|---|---|---|
+| **A** | `KeyStore` 字段改造 + `ProviderPresets`（**不含设置页**） | — |
+| **B** | 方言层两家 + `tests/test_chat_clients.gd`（纯函数，无网可测） | — |
+| **C** | 传输 `ChatJob`（`HTTPClient`+`Thread`）+ `Jobs` 补 `join()` | B |
+| **D** | `PromptBuilder`（schema + 硬约束 + 禁止节） | — |
+| **E** | 拼装 + 节级闸（AI 的 routes + 程序的 tracks/movers） | — |
+| **F** | `RunJob` + 解析闸（判据 = exit 0 且 report.txt 且 trace v5） | — |
+| **G** | **对话闭环状态机**（`GenerateSession`）：多轮历史、修订消息、一键修复、staging、落盘+溯源 | B/C/D/E/F |
+| **H** | **headless 验收脚本**：一条命令跑完 A~G 的端到端 | G |
+| **I** | UI（设置页 + 生成对话框）—— **合并进统一 UI 规划那一轮** | — |
+
+### 15.3 验收怎么变（**这一步现在就要想清楚**）
+
+没有界面，端到端靠 **headless 驱动脚本**（沿用 `tests/gen_fallback.gd` 的形态）：
+读一个 JSON 任务描述（布局路径 / 工艺描述 / provider / 模型）→ 跑一轮生成 → 拼装 →
+解析闸 → 试运行 → 打印结果（含 `PARSE_OK` / exit code / makespan / trace 版本）→ 落盘。
+
+这样 §5/§7 那两条"端到端人工验收"**不需要界面也能做**，且能进 `tests/` 变成回归。
+
+### 15.4 现在就要守住的约束（**便宜在现在、贵在以后**）
+
+**逻辑核必须把"状态"暴露成可读的**（信号 / 状态字段 / 回调），别把状态只体现在控件上。将来界面要显示的是：
+进度（在第几轮 / 在等哪个请求）、取消、错误分类（DNS/TLS/401/404/429/超时）、
+用量（token 与缓存命中）、试运行各阶段。**现在顺手给出这些字段几乎零成本；
+等界面要用了再从一堆 `print` 里往外抠，就是重做。**
+
+同一条约束的另一种说法（本仓库老规矩）：**界面只负责"调用逻辑 + 显示状态"，
+不负责"判断"**。凡是 `if 退出码 == 0` 之类的判断，都该在逻辑核里，由逻辑核给出结论。
+---
+
+## 16. 开工前按官方文档核对的结果（2026-09-17）
+
+§5 那节写死了 Anthropic 的参数，**其中几处是过期的**。开工时用 `claude-api` skill 逐条核对，
+以下是**代码现在真正在用的值**（`ProviderPresets` / `AnthropicClient` 里有同样一份注释）。
+
+| 项 | §5 里写的 / 凭记忆会写错 | **核对后的实际值** | 写错的后果 |
+|---|---|---|---|
+| `thinking` | `{"type":"enabled","budget_tokens":N}` | `{"type":"adaptive"}` | **400**（`budget_tokens` 在 4.6+ 已退场） |
+| `effort` | low/medium/high | **low/medium/high/`xhigh`/`max`**；默认 `high`（不发=high）；写在 `output_config` 里 | 漏掉 xhigh/max = 少了两个真正有用的档 |
+| 采样参数 | 可传 | `temperature`/`top_p`/`top_k` 在 4.6+ **一律 400** | 400 |
+| `stop_reason` | — | `end_turn`/`stop_sequence`→ok；`max_tokens`/`model_context_window_exceeded`→truncated；`refusal`→refused；其余→other | 漏 `refusal` = 把拒绝当成功 |
+| `usage` | — | `cache_read_input_tokens` / `cache_creation_input_tokens`（**两个数分开报**） | 分不清"没缓存"和"断点没生效" |
+| 缓存最小前缀 | — | Opus 4.8 = **4096 token**；短于此**静默不缓存**（无报错，`cache_creation` 恒 0） | 以为缓存生效了，其实一直在全价重算 |
+| `max_tokens` | 通用一个数 | **每家一个数**：DeepSeek 8192 / Anthropic 16000；非流式 >16000 易撞 HTTP 超时 | 给 DeepSeek 发 16000 = 被拒 |
+| 模型 ID | `claude-opus-4-8` ✅ | Opus 4.8 / Sonnet 5 / Haiku 4.5 / Fable 5 均可用 | — |
+
+**落进代码的两条**：
+1. `ProviderPresets.PRESETS` 每家多两个字段：`max_tokens`（厂商上限）、`max_tokens_field`（字段名）；
+   `KeyStore.effective_max_tokens() = min(用户的全局值, 厂商上限)` —— 判断在逻辑核里，界面只显示结果。
+2. **能力矩阵由 `ChatClient.supports_*()` 回答，调用点按能力分支，不按厂商名分支。**
+
+---
+
+## 17. 执行结果（2026-09-17 当天）：A~H 全部完成，I（UI）推迟
+
+| 步 | 状态 | 落在哪 |
+|---|---|---|
+| **A** KeyStore + ProviderPresets | ✅ | `autoload/key_store.gd`（v2 / 按 provider 分档）、`scripts/claude/provider_presets.gd` |
+| **B** 方言层两家 | ✅ | `chat_client.gd` / `anthropic_client.gd` / `openai_compat_client.gd` + `tests/test_chat_clients.gd` |
+| **C** 传输 | ✅ | `scripts/net/chat_job.gd` + `Jobs.join()` + `tests/test_chat_job.gd` |
+| **D** PromptBuilder | ✅ | `scripts/claude/prompt_builder.gd` + `tests/test_prompt_builder.gd` |
+| **E** 拼装 + 节级闸 | ✅ | `fence_extract.gd` / `section_gate.gd` / `chain_assembly.gd` + `tests/test_assembly.gd` |
+| **F** RunJob + 解析闸 | ✅ | `scripts/sim/run_job.gd` / `parse_gate.gd` + `tests/test_run_gate.gd` |
+| **G** GenerateSession | ✅ | `scripts/claude/generate_session.gd` |
+| **H** headless 端到端 | ✅ | `tests/test_generate_session.gd` |
+| **I** UI | ⏸ **推迟** | 并进统一 UI 规划那一轮 |
+
+**全量回归**：前端 24 个 `--script` 测试逐个跑（加超时）全 `OK`；
+后端 `pytest tests -q` → **227 passed**。
+
+### 17.1 实施期间改掉的计划假设（**以 §16 的核对表为准**）
+
+- `effort` 五档（计划只写三档）；`thinking` 只能 `adaptive`；
+- **每家一个 `max_tokens` 上限**（DeepSeek 8192 / Anthropic 16000）——
+  计划的"一个通用 max_tokens"会把 DeepSeek 撑爆；
+- 计划 Step 1 的"anthropic 空 key 拒绝保存"**收窄**成"只在结构不合法时拒写"：
+  照原话做会让"只想改 python_path"的用户被一个无关字段卡住。能不能发请求由
+  `is_connected()` / `GenerateSession.start()` 拦，那才是它该拦的地方。
+
+### 17.2 实施期间发现的**环境事实**（写下来，免得下次再摸一遍）
+
+1. **网络完成事件要靠主循环推**：在 `SceneTree._init()` 里干等 `OS.delay_msec`，
+   `HTTPClient` 会**永远停在 CONNECTING**。所以所有涉及网络的测试都必须由 `_process` 驱动。
+2. `127.0.0.1:1` **不是**"连接被拒"—— 实测是被防火墙**丢包**（永远 CONNECTING）。
+   所以"连不上"那条改用一个**会回话的本机假服务器**（`tests/mock_http.gd`）来验。
+3. `OS.execute(read_stderr=true)` 把 stderr **并进同一个输出数组**，拆不出来。
+   `RunJob` 因此不假装能分，只给一份原文 —— 判据本来也不看它（看退出码 + 产物 + trace 版本）。
+
+### 17.3 明确**没做**的（不是漏，是排除在范围外）
+
+- **界面**（设置页 / 生成对话框）—— 见 §15。
+- **流式输出** —— v1 一次性返回（`PLAN_m3.md` §8 已写明不做）。
+- `KeyStore.proxy` 存下来了但**没接进 `connect_to_host`**（`HTTPClient.set_http_proxy` 还没用上）。
+- 自签证书的端点：`ChatJob._tls()` 用的是 `TLSOptions.client()`（**校验证书**），
+  自签证书过不去 —— 这是**有意的**，宁可拒也不能用 `client_unsafe()`。

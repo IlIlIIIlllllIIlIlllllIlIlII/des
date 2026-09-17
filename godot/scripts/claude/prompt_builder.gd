@@ -1,0 +1,253 @@
+class_name PromptBuilder
+extends RefCounted
+## 提示词的拼装。**全是静态函数，显式收参数** —— 不碰 `AppState`、不碰 `KeyStore`。
+##
+## 为什么不碰 autoload：① 这样它能无网单测（`tests/test_prompt_builder.gd`）；
+## ② 更重要的 —— 布局约束只能有**一个来源**。它由调用方从
+## `AppState.hard_constraints_text()` 取来传进来，而那一份又是从 `ConfigFallback` 取的。
+## 在这里"顺手再算一份"就等于造了第二份会漂开的副本（见 `TODO.md` 第 17 条的不返工前提）。
+##
+## **两段 system，不是一段**：
+##   [0] schema（`resources/docs/config_schema.md`）—— 恒定，跟方案无关；
+##   [1] 布局硬约束 —— 换个布局就变。
+## 分开是为了缓存：改了布局只失效第 1 段，第 0 段（大头）还在缓存里。
+## 顺序**不能反** —— 提示缓存是前缀匹配，易变的放前面会让后面那段的缓存每次都失效。
+
+const SCHEMA_PATH := "res://resources/docs/config_schema.md"
+
+## 出不了提示词的状态（空串 = 可以出）。**判断在逻辑核里**，界面只显示这句话。
+const BLOCK_NONE := ""
+const BLOCK_NO_SCHEMA := "no_schema"
+const BLOCK_NO_LAYOUT := "no_layout"
+
+## 发送前的体积红线（**字符数，不是 token 数**）。
+## GDScript 里没有分词器，所以这是个**粗估**；取一个明显保守的值，宁可早拒不可晚拒。
+## 超线一律**明确拒绝发送**，绝不静默截断 —— 截断了一轮对话，模型看到的是半截工艺，
+## 而用户以为它看到了全部。
+const MAX_CHARS := 120000
+
+
+# ------------------------------------------------------------------ 就绪检查
+
+static func schema_text() -> String:
+	if not FileAccess.file_exists(SCHEMA_PATH):
+		return ""
+	var f := FileAccess.open(SCHEMA_PATH, FileAccess.READ)
+	if f == null:
+		return ""
+	return f.get_as_text()
+
+
+## 出不了提示词的**原因**（空串 = 可以出）。
+## `constraints` 就是 `AppState.hard_constraints_text()` 的产物 —— 布局没打开时它是空串。
+static func blocking_reason(constraints: String) -> String:
+	if schema_text().strip_edges() == "":
+		return BLOCK_NO_SCHEMA
+	if constraints.strip_edges() == "":
+		return BLOCK_NO_LAYOUT
+	return BLOCK_NONE
+
+
+## 阻塞原因 → 给人看的一句话。**别让模型在不知道节点名的情况下写 process.toml** ——
+## 它只会现编名字，而编出来的名字要到后端解析时才会炸。
+static func blocking_message(reason: String) -> String:
+	match reason:
+		BLOCK_NO_SCHEMA:
+			return "找不到 schema 文件：%s（安装不完整）" % SCHEMA_PATH
+		BLOCK_NO_LAYOUT:
+			return "还没有打开布局方案，出不了提示词 —— 请先在布局编辑器里保存一个方案。"
+		_:
+			return ""
+
+
+# ------------------------------------------------------------------ 布局硬约束
+
+## 布局派生硬约束的文本摘要（提示词第 1 段）。
+##
+## **这一段原先住在 `AppState` 里。** 搬到这儿是为了让逻辑核**能在 headless 下被驱动** ——
+## `--script` 模式下 autoload 不实例化，`GenerateSession` 拿不到 `AppState`，
+## 整个对话闭环就没法自动验。搬完 `AppState.hard_constraints_text()` 只剩一行转发。
+##
+## 内容一个字节没改，三块都在：**资源数量 / 移动体池 / 站点 id↔类型** ——
+## 缺了它们工序链根本写不出来（没有池，台车流水线无从下笔；没有站点类型，
+## 不知道 `f1f`/`cure2`/`sto3` 哪个是模板位；没有数量，scenario 只能瞎编）。
+##
+## 数量**只能从 `ConfigFallback` 取**（与落盘同源），另算一份就会漂开。见 TODO 第 17 条。
+static func layout_constraints(layout: YardLayout) -> String:
+	if layout == null:
+		return ""
+	GeneratorUtil.ensure_derived(layout)
+	var lines := PackedStringArray()
+	lines.append("## 布局硬约束（禁止改动）")
+	lines.append("## 工序可用的资源键（数量照抄；**列出顺序 = 全局锁序**，acquire 按此递增）")
+	lines.append("# 每行格式：键 = 数量   # 中文名（括号里是它的用途，链里该用上的别漏）")
+	var sc := ConfigFallback.scenario_params(layout)
+	var caps := sc.build_resource_capacities()   # 键序 = 全局锁序
+	# 按位建模的工位：资源键 == 站点 id。用它判"这个键是不是地点"，用途说明就能按规则给。
+	var site_ids := {}
+	for s in layout.stations:
+		site_ids[(s as StationDef).id] = true
+	for k in caps:
+		var key := str(k)
+		var label := str(sc.resource_labels.get(key, ""))
+		var tip := _resource_tip(key, site_ids.has(key))
+		if label == "" and tip == "":
+			lines.append("%s = %s" % [key, str(int(caps[key]))])
+		elif tip == "":
+			lines.append("%s = %s   # %s" % [key, str(int(caps[key])), label])
+		else:
+			lines.append("%s = %s   # %s ← %s" % [key, str(int(caps[key])),
+				label if label != "" else key, tip])
+	for t in layout.tracks:
+		var td := t as Dictionary
+		var order: Array = td.get("order", [])
+		if order.is_empty():
+			continue
+		lines.append("轨道 %s positions = %s" % [str(td.get("id", "")), str(order)])
+		var edges: Dictionary = td.get("edges", {})
+		for pair in edges:
+			lines.append("edges.%s = %s (米)" % [pair, _fmt_num(edges[pair])])
+	for m in layout.movers:
+		var mm := m as Dictionary
+		lines.append("mover %s: track=%s start=%s speed_mps=%s" % [
+			str(mm.get("id", "")), str(mm.get("track", "")),
+			str(mm.get("start", "")), str(mm.get("speed_mps", 0.5))])
+	for pname in layout.mover_pools:
+		lines.append("mover_pools.%s = %s" % [str(pname), str(layout.mover_pools[pname])])
+	var by_type := {}
+	for s in layout.stations:
+		var sd := s as StationDef
+		if not by_type.has(sd.type):
+			by_type[sd.type] = []
+		(by_type[sd.type] as Array).append(sd.id)
+	var types: Array = by_type.keys()
+	types.sort()
+	lines.append("## 站点（id → 类型；工序里 occupy/位置名用的是这些 id）")
+	for ty in types:
+		lines.append("  %s: %s" % [str(ty), ", ".join(PackedStringArray(by_type[ty]))])
+	for dr in layout.demand:
+		var row := dr as DemandRow
+		var extra := ""
+		if row.beam_id != "":
+			extra = " beam_id=%s" % row.beam_id
+		lines.append("demand: beam_type=%s qty=%s release_time_h=%s due_h=%s install_h=%s%s" % [
+			row.beam_type, row.qty, _fmt_num(row.release_time),
+			_fmt_opt(row.due_h), _fmt_opt(row.install_h), extra])
+	lines.append("只能使用以上数值；不得增加、删除或变更任何一项。")
+	return "\n".join(lines)
+
+
+## 资源键的"用途"补充。**光给数量不够**：实测（2026-09-17，DeepSeek）端头横移台车
+## 在约束里只出现为一个数字 `xfer_car_head = 1`，模型整条工序链**一次都没占用它** ——
+## 因为"这台设备是干嘛的、什么时候该占"没写出来。给数量不给用途，等于没给。
+##
+## **按规则生成，不逐个手写**：`is_site` 由调用方算出（资源键 == 站点 id ⇒ 按位建模的工位）。
+## 这样新增工位类站型时**自动带上说明**；只有真正新的一类资源才需要在这里补一条 ——
+## 否则这里就是又一份"会过期的手写副本"（本仓库最贵的那种 bug，见 TODO 第 19 条）。
+static func _resource_tip(key: String, is_site: bool) -> String:
+	if is_site:
+		return "工位：用 `occupy` 占住本线的这一个，**链里必须有步骤占用它**"
+	if key.begins_with("xfer_car_"):
+		return "端头换向设备（台车换线时占用）：**链里必须有步骤占用它**，否则它全程闲着"
+	match key:
+		"rebar_crew":
+			return "钢筋班组（是人，不在画布上）：绑扎时占用"
+		"jig":
+			return "胎架：钢筋骨架在它上面绑扎，绑完由龙门吊吊上台车"
+	return ""
+
+
+static func _fmt_num(v) -> String:
+	var f := float(v)
+	if f == int(f):
+		return str(int(f))
+	return str(f)
+
+
+static func _fmt_opt(v) -> String:
+	return "None" if v < 0.0 else _fmt_num(v)
+
+
+# ------------------------------------------------------------------ system
+
+## 两段 system。**顺序固定：恒定段在前**（提示缓存是前缀匹配）。
+static func system_blocks(constraints: String) -> Array:
+	var out: Array = []
+	var s := schema_text()
+	if s.strip_edges() != "":
+		out.append(s.strip_edges())
+	if constraints.strip_edges() != "":
+		out.append(constraints.strip_edges())
+	return out
+
+
+# ------------------------------------------------------------------ user
+
+## 第一句。工艺描述来自布局里的 `process_brief`（用户在布局编辑器里写的自然语言）。
+static func first_user_message(brief: String) -> String:
+	var b := brief.strip_edges()
+	if b == "":
+		b = "（布局里没写工艺说明，请按这类梁场的常规做法给一条完整工序链。）"
+	return b + "\n\n" + _ask()
+
+
+## 改一轮。`previous_chain` **逐字**带上 —— 不让模型去翻历史里自己上次写了什么，
+## 那既费 token 又容易让它改错版本。
+static func revision_message(previous_chain: String, feedback: String) -> String:
+	return ("下面是当前这一版工序链：\n\n```toml\n%s\n```\n\n"
+		+ "请按这个要求改：\n%s\n\n"
+		+ "改完请**重新给出完整的一条链**（不要只给差异）。\n\n") % [
+			previous_chain.strip_edges(), feedback.strip_edges()] + _ask()
+
+
+## 一键修复。**原文照抄**后端/厂商给的错误 —— 别转述、别概括：
+## 那是唯一能对上它所犯的错的东西，转述一次就丢一半信息。
+## `errors` 里可能同时有解析错误（后端抛的）和节级闸的话（前端判的）。
+static func repair_message(previous_chain: String, errors: String) -> String:
+	return ("试运行没能跑起来。下面两条是**原始报错**，请照它改：\n\n```\n%s\n```\n\n"
+		+ "当前这一版工序链是：\n\n```toml\n%s\n```\n\n"
+		+ "请**只改出错的地方，其余原样保留**，然后重新给出完整的一条链。\n\n") % [
+			errors.strip_edges(), previous_chain.strip_edges()] + _ask()
+
+
+## 每一轮都要重申的那段请求。**每次都说**，因为用户消息可能被裁掉，
+## 而"只出工序链"这条协议一旦被忘掉，模型就会开始写容量和需求（那正是被明令禁止的）。
+static func _ask() -> String:
+	return ("请只给我 `[[routes]]` 与 `[[parallel]]` 这两段（整个回复**只放一段围栏块**）。\n"
+		+ "不要写 `[tracks.*]` / `[movers.*]` / `[mover_pools.*]` / `[scenario]` / `[[demand]]` —— "
+		+ "那些由程序按场布自动补上，写了会被拒。\n"
+		+ "节点名、资源键、数量一律照抄「布局硬约束」，**不要另编**。")
+
+
+# ------------------------------------------------------------------ 历史裁剪
+
+## 漂到只剩最近 8 条，**但第一条用户消息永远留着**。
+## 第一条里有整个任务的起点（"这是我的梁场…"）—— 丢了它，后面几轮模型就不知道在给谁干活。
+## 注意这是**裁剪**，不是截断：留下的消息一字不改。
+static func trim_history(history: Array, keep: int = 8) -> Array:
+	if history.size() <= keep:
+		return history
+	var out: Array = []
+	if keep > 1 and not history.is_empty():
+		out.append(history[0])
+	var start := history.size() - (keep - 1)
+	if start < 1:
+		start = 1
+	for i in range(start, history.size()):
+		out.append(history[i])
+	return out
+
+
+## 体积红线。超了返回一句"为什么不能发"，空串 = 可以发。
+## **明确拒绝，不静默截断** —— 截断后的提示词会让模型基于半截工艺写链，而它不会说。
+static func over_size_reason(blocks: Array, messages: Array) -> String:
+	var n := 0
+	for b in blocks:
+		n += str(b).length()
+	for m in messages:
+		n += str((m as Dictionary).get("content", "")).length()
+	if n <= MAX_CHARS:
+		return ""
+	return ("这一轮要发的内容有约 %d 千字，超过 %d 千字的上限。"
+		+ "**没有发出去**（截断后发等于让模型看着半截工艺写链）。"
+		+ "请开新一轮对话，或把工艺说明写短一点。") % [int(n / 1000), int(MAX_CHARS / 1000)]

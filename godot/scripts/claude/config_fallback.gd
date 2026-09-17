@@ -39,6 +39,16 @@ static func scenario_params(layout: YardLayout) -> ScenarioParams:
 	return _build_scenario(layout, warnings)
 
 
+## 程序补的那三节（`[tracks]` / `[movers]` / `[mover_pools]`）的文本 ——
+## M3 拼装管线用它把 AI 的工序链接成完整的 `process.toml`。
+## **与 `build()` 走同一段推导**（`_build_runconfig`）：两条路产出的轨道必须一模一样，
+## 否则"走 AI"和"走兜底"会得到两种不同的场地。
+static func program_sections(layout: YardLayout) -> String:
+	var warnings: Array = []
+	GeneratorUtil.ensure_derived(layout)
+	return TomlWriter.write_program_sections(_build_runconfig(layout, warnings))
+
+
 static func build_and_save(layout: YardLayout, out_dir: String) -> Dictionary:
 	var res := build(layout)
 	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）

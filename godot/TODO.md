@@ -1092,3 +1092,61 @@ acquire、再逐步 release（**占用前移**）。检查全过、本布局 mak
 **不产生 `tension_jacks` / `grout_machines`** 容量（`scenario_overrides()` 里是 `pass`）。
 调色板里本来也没有这两种站型（只从手写 `layout.json` 来），所以影响面小；
 但语义上"摆了个张拉站却没有张拉能力"是说不通的 —— 要用这两种站型之前先处理这里。
+
+---
+
+## 20. ✅ M3 逻辑核已落地（2026-09-17）—— 界面还欠着
+
+`PLAN_m3.md` §15 的 A~H 全做完了，**I（UI）推迟到统一 UI 规划**。现在这条链**没有界面也能整跑**：
+
+```
+布局 → 提示词 → （模型）回一段工序链 → 围栏提取 → 节级闸
+     → 拼装（AI 的链 + 程序的轨道）→ 写 staging
+     → 后端解析闸 → 真跑仿真 → 四条判据 → 落盘 + 溯源
+```
+
+**新增的东西（`godot/scripts/`）**
+
+| 文件 | 干什么 |
+|---|---|
+| `claude/provider_presets.gd` | 厂商预设表：**"新接一家厂商"的唯一入口** |
+| `claude/chat_client.gd` + `anthropic_client.gd` + `openai_compat_client.gd` | 方言层（纯函数、可无网单测） |
+| `net/chat_job.gd` | 传输：`HTTPClient` + `Thread` |
+| `claude/prompt_builder.gd` | 提示词拼装（**布局硬约束从 `AppState` 搬进来了**，见下） |
+| `claude/fence_extract.gd` / `section_gate.gd` / `chain_assembly.gd` | 围栏提取 / 节级闸 / 拼装 |
+| `sim/run_job.gd` / `sim/parse_gate.gd` | 外部命令执行 / 解析闸 + 试运行判据 |
+| `claude/generate_session.gd` | **对话闭环状态机**（逻辑核） |
+
+**验收（全部 headless，可进回归）**：新增 6 个测试，逐个跑、加超时，全 `OK`：
+`test_key_store` / `test_chat_clients` / `test_chat_job` / `test_prompt_builder` /
+`test_assembly` / `test_run_gate` / `test_generate_session`。
+其中 `test_generate_session.gd` **就是 §15.3 说的那份端到端**：假端点回基准工序链，
+一路跑真解析闸 + 真仿真，最后验落盘产物与溯源。
+
+### 20.1 一处结构性搬迁：`hard_constraints_text` 从 `AppState` 搬进 `PromptBuilder`
+
+**为什么**：`--script` 模式下 autoload **不实例化**，逻辑核拿不到 `AppState`，
+整条闭环就没法自动验。搬完之后 `AppState.hard_constraints_text()` 只剩一行转发，内容一字未改。
+
+**注意（不返工前提照旧）**：数量**只能从 `ConfigFallback` 取**（与落盘同源）。
+现在这条链是 `PromptBuilder.layout_constraints(layout)` → `ConfigFallback.scenario_params(layout)`，
+**仍然是一条线**。将来做「班组容量独立指定」（第 17 条）时，改 `scenario_overrides()` 即可，
+提示词自动跟上。
+
+### 20.2 几处**按官方文档核对后**改掉的老写法
+
+`DEVELOPMENT.md` §5 与 `PLAN_m3.md` §5 里写死的那套 Anthropic 参数**有几处已过期**，
+开工时逐条核对过（`PLAN_m3.md` §16 有对照表）。落到代码里的两条：
+
+1. `effort` 是 `low/medium/high/xhigh/max`（计划里只写了三档），`thinking` 只能是
+   `{"type":"adaptive"}`（`budget_tokens` 在 4.6+ 上直接 **400**），采样参数一律不传；
+2. **每家一个 `max_tokens` 上限**（DeepSeek 8192 / Anthropic 16000），
+   `KeyStore.effective_max_tokens() = min(用户设的, 厂商上限)`。给 DeepSeek 发 16000 会被拒。
+
+### 20.3 还欠着的（不是 bug，是没做）
+
+- **界面**：设置页、生成对话框（按 §15.1 的"外壳"整块推迟）。逻辑核已经把状态
+  全部暴露成字段 + `changed` 信号，界面只该做"调方法 + 显示字段"。
+- `test_viewer.gd` 那个"没有 trace 就 VIEWER SKIP 并 exit 0"的老毛病还在 ——
+  跑全量回归前要先导出 trace，否则那条**看着像通过、其实什么都没跑**。
+- `ChatJob` 的代理设置（`KeyStore.proxy`）已存下来了，但**还没接进 `connect_to_host`**。

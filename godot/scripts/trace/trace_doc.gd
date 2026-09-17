@@ -3,6 +3,11 @@ extends RefCounted
 ## trace.json 解析 + 索引（权威：beamyard/trace.py）。
 ## 只做数据层，不含任何绘制；坐标不在 trace 里，由回放场景用 layout.json 补。
 
+## 回放认得的最低 trace 版本。**这里是唯一的一份** ——
+## `parse_gate.gd` 的"试运行到底成没成"也读它。在两处各写一个 `5`，
+## 下次升版就会漏掉一处，而漏掉的那处**正好是判据**（"假绿灯"的老病）。
+const MIN_VERSION := 5
+
 var path := ""
 var meta: Dictionary = {}
 var events: Array = []            # 按 t 升序（后端已排好，这里再兜一层）
@@ -75,7 +80,7 @@ func ingest(d: Dictionary) -> void:
 	# 胎架和台车上（实测 t=16.6119–16.6555）。同样是静默画错 —— 老回放读 v5 之前不会报错，
 	# 它认不出 `load_placed`，静静按老办法反推、照旧画错。
 	var ver := int(meta.get("version", 1))
-	if ver < 5:
+	if ver < MIN_VERSION:
 		push_error("trace 版本 %d 过旧，回放认不出来：" % ver
 			+ "v2 之前缺 step/frm/to（行程方向会画反）、v3 之前腿名带 `@空驶` 后缀"
 			+ "（空车会被画成载着梁）、v4 之前段事件缺 `mover`"
