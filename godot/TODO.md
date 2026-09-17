@@ -1242,8 +1242,62 @@ godot --headless --path godot --script res://tests/m3_chat.gd -- \
    两条都是**测试当场逮到的** —— 这也是"清单的牙"那条测试存在的意义：
    它拿磁盘上的人工基准对账，不是拿自己的输出当基准。
 
+两条都是**测试当场逮到的** —— 这也是"清单的牙"那条测试存在的意义：
+它拿磁盘上的人工基准对账，不是拿自己的输出当基准。
+
+> 第三条同类的坑（在**测试**里踩的）：数"原文里 `[[routes.` 有几个块"时按**子串出现次数**数，
+> 会把基准文件顶部注释里提到的 `[[routes.梁型]]` 也算进去（多出一个）。
+> **要按行首数**。两处测试各栽了一次。
+
 ### 22.2 命令行界面新增的三条命令
 
 `:why`（重印 AI 说明）、`:steps`（重印工序清单）、`:raw`（打印模型这一轮的完整原文，
 围栏提取失败时手工粘贴用 —— 那本来就是 `last_reply` 当初想干的事）。
 说明与清单都**变了才重印**（照抄 `_report_step()` 里 `_last_stage` 的既有写法）。
+
+**`_print_state()` 的打印顺序就是未来的界面结构**：`state=` → AI 说明 → 工序清单 →
+提醒 → 报错原文 → 试运行结果。做统一 UI 规划时直接照它抄要读的字段。
+
+### 22.3 改了哪些文件
+
+| 文件 | 干了什么 |
+|---|---|
+| `scripts/claude/fence_extract.gd` | `_blocks()` 带上行区间；`extract()` 多返回 `prose`（围栏之外的行 = **按行取补集**，结构上不含围栏正文） |
+| `scripts/sim/parse_gate.gd` | `digest_argv()` / `interpret_digest()` —— 走 `-c` 引导让**后端** dump 清单；`fatal` 把"链有问题"与"环境有问题"分开 |
+| `scripts/claude/chain_digest.gd` | **新**。只做渲染（读 JSON、画成人能读的表）；认不出的 move 键照原样列，不丢 |
+| `scripts/claude/generate_session.gd` | `S_DIGESTING`；`reply_prose` / `reply_raw` / `chain_routes` / `chain_parallel` / `chain_round` / `chain_label()` / `warning_*`；**链的写入收进 `_set_chain()` / `_clear_chain()`**；`_after_chain()` / `_on_digest()` |
+| `scripts/claude/prompt_builder.gd` | `_ask()` 补"先写一段说明、再给围栏；改一轮也要重写" |
+| `resources/docs/config_schema.md` | §1 同步写死"说明在围栏**之前**、**每轮都要写**" |
+| `tests/m3_chat.gd` | 打印说明 + 清单；`:why` / `:steps` / `:raw` |
+| `tests/test_chain_digest.gd` | **新**。清单的牙（真跑 digest + 对磁盘人工基准） |
+| `tests/test_assembly.gd` | 散文的牙（**逐行**断言围栏正文没混进散文） |
+| `tests/test_generate_session.gd` | 端到端加断言；**换链作废试运行**那条 |
+| `tests/test_prompt_builder.gd` | 断言 `_ask()` 里有"先用**一段话**说明" |
+
+### 22.4 怎么验
+
+```bash
+cd godot
+godot --headless --path . --script res://tests/test_chain_digest.gd
+godot --headless --path . --script res://tests/test_generate_session.gd
+# 无界面走一遍（不出网）：应看到「AI 说明 + 分组工序清单」，而不是"工序链：197 行"
+printf ':fallback\nq\n' | godot --headless --path . --script res://tests/m3_chat.gd -- \
+      config/raceway_demo/layout.json
+# 全量：逐个跑 + 加超时（解析错误会挂死不退出）
+for f in tests/test_*.gd; do timeout 300 godot --headless --path "$PWD" --script "res://$f" || echo "FAIL $f"; done
+```
+
+**本次结果**：前端 **25 个测试全 OK**；后端 `pytest tests -q` → **227 passed**。
+
+### 22.5  **还没验过的**（如实记账）
+
+**真模型那条路只验到"能连通"。** 实测到的是：假 Key 发到 DeepSeek 拿回 **401**、
+归类 `auth`、厂商原文照显 —— 这证明 DNS/TLS/HTTP 这条真路是通的，
+但**没有一次真实模型回复**走过这整条链（说明切得对不对、清单画得对不对，
+都是拿**兜底链 + 假端点**验的）。
+
+**要验它**：拿真 Key 跑 `:brief`，看三件事 ——
+① 说明是不是真被切出来了（`reply_prose` 非空、且不含围栏正文）；
+② 清单的步数对不对得上它写的链；
+③ 模型有没有按新加的"先写说明再给围栏"来写。
+出问题打 `:fix`（报错原文照显是做好了的）。
