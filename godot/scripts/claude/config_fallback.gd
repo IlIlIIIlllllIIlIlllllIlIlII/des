@@ -32,6 +32,13 @@ static func build(layout: YardLayout) -> Dictionary:
 	}
 
 
+## 供 prompt 侧取"布局那一半会被写成什么"。**与落盘走同一段代码** ——
+## 提示词里给的数字若另算一份，就会跟实际覆盖的值漂开，AI 照着写反而写错。
+static func scenario_params(layout: YardLayout) -> ScenarioParams:
+	var warnings: Array = []
+	return _build_scenario(layout, warnings)
+
+
 static func build_and_save(layout: YardLayout, out_dir: String) -> Dictionary:
 	var res := build(layout)
 	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）
@@ -676,16 +683,24 @@ static func _step_like(base: RouteStep, acquire: Array, held: Array) -> RouteSte
 
 
 static func _node_map(layout: YardLayout) -> Dictionary:
+	# 「哪个节点代表这个资源」——**优先取真在轨道上的那个站**。
+	# 旧写法是"同类型的最后一个站胜出"（循环里直接覆盖），于是只要多摆一个同类站，
+	# 工序链里的目的地就会跟着漂：实测加了 `bed2` 之后 `to = 'bed'` 变成 `to = 'bed2'`。
+	# 节点名该由**轨道拓扑**决定，不该由 `stations` 数组的书写顺序决定。
+	var order: Array = _first_track_order(layout)
 	var m := {"rebar": "", "bed": "", "storage": "", "truck": ""}
+	var last := {"rebar": "", "bed": "", "storage": "", "truck": ""}
 	for s in layout.stations:
 		var sd := s as StationDef
-		if m.has(sd.type):
-			m[sd.type] = sd.id
-	var order: Array = _first_track_order(layout)
+		if not m.has(sd.type):
+			continue
+		last[sd.type] = sd.id                       # 兜底：同类型的最后一个
+		if m[sd.type] == "" and order.has(sd.id):
+			m[sd.type] = sd.id                      # 首选：在轨上的那个
 	var fallback := str(order[0]) if not order.is_empty() else ""
 	for k in m:
 		if str(m[k]) == "":
-			m[k] = fallback
+			m[k] = str(last[k]) if str(last[k]) != "" else fallback
 	return m
 
 

@@ -194,7 +194,6 @@ func _add(l: YardLayout, id: String, type: String, label: String, pos: Vector2) 
 	sd.id = id
 	sd.type = type
 	sd.label = label
-	sd.capacity = 1
 	sd.pos_px = pos
 	var plan := _plan_for(type)
 	sd.plan_w_m = plan.x

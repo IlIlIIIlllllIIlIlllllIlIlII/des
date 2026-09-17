@@ -2,11 +2,14 @@ class_name StationDef
 extends RefCounted
 ## 布局编辑器场站：id == 轨道位置名。
 ## type：bed|jigs|rebar|curing|storage|truck|mover|equipment
+##
+## **一个站 = 一个单位**：要 2 个台座就摆 2 个站。站自身**没有"容量"属性**
+## （`capacity` 已于 2026-09-17 退场 —— 从前它和"按站计数"是两套口径，
+## 同一个数字在文件里和在模型里不是一回事，见 `TODO.md` 第 15 条）。
 
 var id: String = ""
 var type: String = ""
 var pos_px: Vector2 = Vector2.ZERO
-var capacity: int = 1
 var label: String = ""
 var params: Dictionary = {}        # 附加数值参数（equipment: form_sets/concrete_placers/...；mover: speed_mps）
 var rail: String = ""              # v3：依附的直线轨道 id（空 = 自由放置：胎架/设备）
@@ -20,7 +23,7 @@ func pos_m(scale_m_per_px: float) -> Vector2:
 
 
 func to_dict() -> Dictionary:
-	var d := {"id": id, "type": type, "pos_px": [pos_px.x, pos_px.y], "capacity": capacity, "label": label}
+	var d := {"id": id, "type": type, "pos_px": [pos_px.x, pos_px.y], "label": label}
 	if rail != "":
 		d["rail"] = rail
 		d["offset_m"] = offset_m
@@ -44,7 +47,9 @@ static func from_dict(d: Dictionary) -> StationDef:
 	var px: Variant = d.get("pos_px", [0.0, 0.0])
 	if px is Array and (px as Array).size() >= 2:
 		s.pos_px = Vector2(float((px as Array)[0]), float((px as Array)[1]))
-	s.capacity = int(d.get("capacity", 1))
+	# 旧口径的 `capacity` 不再采信（一个站 = 一个单位）。
+	# 这里只管丢掉；"老文件里还写着 >1"要**报出来**，那条在 `YardLayout.from_dict`
+	# 里做 —— 那里才有 `YardLayout.load_warnings` 这个能浮到界面上的通道。
 	s.label = str(d.get("label", ""))
 	s.rail = str(d.get("rail", ""))
 	if d.has("offset_m"):

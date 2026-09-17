@@ -160,7 +160,6 @@ func _add(l: YardLayout, id: String, type: String, label: String, rail: String,
 	sd.id = id
 	sd.type = type
 	sd.label = label
-	sd.capacity = 1
 	sd.rail = rail
 	sd.offset_m = offset_m
 	sd.pos_px = pos

@@ -9,6 +9,7 @@ func _init() -> void:
 	_check_data_roundtrips()
 	_check_capacity_map()
 	_check_layout_io()
+	_check_capacity_retired()
 	if _fails.is_empty():
 		print("M0 OK")
 		quit(0)
@@ -93,7 +94,6 @@ func _check_layout_io() -> void:
 	s1.id = "bed"
 	s1.type = "bed"
 	s1.pos_px = Vector2(100, 80)
-	s1.capacity = 3
 	l.stations.append(s1)
 	l.tracks.append({"id": "ring", "kind": "ring", "order": ["bed", "truck"],
 		"edges": {"bed-truck": 200.0}})
@@ -123,6 +123,42 @@ func _check_layout_io() -> void:
 
 ## **有 rails 的布局**：tracks/movers/mover_pools 一律现算（GeneratorUtil.ensure_derived），
 ## 既不落盘、读回时也丢掉文件里那份 —— 免得它变成会过期的副本。
+## `capacity` 已退场：**一个站 = 一个单位**，数量按画布上放了几个站算（TODO 第 15 条）。
+## 两条牙：① 写出的布局文件里不该再有 `capacity` 键；
+##         ② 老文件里还写着 >1 时**必须报出来**（不是静默按 1 处理 —— 那会让资源少 6 倍）。
+func _check_capacity_retired() -> void:
+	var legacy_path := "user://tmp_capacity_legacy.json"
+	var text := '{"version":2,"name":"legacy","stations":' \
+		+ '[{"id":"storage","type":"storage","pos_px":[0.0,0.0],"capacity":6,"label":"存梁区"}]}'
+	var f := FileAccess.open(legacy_path, FileAccess.WRITE)
+	_expect(f != null, "写老布局临时文件")
+	if f == null:
+		return
+	f.store_string(text)
+	f.close()
+
+	var l := LayoutIO.load(legacy_path)
+	_expect(l != null, "老格式布局仍能载入")
+	if l == null:
+		return
+	_expect(l.stations.size() == 1, "老布局站数不变（实际 %d）" % l.stations.size())
+	_expect(l.load_warnings.size() == 1,
+		"老口径 capacity = 6 必须报警（实际 %d 条）" % l.load_warnings.size())
+	if l.load_warnings.size() > 0:
+		_expect(str(l.load_warnings[0]).contains("capacity = 6"),
+			"告警要说清是哪一项：%s" % str(l.load_warnings[0]))
+
+	# 再存一次 —— 新文件不该带着 `capacity`
+	var new_path := "user://tmp_capacity_new.json"
+	LayoutIO.save(new_path, l)
+	var out := FileAccess.get_file_as_string(new_path)
+	_expect(not out.contains("capacity"), "重存的布局文件不再写 capacity")
+	# 对照组：**新文件**载入不该有任何告警（没有它，上面那条报警可能永远是红的）
+	var l2 := LayoutIO.load(new_path)
+	_expect(l2 != null and l2.load_warnings.is_empty(),
+		"（对照）新文件载入无告警，实际 %d 条" % (l2.load_warnings.size() if l2 != null else -1))
+
+
 func _check_layout_io_rails() -> void:
 	var l := YardLayout.new()
 	l.name = "rails_t"

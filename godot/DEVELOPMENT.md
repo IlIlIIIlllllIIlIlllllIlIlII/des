@@ -119,8 +119,8 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
   "name": "demo_ring",              // 方案名 == 配置目录名 config/<name>/
   "scale_m_per_px": 0.0833,         // 1/12：编辑器默认 12 px/米
   "stations": [
-    {"id": "rebar", "type": "rebar", "pos_px": [120, 340], "capacity": 2, "label": "钢筋加工区"},
-    {"id": "bed",   "type": "bed",   "pos_px": [420, 120], "capacity": 2, "label": "制梁台座"}
+    {"id": "rebar", "type": "rebar", "pos_px": [120, 340], "label": "钢筋加工区"},
+    {"id": "bed",   "type": "bed",   "pos_px": [420, 120], "label": "制梁台座"}
   ],
   "ring": {
     "track": "ring",
@@ -135,16 +135,23 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
 
 字段约定：
 - `stations[].id`：蛇形命名，**即轨道位置名**（`positions` 元素）。`type` ∈ `bed|jigs|rebar|curing|storage|truck|mover|equipment`。
+- **一个站 = 一个单位**：要 2 个台座就在画布上摆 2 个站。`capacity` 字段已于 2026-09-17 **退场**
+  （从前它和"按站计数"是两套口径：文件里写 `capacity: 6` 表示 6 个存梁台座，而主路径压根不看它、
+  按站数算成 1 —— 同一个数字两处不是一个意思）。老文件里若还写着 `capacity > 1`，
+  载入时会进 `YardLayout.load_warnings` 并由编辑器弹出来，**不静默按 1 处理**。见 `TODO.md` 第 15 条。
 - `ring.edges` 键形如 `"a-b"`，相邻节点（含末→首）各 1 条。导出的 `positions` 用 `ring.order`；`edges` 值 = 两点像素距离 × `scale_m_per_px`。
 
 ### 3.1 场站类型 → 场景容量映射（生成 scenario.toml 用）
+
+**数量一律 = 该类型在画布上的站数**（一个站 = 一个单位，见上面的 `capacity` 退场说明）。
+
 | 场站 type | 生成的 scenario 键 | 说明 |
 |---|---|---|
 | `bed` | `beds` | 制梁台座数（常为瓶颈） |
-| `storage` | `storage_capacity` | 存梁台位数 |
-| `rebar` | `rebar_stations` | 钢筋加工区工位（另生成 `resources.rebar_crew`，capacity=rebar 站 capacity） |
-| `jigs` | `resources.bottom_jig` / `resources.top_jig` | 底腹板/顶板胎架（各 = capacity；`rebar_crew` 由 rebar 站负责） |
-| `curing` | `resources.curing_shed` | 蒸汽养护棚 |
+| `storage` | `storage_capacity` | 存梁台位数（**按位建模**时改用各站自己的 `resources.<站id>`，此键置 0） |
+| `rebar` | `rebar_stations` | 钢筋加工区工位（另生成 `resources.rebar_crew`） |
+| `jigs` | `resources.jig` | 胎架（一个站 = 一个胎架；不再按 capacity 拆顶板/底腹板） |
+| `curing` | `resources.curing_shed` | 蒸汽养护棚（**按位建模**时改用各站自己的 `resources.<站id>`） |
 | `equipment` | `form_sets` / `concrete_placers` / `tension_jacks` / `grout_machines` | 一组独立 SpinBox 设值 |
 | `mover` | `gantry_cranes`（=0）且写 `[movers.X]` | 有龙门吊时走显式 mover；`gantry_cranes` 池置 0 |
 | （无 mover） | `gantry_cranes = N` | 兜底工序用抽象 `gantry` 池 |
@@ -554,7 +561,7 @@ API：
 | `MoverDef` | `track, start, speed` | 写 [movers] |
 | `DemandRow` | `beam_type, qty, beam_id(""), release_time, due_h, install_h(float|null)` | 写 [[demand]] |
 | `RunConfig` | 容器：`scenario,routes,parallel,tracks,movers,demand`；辅助 `segment_key/ring_forward_edges` | TOML 整体 |
-| `StationDef` | `id,type,pos_px(Vector2),capacity,label`，派生 `pos_m` | 布局模型 |
+| `StationDef` | `id,type,pos_px(Vector2),label,rail,offset_m,plan_w_m,plan_d_m,params`，派生 `pos_m`（**无 `capacity`**：一个站 = 一个单位） | 布局模型 |
 | `YardLayout` | `name,scale_m_per_px,stations,ring_order,edges_m,movers,demand_rows,process_brief` | 布局模型 |
 | `LayoutIO` | `save/load(path, layout)`，版本守卫 | layout.json 读写 |
 

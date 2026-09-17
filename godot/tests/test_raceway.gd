@@ -14,19 +14,19 @@ func _initialize() -> void:
 		{"id": "ret1", "kind": "pallet", "role": "return", "ends": [[60.0, 220.0], [460.0, 220.0]]},
 		{"id": "gan", "kind": "gantry", "ends": [[60.0, 140.0], [460.0, 140.0]]},
 	]
-	_add(l, "f1f", "form", "fw1", 0.0, 1, "模板")
-	_add(l, "f1c", "cure", "fw1", 200.0, 1, "养护")
-	_add(l, "p1", "pallet", "fw1", 20.0, 1, "1#台座")
-	_add(l, "f2f", "form", "fw2", 0.0, 1, "模板")
-	_add(l, "f2c", "cure", "fw2", 200.0, 1, "养护")
-	_add(l, "p2", "pallet", "fw2", 20.0, 1, "2#台座")
-	_add(l, "rt1", "tension", "ret1", 50.0, 1, "张拉")
-	_add(l, "rt2", "grout", "ret1", 200.0, 1, "压浆")
-	_add(l, "sto", "storage", "", 0.0, 1, "存梁台座")
+	_add(l, "f1f", "form", "fw1", 0.0, "模板")
+	_add(l, "f1c", "cure", "fw1", 200.0, "养护")
+	_add(l, "p1", "pallet", "fw1", 20.0, "1#台座")
+	_add(l, "f2f", "form", "fw2", 0.0, "模板")
+	_add(l, "f2c", "cure", "fw2", 200.0, "养护")
+	_add(l, "p2", "pallet", "fw2", 20.0, "2#台座")
+	_add(l, "rt1", "tension", "ret1", 50.0, "张拉")
+	_add(l, "rt2", "grout", "ret1", 200.0, "压浆")
+	_add(l, "sto", "storage", "", 0.0, "存梁台座")
 	(l.stations[l.stations.size() - 1] as StationDef).pos_px = Vector2(180, 180)
-	_add(l, "tru", "truck", "", 0.0, 1, "装车台")
+	_add(l, "tru", "truck", "", 0.0, "装车台")
 	(l.stations[l.stations.size() - 1] as StationDef).pos_px = Vector2(360, 180)
-	_add(l, "g1", "mover", "gan", 380.0, 1, "龙门吊", {"speed_mps": 0.5})
+	_add(l, "g1", "mover", "gan", 380.0, "龙门吊", {"speed_mps": 0.5})
 
 	GeneratorUtil.build_tracks_from_rails(l)
 
@@ -74,14 +74,13 @@ func _expect(cond: bool, msg: String) -> void:
 		_fails.append(msg)
 
 
-func _add(l: YardLayout, id: String, type: String, rail: String, off: float, cap: int,
+func _add(l: YardLayout, id: String, type: String, rail: String, off: float,
 		label: String, params: Dictionary = {}) -> void:
 	var sd := StationDef.new()
 	sd.id = id
 	sd.type = type
 	sd.rail = rail
 	sd.offset_m = off
-	sd.capacity = cap
 	sd.label = label
 	sd.plan_w_m = 6.0
 	sd.plan_d_m = 5.0

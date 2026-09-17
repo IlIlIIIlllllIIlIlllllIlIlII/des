@@ -27,6 +27,10 @@ var movers: Array = []
 var mover_pools: Dictionary = {}
 var demand: Array[DemandRow] = []
 var process_brief: String = ""
+## 载入老文件时攒下的告警（**给界面看的**，不只是控制台）：
+## 目前只有一条 —— 旧口径的 `capacity > 1`。`push_warning` 只进 Godot 控制台，
+## 而"一个站带 6 个容量被按 1 个处理"是**资源少了 6 倍**，必须让用户看见。
+var load_warnings: PackedStringArray = []
 
 
 # ------------------------------------------------------------------ 访问辅助
@@ -117,6 +121,16 @@ static func from_dict(d: Dictionary) -> YardLayout:
 					# 依附轨道的站点 pos_px 是 0，乘了也无害（生成器按 rail + offset_m 重算）
 					sd.pos_px *= k
 					l.stations.append(sd)
+					# 旧口径闸门：`capacity` 已退场（一个站 = 一个单位）。
+					# **不静默按 1 处理** —— 那会把"6 个存梁台座"悄悄变成 1 个。
+					var cap := int((s as Dictionary).get("capacity", 1))
+					if cap > 1:
+						var msg := ("布局「%s」里的站「%s」仍写着旧口径 capacity = %d"
+							% [l.name, sd.id, cap]
+							+ "（一个站带 N 个容量）。新口径是「画布上放了几个站就是几个」，"
+							+ "本次已按 1 个处理；要保留原数量请把它拆成 %d 个站并重存。" % cap)
+						l.load_warnings.append(msg)
+						push_warning(msg)
 	var mv: Variant = d.get("movers", [])
 	if mv is Array:
 		for m in (mv as Array):
@@ -186,20 +200,21 @@ func scenario_overrides() -> Dictionary:
 	var jig := 0
 	var mover := 0
 	var equip := {}
-	# 数量口径：**画布上放了几个就是几个**。
-	# 「钢筋加工区」「胎架」严格按个数（一个站 = 一个，站点的 capacity 字段不参与）。
-	# 「制梁台座/模板/养护棚/存梁台座」暂时仍按 capacity 求和 ——
-	# 老的 demo_ring 夹具是用 capacity 表示"几个"，改口径会连带改掉那边的基准；
-	# 新布局里这些站点的 capacity 都是 1，两种口径结果相同。
+	# 数量口径：**画布上放了几个站，就是几个**（2026-09-17 统一）。
+	# 一个站 = 一个单位；要 2 个就摆 2 个站。**站自身没有"容量"这个属性** ——
+	# 从前 `bed/form/storage/curing` 按 `sd.capacity` 求和，于是同一个数字有两套口径：
+	# 默认布局里 `storage: cap 6` 表示"6 个存梁台座"，而主路径（台车模型）压根不看它、
+	# 按站数算成 1 —— 文件里写的和模型用的不是一个数。
+	# 现在一律按站计数，`StationDef.capacity` 已退场（老文件里若还写着 >1 会 push_warning）。
 	for s in stations:
 		var sd := s as StationDef
 		match sd.type:
-			"bed": bed += sd.capacity
-			"form": form += sd.capacity
-			"storage": storage += sd.capacity
+			"bed": bed += 1
+			"form": form += 1
+			"storage": storage += 1
 			"rebar": rebar += 1
-			"curing": curing += sd.capacity
-			"cure": curing += sd.capacity
+			"curing": curing += 1
+			"cure": curing += 1
 			"jigs": jig += 1
 			"mover": mover += 1
 			"equipment":

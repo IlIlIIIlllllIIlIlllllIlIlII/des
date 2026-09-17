@@ -7,25 +7,14 @@ extends Control
 # 每个资源 = 1 个单位：数量 = 画布上放置的个数（存梁台座用 n×m 矩阵批量铺）
 # 说明：制梁台座由"移动台座"承担（梁在移动台座上制梁），不再单列，避免重复。
 const TEMPLATES := [
-	{"type": "form", "label": "模板", "cap": 1},
-	{"type": "jigs", "label": "胎架", "cap": 1},
-	{"type": "rebar", "label": "钢筋加工", "cap": 1},
-	{"type": "cure", "label": "养护棚", "cap": 1},
-	{"type": "storage", "label": "存梁台座", "cap": 1},
-	{"type": "truck", "label": "装车台", "cap": 1},
-	{"type": "mover", "label": "龙门吊", "cap": 1},
-	{"type": "pallet", "label": "移动台座", "cap": 1},
-]
-
-## 首次进入的默认站点（便于直接上手）
-const DEFAULT_STATIONS := [
-	{"id": "rebar", "type": "rebar", "pos": Vector2(140, 320), "cap": 2},
-	{"id": "jigs", "type": "jigs", "pos": Vector2(220, 320), "cap": 3},
-	{"id": "bed", "type": "bed", "pos": Vector2(480, 200), "cap": 2},
-	{"id": "curing", "type": "curing", "pos": Vector2(680, 200), "cap": 2},
-	{"id": "storage", "type": "storage", "pos": Vector2(680, 340), "cap": 6},
-	{"id": "truck", "type": "truck", "pos": Vector2(480, 420), "cap": 1},
-	{"id": "gantry1", "type": "mover", "pos": Vector2(320, 200), "cap": 1},
+	{"type": "form", "label": "模板"},
+	{"type": "jigs", "label": "胎架"},
+	{"type": "rebar", "label": "钢筋加工"},
+	{"type": "cure", "label": "养护棚"},
+	{"type": "storage", "label": "存梁台座"},
+	{"type": "truck", "label": "装车台"},
+	{"type": "mover", "label": "龙门吊"},
+	{"type": "pallet", "label": "移动台座"},
 ]
 
 var _layout: YardLayout = null
@@ -128,12 +117,12 @@ func _make_default_layout() -> YardLayout:
 		{"id": "pallet_line", "kind": "pallet", "gauge_m": 1.0, "ends": [[120.0, 320.0], [820.0, 320.0]]},
 		{"id": "gantry_line", "kind": "gantry", "gauge_m": 3.0, "ends": [[120.0, 140.0], [820.0, 140.0]]},
 	]
-	_add_rail_station(l, "form", "form", "pallet_line", 0.0, 1, "模板")
-	_add_rail_station(l, "cure", "cure", "pallet_line", 30.0, 1, "养护棚")
+	_add_rail_station(l, "form", "form", "pallet_line", 0.0, "模板")
+	_add_rail_station(l, "cure", "cure", "pallet_line", 30.0, "养护棚")
 	# 单线独占：一条正向轨道只能有 1 台移动台座（5 线 = 5 条轨，各挂 1 台）
-	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 15.0, 1, "1#台座")
+	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 15.0, "1#台座")
 	# 龙门吊轨：只挂龙门吊；其余资源场内自由/矩阵布置（gantry 轨道上不得挂载其它）
-	_add_rail_station(l, "gantry1", "mover", "gantry_line", 45.0, 1, "龙门吊", {"speed_mps": 0.5})
+	_add_rail_station(l, "gantry1", "mover", "gantry_line", 45.0, "龙门吊", {"speed_mps": 0.5})
 	# 场内自由布置（不挂任何轨道）。摆在台车线**下方**并与轨道资源拉开：
 	# 资源之间不允许重叠（见 _overlap_pairs），默认布局自身必须是干净的。
 	_add_free(l, "jigs", "jigs", Vector2(140, 460), "胎架")
@@ -151,13 +140,12 @@ func _make_default_layout() -> YardLayout:
 
 
 func _add_rail_station(l: YardLayout, id: String, type: String, rail: String,
-		off_m: float, cap: int, label: String, params: Dictionary = {}) -> void:
+		off_m: float, label: String, params: Dictionary = {}) -> void:
 	var sd := StationDef.new()
 	sd.id = id
 	sd.type = type
 	sd.rail = rail
 	sd.offset_m = off_m
-	sd.capacity = cap
 	sd.label = label
 	var plan := _default_plan(type)
 	sd.plan_w_m = plan.x
@@ -170,7 +158,6 @@ func _add_free(l: YardLayout, id: String, type: String, pos: Vector2, label: Str
 	var sd := StationDef.new()
 	sd.id = id
 	sd.type = type
-	sd.capacity = 1
 	sd.pos_px = pos
 	sd.label = label
 	var plan := _default_plan(type)  # 自由资源也要默认平面尺寸（否则 1×1 极小）
@@ -621,7 +608,6 @@ func _place_storage_matrix(origin: Vector2) -> void:
 			var sd := StationDef.new()
 			sd.id = _unique_id("storage")
 			sd.type = "storage"
-			sd.capacity = 1
 			sd.label = "存梁台座"
 			sd.pos_px = origin + Vector2(c * step.x, r * step.y)
 			sd.plan_w_m = plan.x
@@ -841,7 +827,6 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 		return
 	var sd := StationDef.new()
 	sd.type = str(t["type"])
-	sd.capacity = int(t.get("cap", 1))
 	sd.label = str(t.get("label", sd.type))
 	sd.id = _unique_id(sd.type)
 	var plan := _default_plan(sd.type)
@@ -1700,6 +1685,11 @@ func _do_load(path: String) -> void:
 	AppState.set_layout(_layout, path)
 	_refresh_from_layout()
 	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
+	# 老文件带来的口径告警要**看得见**（如"一个站带 6 个容量被按 1 个处理"= 资源少 6 倍）。
+	# 只 push_warning 是没用的：那只进 Godot 控制台，跑起来的用户永远看不到。
+	if not _layout.load_warnings.is_empty():
+		_show_toast("⚠ " + _layout.load_warnings[0])
+		return                               # 别让"已载入"把它顶掉
 	_show_toast("已载入布局 → " + path)
 
 
