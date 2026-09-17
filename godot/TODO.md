@@ -188,6 +188,12 @@ move = { mover = 'g1', to = ['sto1','sto2','sto3','sto4'], from_bound = true, oc
 ---
 
 ## 9. `layout.json` 里嵌着"推导结果"（`tracks` / `movers` / `mover_pools`）
+### ✅ 已完成（2026-09-16，切片 A，`ac04462`）
+
+**做法**：`to_dict()` 只在 `rails.is_empty()` 时才写那三个键（v1 `ring` 布局仍要保留 ——
+无条件删会在编辑器里存一次就报废）；`from_dict()` 读到 rails 就**丢掉**缓存（一律现算）。
+**不动** `LayoutIO.load` 的版本守卫、**不升** `SCHEMA_VERSION`。
+以下保留当初的病灶记录（说明它为什么会过期）：
 
 **现状**：`YardLayout.to_dict()`（`scripts/data/yard_layout.gd:65-78`）会把**由 `rails`+`stations`
 推导出来**的轨道/移动体/池一并写进布局文件；编辑器每次「保存布局」都先重算再写。
@@ -209,6 +215,14 @@ move = { mover = 'g1', to = ['sto1','sto2','sto3','sto4'], from_bound = true, oc
 ---
 
 ## 10. 生成器：龙门吊轨「同里程去重」+ 边长只算沿轨
+### ✅ 已完成（2026-09-16，切片 A，`ac04462`）
+
+**做法**：**删掉 dedup 整段**（合并节点正是 bug 本身，不是换一种去重）；排序改"沿轨里程升序 +
+**带符号横向降序**"；边长改 **L1**（`(|Δx_px|+|Δy_px|)/12`，下限 0.01 m）；位置一律取
+`RailPath.station_pos`（挂返回线的站 `pos_px` 从没被派生过、恒为 (0,0)）；
+`SERVED` 两份都加 `jigs`。台车环的 `_edge_len_m` **不动**（两条口径各有各的权威）。
+**验收**：生成物 13 节点含 `sto1..4`/`jigs`，后端 makespan 20.02 天与手工基准逐位相同。
+测试：`tests/test_gantry_line.gd`。以下保留当初的病灶记录：
 
 **现状**（`scripts/util/generator_util.gd` → `_build_non_pallet_rings`）：
 
@@ -851,3 +865,41 @@ move = { mover = 'g1', from_bound = true, to_bound = true }
 一律 no-op（`match ty` 没有 default 分支），所以 v5 之前的老回放读新 trace **不会报错**，
 它认不出 `load_placed`、静静按老办法从账本反推、照旧画错。版本闸门因此升到 5 ——
 不做静默降级，仍是要重新导出。
+
+---
+
+## 14. ✅ 前端字段对齐引擎 + 跨端字段闸门（2026-09-17，切片 B）
+
+**是什么**：前端（`route_step.gd` / `toml_writer.gd` / `track_def.gd` / `scenario_params.gd`）
+**能表达**的字段集合，对齐**后端能接受**的字段集合。方向是 **前端 → TOML → 后端**
+（与第 13 条那条 trace 线方向相反：那条是引擎 → trace → 回放）。
+原因：后端 13.11/13.12 加了 `StepDef.at` 与 `move.to_bound`，前端没跟，**落后两版**——
+`RouteStep` 里没有 `at`（`from_dict` 静默丢）、move 白名单没有 `to_bound`（判成"未知键"），
+而 `validate_runconfig` 又不认 `kind='path'`（**生成器自己发的就是 path 轨**）。
+
+**已做**：补 `at`（含写出键序：`release_at` → `at` → `release_bound`）；`_move_body` 支持
+`to_bound`；validator 逐条对齐后端 `StepDef.__post_init__`（含 `to`/`to_bound` 恰好一个、
+`to_bound`+`bind` 互斥、四个开关必须真 bool、move 步不许 `release_at='start'`/`parallel`/`at`）；
+`forward_pairs()` 按 kind 决定闭环边（path = n−1）；`ScenarioParams.reliability` 三件补齐；
+`ConfigFallback.build()` 接上 `validate_runconfig`，**不过就不写盘**。
+
+**新增两道闸门**：
+1. `tests/test_frontend_field_parity.py`（pytest）—— **两边各自独立算**：后端真 `dataclasses.fields()`
+   + 真拿 `StepDef` 做探针试 move 键；前端从 `.gd` 源码抽键名。两个集合必须相等，
+   任一边多/少一个都红。**这是本切片唯一的长命断言**（§5.1 那些改的是"这一刻的落后"，
+   这条防的是"下一次的落后"）。验过有牙：抽掉 `to_bound` 即报红。
+2. `tests/test_toml_fields.gd`（Godot）—— 与磁盘手工基准逐字比对 + dict 往返 + 负例。
+
+**实施时新发现的四条**（都不在原计划里）：
+- **move 内联表的键序，手工版与后端 emitter 不一致**（手工版 `from_bound` 在前、后端
+  `to_bound` 在前）。写手按**后端 emitter**（权威），与磁盘基准的比对改成**按 key=value 比**。
+- `bool("yes")` 在 Godot 里会**抛错**（`Nonexistent 'bool' constructor`），不是返回 true ——
+  校验器里所有 `bool(move.get(...))` 换成 `_flag()`，否则"配置写错"会变成"程序崩"。
+- **分支顺序差异**：后端是在 `move` / `wait_free` 那两支里拒绝 `parallel` 的，前端按 `parallel`
+  先分支 → 不补就漏掉那两条拒绝规则。
+- `config/raceway_demo/layout.json` 里那份**过期缓存仍在文件里**（`tracks.gan_line` 还是旧的
+  8 节点）。现在被"有 rails 就丢"挡住，是惰性的；但它说明缓存清理没回到存量文件上。
+
+**验收**：pytest 227 passed（220 + 7 条闸门）；前端 17 个脚本全过；前端写出的 TOML 喂给后端
+真解析器 `RunConfig.from_toml_split` → `gan_line` 为 `path`、13 节点；端到端 makespan 20.02 天
+与手工基准逐位相同、架梁满足率 100%。

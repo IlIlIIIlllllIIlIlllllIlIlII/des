@@ -17,10 +17,19 @@ func _init() -> void:
 	if not layout.rails.is_empty():
 		GeneratorUtil.build_tracks_from_rails(layout)  # v3 直线轨 → 推导折返闭环
 	var res := ConfigFallback.build_and_save(layout, args[1])
-	print("生成完成 → " + args[1])
 	for w in res["warnings"]:
 		print("  ⚠ " + str(w))
+	# 结构自检不过：一份都没写，直接非零退出（别让调用方以为"生成好了"）
+	var errors := res["errors"] as PackedStringArray
+	if not errors.is_empty():
+		printerr("结构自检不通过（未写盘）：")
+		for e in errors:
+			printerr("  ✗ " + e)
+		quit(5)
+		return
+	print("生成完成 → " + args[1])
 	if str(res["save_errors"]).strip_edges() != "":
 		printerr("写文件错误：" + str(res["save_errors"]))
 		quit(4)
+		return
 	quit(0)

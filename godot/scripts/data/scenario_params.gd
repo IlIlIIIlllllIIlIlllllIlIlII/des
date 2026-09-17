@@ -25,6 +25,7 @@ var seed: int = 42
 var replications: int = 1
 var collect_detail: bool = true
 var debug: bool = true
+var reliability: Dictionary = {}           # key -> [平均无故障小时, 平均修复小时]（非抢占式故障）
 var extra_resources: Dictionary = {}       # key -> int
 var resource_labels: Dictionary = {}       # key -> str
 var resource_labels_short: Dictionary = {} # key -> str
@@ -66,6 +67,7 @@ func to_dict() -> Dictionary:
 		"collect_detail": collect_detail,
 		"debug": debug,
 		"extra_resources": extra_resources.duplicate(true),
+		"reliability": reliability.duplicate(true),
 		"resource_labels": resource_labels.duplicate(true),
 		"resource_labels_short": resource_labels_short.duplicate(true),
 	}
@@ -100,6 +102,7 @@ static func from_dict(d: Dictionary) -> ScenarioParams:
 	if d.has("collect_detail"): s.collect_detail = bool(d["collect_detail"])
 	if d.has("debug"): s.debug = bool(d["debug"])
 	_merge(s.extra_resources, d.get("extra_resources", {}))
+	_merge(s.reliability, d.get("reliability", {}))
 	_merge(s.resource_labels, d.get("resource_labels", {}))
 	_merge(s.resource_labels_short, d.get("resource_labels_short", {}))
 	return s

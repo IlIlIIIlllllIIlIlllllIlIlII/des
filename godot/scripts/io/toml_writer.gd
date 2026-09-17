@@ -130,6 +130,17 @@ static func write_scenario(s: ScenarioParams, include_install: bool) -> String:
 		L.append("# ---- 自定义资源简称（可选）：站位动画方框内用，宜短 ----")
 		for rk in s.resource_labels_short:
 			L.append("resource_labels_short.%s = %s" % [str(rk), repr_str(str(s.resource_labels_short[rk]))])
+	# ⚠ [scenario.reliability] 必须**放在最后** —— TOML 里该表之后再出现的非点号键会归进它
+	# （对齐后端 _build_scenario_lines，beamyard/config.py:843）
+	if not s.reliability.is_empty():
+		L.append("")
+		L.append("# ---- 可靠性故障：{资源键: [平均无故障小时, 平均修复小时]}，非抢占式 ----")
+		L.append("[scenario.reliability]")
+		for rk in s.reliability:
+			var pair: Variant = s.reliability[rk]
+			if pair is Array and (pair as Array).size() >= 2:
+				L.append("%s = [%s, %s]" % [str(rk),
+					repr_float(float((pair as Array)[0])), repr_float(float((pair as Array)[1]))])
 	return "\n".join(PackedStringArray(L))
 
 
@@ -191,6 +202,8 @@ static func _routes_lines(routes: Dictionary) -> Array:
 				L.append("hold = %s" % _arr(s.hold))
 				L.append("release = %s" % _arr(s.release))
 				L.append("release_at = %s" % repr_str(s.release_at))
+				if s.at != "":
+					L.append("at = %s" % repr_str(s.at))
 				if s.release_bound:
 					L.append("release_bound = true")
 				if s.release_slot:
@@ -221,6 +234,8 @@ static func _parallel_lines(parallel: Dictionary) -> Array:
 				L.append("hold = %s" % _arr(s.hold))
 				L.append("release = %s" % _arr(s.release))
 				L.append("release_at = %s" % repr_str(s.release_at))
+				if s.at != "":
+					L.append("at = %s" % repr_str(s.at))
 				if s.release_bound:
 					L.append("release_bound = true")
 				if s.release_slot:
@@ -265,6 +280,14 @@ static func _movers_lines(movers: Dictionary) -> Array:
 	return L
 
 
+## move 里的四个开关取真值：**只有真 bool 才算 true**。
+## 不能写 `bool(move.get(...))` —— 值若是字符串（写错的配置），Godot 的
+## `bool("yes")` 会直接抛 "Nonexistent 'bool' constructor"，把"报错"变成"崩"。
+## 类型不对由 validate_route 负责报出来。
+static func _flag(v: Variant) -> bool:
+	return v if typeof(v) == TYPE_BOOL else false
+
+
 static func _move_body(move: Dictionary) -> String:
 	var parts: PackedStringArray = ["mover = %s" % repr_str(str(move.get("mover", "")))]
 	if move.has("from"):
@@ -273,16 +296,21 @@ static func _move_body(move: Dictionary) -> String:
 			parts.append("from = %s" % repr_list(frm as Array))
 		else:
 			parts.append("from = %s" % repr_str(str(frm)))
-	var to_spec: Variant = move.get("to", "")
-	if to_spec is Array:
-		parts.append("to = %s" % repr_list(to_spec as Array))
+	# 目标位：写死的 to 与运行时的 to_bound **恰好给一个**（后端 StepDef.__post_init__ 同口径）。
+	# 键序与后端 _move_body（beamyard/config.py:971-986）一致，逐字符对得上。
+	if _flag(move.get("to_bound", false)):
+		parts.append("to_bound = true")
 	else:
-		parts.append("to = %s" % repr_str(str(to_spec)))
-	if bool(move.get("from_bound", false)):
+		var to_spec: Variant = move.get("to", "")
+		if to_spec is Array:
+			parts.append("to = %s" % repr_list(to_spec as Array))
+		else:
+			parts.append("to = %s" % repr_str(str(to_spec)))
+	if _flag(move.get("from_bound", false)):
 		parts.append("from_bound = true")
-	if bool(move.get("bind", false)):
+	if _flag(move.get("bind", false)):
 		parts.append("bind = true")
-	if bool(move.get("occupy", false)):
+	if _flag(move.get("occupy", false)):
 		parts.append("occupy = true")
 	return ", ".join(parts)
 
@@ -408,6 +436,8 @@ static func get_route_header() -> Array:
 		"#   release      = 本步要『归还』的已占资源（在更早的步 acquire/hold 过）",
 		"#   release_at   = 'end' 本步做完才释放（默认）/ 'start' 开始前先释放再占用",
 		"#   wait_until   = 'install' 本步等待到该梁架梁时刻才结束（存梁缓冲，别删）",
+		"#   at           = 本步开工时（资源到手后）把被搬运物放到这个轨道节点上（如 at = 'jigs'",
+		"#                  表示骨架此刻在胎架上）；一直有效到下一步把它搬走",
 		"#",
 		"# ★ 资源释放的两套机制（别搞混）：",
 		"#   ① 自动释放：本步『新获取』但没写进 hold 的资源 → 步结束自动归还（一次性使用）",
@@ -458,6 +488,15 @@ static func validate_route(routes: Array) -> PackedStringArray:
 				errs.append("步骤 %s：parallel 步 release_at 必须为 'end'" % st.name)
 			if st.wait_until != "":
 				errs.append("步骤 %s：parallel 步不允许 wait_until" % st.name)
+			if st.at != "":
+				errs.append("步骤 %s：parallel 步不允许 at（资源都在子路线里）" % st.name)
+			# 后端是在 move / wait_free 那两支里拒绝 parallel 的；前端按 parallel 先分支，
+			# 不在这里补就漏了（顺序差异，不是规则差异）。
+			if st.is_move():
+				errs.append("步骤 %s：parallel 步不允许 move" % st.name)
+			if st.wait_free != "":
+				errs.append("步骤 %s：parallel 步不允许 wait_free" % st.name)
+			_check_not_bound_flags(st, "parallel", errs)
 			for p in st.parallel:
 				if p.is_empty():
 					errs.append("步骤 %s：parallel 元素不能为空串" % st.name)
@@ -468,15 +507,31 @@ static func validate_route(routes: Array) -> PackedStringArray:
 				errs.append("步骤 %s：wait_free 步不允许 acquire/hold/release" % st.name)
 			if st.release_at != "end" or st.wait_until != "" or st.is_move():
 				errs.append("步骤 %s：wait_free 步只允许等待一个资源空闲" % st.name)
+			if st.at != "":
+				errs.append("步骤 %s：wait_free 步不允许 at（它只等资源空闲、不做事）" % st.name)
+			_check_not_bound_flags(st, "wait_free", errs)
 		elif st.is_move():
 			if not _is_zero_pt(st):
 				errs.append("步骤 %s：move 步不允许带时长" % st.name)
 			if not st.acquire.is_empty() or not st.hold.is_empty() or not st.release.is_empty():
 				errs.append("步骤 %s：move 步不允许 acquire/hold/release" % st.name)
+			if st.release_at != "end":
+				errs.append("步骤 %s：move 步 release_at 必须为 'end'（纯移动步）" % st.name)
 			if st.wait_until != "" or st.wait_free != "":
 				errs.append("步骤 %s：move 步不允许 wait_until/wait_free" % st.name)
+			if st.at != "":
+				errs.append("步骤 %s：move 步不允许 at（位置由上车/落地的那个节点决定，不由声明决定）" % st.name)
+			_check_not_bound_flags(st, "move", errs)
 			if not st.move.has("mover") or str(st.move.get("mover", "")).is_empty():
 				errs.append("步骤 %s：move 缺 mover" % st.name)
+			# 目标位：写死的 to 与运行时的 to_bound **恰好给一个**（与后端同口径）
+			var given_to: Array = []
+			for k in ["to", "to_bound"]:
+				if st.move.has(k):
+					given_to.append(k)
+			if given_to.size() != 1:
+				errs.append("步骤 %s：move 的 to 与 to_bound 必须恰好给一个，实际 %s"
+					% [st.name, str(given_to) if not given_to.is_empty() else "都没给"])
 			var to_spec: Variant = st.move.get("to", "")
 			if to_spec is Array:
 				if (to_spec as Array).is_empty():
@@ -484,26 +539,55 @@ static func validate_route(routes: Array) -> PackedStringArray:
 				for node in (to_spec as Array):
 					if str(node).is_empty():
 						errs.append("步骤 %s：move 的 to 数组含空位置名" % st.name)
-			elif str(to_spec).is_empty():
-				errs.append("步骤 %s：move 缺 to" % st.name)
+			elif st.move.has("to") and str(to_spec).is_empty():
+				errs.append("步骤 %s：move 的 to 必须为非空位置名" % st.name)
 			for key in st.move:
-				if key not in ["mover", "to", "from", "from_bound", "bind", "occupy"]:
+				if key not in ["mover", "to", "to_bound", "from", "from_bound", "bind", "occupy"]:
 					errs.append("步骤 %s：move 含未知键 %s" % [st.name, str(key)])
+			# 四个开关必须是真的 bool —— 写 'yes' 这类字符串后端会报错
+			for flag in ["bind", "occupy", "from_bound", "to_bound"]:
+				if st.move.has(flag) and not (st.move[flag] is bool):
+					errs.append("步骤 %s：move 的 %s 必须是 true/false" % [st.name, flag])
 			var frm_spec: Variant = st.move.get("from", "")
 			if frm_spec is Array:
 				if (frm_spec as Array).is_empty():
 					errs.append("步骤 %s：move 的 from 数组不能为空" % st.name)
 			elif st.move.has("from") and str(frm_spec).is_empty():
 				errs.append("步骤 %s：move 的 from 必须为非空位置名" % st.name)
-			if bool(st.move.get("from_bound", false)) and st.move.has("from"):
+			if _flag(st.move.get("from_bound", false)) and st.move.has("from"):
 				errs.append("步骤 %s：move 的 from 与 from_bound 不能同时给" % st.name)
-			if bool(st.move.get("occupy", false)) and not (to_spec is Array):
+			if _flag(st.move.get("to_bound", false)) and _flag(st.move.get("bind", false)):
+				errs.append("步骤 %s：move 的 to_bound 与 bind 不能同时给（说的不是一台车）" % st.name)
+			if _flag(st.move.get("occupy", false)) and not (to_spec is Array):
 				errs.append("步骤 %s：move 的 occupy 只用于 to 为数组" % st.name)
 		else:
 			for h in st.hold:
 				if h not in st.acquire:
 					errs.append("步骤 %s：hold %s 超出 acquire（hold ⊆ acquire）" % [st.name, str(h)])
+		for pair in [["acquire", st.acquire], ["hold", st.hold], ["release", st.release]]:
+			_check_names(st, str(pair[0]), pair[1] as Array[String], errs)
 	return errs
+
+
+## 资源名数组：空串 / 重复。空串会让后端建出一个名字是空串的资源（静默怪配置）；
+## 重复则是写配置时的笔误。两者后端都不报，属前端能提前拦下的。
+static func _check_names(st: RouteStep, label: String, arr: Array[String], errs: PackedStringArray) -> void:
+	var seen := {}
+	for k in arr:
+		if k.strip_edges().is_empty():
+			errs.append("步骤 %s：%s 含空资源名" % [st.name, label])
+		elif seen.has(k):
+			errs.append("步骤 %s：%s 有重复项 %s" % [st.name, label, k])
+		else:
+			seen[k] = true
+
+
+## release_bound / release_slot 只用于普通步（后端：不能与 move / parallel 同时出现）
+static func _check_not_bound_flags(st: RouteStep, kind: String, errs: PackedStringArray) -> void:
+	if st.release_bound:
+		errs.append("步骤 %s：%s 步不允许 release_bound" % [st.name, kind])
+	if st.release_slot:
+		errs.append("步骤 %s：%s 步不允许 release_slot" % [st.name, kind])
 
 
 static func _is_zero_pt(st: RouteStep) -> bool:
@@ -522,8 +606,8 @@ static func validate_runconfig(cfg: RunConfig) -> PackedStringArray:
 			errs.append_array(validate_route(cfg.parallel[typ][sub] as Array))
 	for name in cfg.tracks:
 		var td := cfg.tracks[name] as TrackDef
-		if td.kind != "ring":
-			errs.append("轨道 %s：仅支持 kind='ring'，实际 %s" % [str(name), td.kind])
+		if td.kind not in ["ring", "path"]:
+			errs.append("轨道 %s：kind 应为 'ring' | 'path'，实际 %s" % [str(name), td.kind])
 		if td.positions.size() < 2:
 			errs.append("轨道 %s：至少 2 个位置" % str(name))
 		# 位置唯一

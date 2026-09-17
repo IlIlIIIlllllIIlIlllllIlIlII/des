@@ -20,16 +20,25 @@ static func build(layout: YardLayout) -> Dictionary:
 	var scenario_toml := TomlWriter.write_scenario(sc, false)
 	var process_toml := TomlWriter.write_process(cfg)
 	var demand_toml := TomlWriter.write_demand(demand, sc.install_start, sc.install_per_day)
+	# 落盘前的结构自检 —— 后端的 exit 0 抓不到这类错（栈桥塌陷、边长少算都能跑通），
+	# 所以"生成物合法性"必须由生产方自己保证，见 godot/PLAN_m3_base.md §1 的"假绿灯"。
+	var errors := TomlWriter.validate_runconfig(cfg)
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
 		"demand": demand_toml,
 		"warnings": warnings,
+		"errors": errors,
 	}
 
 
 static func build_and_save(layout: YardLayout, out_dir: String) -> Dictionary:
 	var res := build(layout)
+	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）
+	var errors := res["errors"] as PackedStringArray
+	if not errors.is_empty():
+		res["save_errors"] = ""
+		return res
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	var errs: PackedStringArray = []
 	errs.append(str(_write_file(out_dir.path_join("scenario.toml"), res["scenario"])))
