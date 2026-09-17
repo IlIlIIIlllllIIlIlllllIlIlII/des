@@ -26,6 +26,7 @@ signal changed
 const S_NO_LAYOUT := "no_layout"       # 出不了提示词（缺布局/schema）
 const S_IDLE := "idle"                 # 可以开始 / 可以改
 const S_REQUESTING := "requesting"     # 在等模型回复
+const S_DIGESTING := "digesting"       # 链到手了，在让后端解析器出工序清单
 const S_READY := "ready"               # 有链了，可以试运行 / 继续改
 const S_TRIAL_RUNNING := "trial_running"
 const S_PASSED := "passed"             # 试运行跑通了（四条判据都过）
@@ -46,9 +47,23 @@ var stage := ""                    # 给人看的一句话（"第 2 轮"、"在�
 var round_no := 0
 var chain := ""                    # 当前这一版工序链（AI 出的 / 兜底的 / 手工的）
 var chain_source := ""
+var chain_round := 0               # 当前这一版是第几轮产出的（0 = 兜底/手工）
+## 当前这一版链的**工序清单**（后端解析器 dump 出来的；`[{beam, steps:[...]}]`）。
+## 它是**事实**：就是把 `chain` 交给同一个解析器解析的结果。
+var chain_routes: Array = []
+var chain_parallel: Array = []
+## 模型写的那段**工艺说明**（围栏之外的原文）—— 它描述的是"打算怎么做"，含"为什么"。
+## 与 `chain_routes` 互补：一个给理由，一个给事实；对不上本身就是有用的信号。
+var reply_prose := ""
+## 最近一次模型回复的**完整原文**（含围栏）。围栏提取失败时靠它手工粘贴 —— 也靠它看原文。
+var reply_raw := ""
 var error_text := ""               # **原文**，不是转述
 var error_kind := ""               # ChatClient 的 ERR_* 或 "gate"/"assembly"
-var last_reply := ""               # 模型最近一次的原始回复（围栏提取失败时靠它）
+## **非致命但必须看得见**的事。目前两个值：
+##   "no_digest" —— 清单出不来（python 跑不起来之类），链本身没问题
+##   "no_prose"  —— 模型这一轮没写说明，链照样能用，只是你没法先读它的理由
+var warning_kind := ""
+var warning_text := ""
 var usage := {}                    # 累计 token（含缓存）
 var trial := {"ok": false, "ran": false, "makespan": -1.0, "makespan_text": "",
 	"reason": "", "report": "", "trace": ""}
@@ -65,7 +80,7 @@ var cfg: Dictionary = {}           # {python_path, repo_root, staging_dir, out_d
                                    #  scenario_name, max_tokens, effort, thinking, timeout_s}
 
 var _job = null                    # ChatJob 或 RunJob
-var _job_kind := ""                # "chat" | "parse" | "trial"
+var _job_kind := ""                # "chat" | "digest" | "parse" | "trial"
 var _pending := ""                 # "revise" | "repair" | "start"
 
 
@@ -94,8 +109,8 @@ func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_:
 # ------------------------------------------------------------------ 入口
 
 func can_start() -> bool:
-	return state != S_NO_LAYOUT and state != S_REQUESTING and state != S_TRIAL_RUNNING \
-		and client != null
+	return state != S_NO_LAYOUT and state != S_REQUESTING and state != S_DIGESTING \
+		and state != S_TRIAL_RUNNING and client != null
 
 
 ## 第一轮（或重开一轮）。
@@ -105,8 +120,8 @@ func start(brief: String) -> void:
 		return
 	history = [{"role": "user", "content": PromptBuilder.first_user_message(brief)}]
 	round_no = 0
-	chain = ""
-	chain_source = ""
+	_clear_chain()
+	reply_raw = ""
 	_send("start")
 
 
@@ -141,15 +156,13 @@ func use_fallback() -> void:
 	if not errs.is_empty():
 		_set_failed("fallback", "兜底生成器自己的结构自检没过：\n" + "\n".join(errs))
 		return
-	chain = _routes_and_parallel_only(str(res["process"]))
-	chain_source = SRC_FALLBACK
-	error_text = ""
-	error_kind = ""
-	state = S_READY
-	stage = "已用布局兜底生成起点"
 	# 兜底那一版**不写进对话历史** —— 历史是"和模型说过的话"，
 	# 塞一段它没说过进去，下一轮它就会以为那是自己写的。
-	_touch()
+	_set_chain(_routes_and_parallel_only(str(res["process"])), SRC_FALLBACK, "")
+	error_text = ""
+	error_kind = ""
+	stage = "已用布局兜底生成起点"
+	_after_chain()
 
 
 # ------------------------------------------------------------------ 推进
@@ -168,6 +181,8 @@ func tick() -> bool:
 	match kind:
 		"chat":
 			_on_chat(res)
+		"digest":
+			_on_digest(res)
 		"parse":
 			_on_parse(res)
 		"trial":
@@ -180,8 +195,8 @@ func cancel() -> void:
 	if _job != null and _job.has_method("cancel"):
 		_job.cancel()
 		stage = "已取消"
-	if state == S_TRIAL_RUNNING:
-		state = S_READY   # 试运行取消 = 回到了"有链但没验"的状态
+	if state == S_TRIAL_RUNNING or state == S_DIGESTING:
+		state = S_READY   # 取消 = 回到了"有链但没验"的状态
 
 
 # ------------------------------------------------------------------ 请求一轮
@@ -226,28 +241,27 @@ func _on_chat(res: Dictionary) -> void:
 		error_text = str(e.get("message", ""))
 		if str(e.get("raw", "")) != "" and str(e.get("raw", "")) != error_text:
 			error_text += "\n\n原文：\n" + str(e["raw"])
-		last_reply = str(res.get("raw_body", ""))
-		state = S_FAILED
+		# 这一轮连回复都没有 —— **不许留上一轮的原文冒充"最近一次"**
+		reply_raw = ""
+		state = S_FAILED          # 链与说明**都不动**（旧说明仍然准确地描述着旧链）
 		stage = "请求失败（%s）" % error_kind
 		return
+	var reply := str(res.get("text", ""))
+	reply_raw = reply             # 提到 stop 判定之前：下面几条路径都覆盖得到
 	if str(res.get("stop", "")) == ChatClient.STOP_TRUNCATED:
 		# 截断的回复**不许当结果用**：它多半缺了后半条链，而缺的部分不会自己暴露
 		error_kind = "truncated"
 		error_text = "模型回复被截断了（max_tokens 不够）。这一轮没取用，请加大上限或重来。"
-		last_reply = str(res.get("text", ""))
 		state = S_FAILED
 		stage = "回复被截断"
 		return
 	if str(res.get("stop", "")) == ChatClient.STOP_REFUSED:
 		error_kind = "refused"
 		error_text = "模型拒绝了这一轮请求。"
-		last_reply = str(res.get("text", ""))
 		state = S_FAILED
 		stage = "被拒"
 		return
 
-	var reply := str(res.get("text", ""))
-	last_reply = reply
 	history.append({"role": "assistant", "content": reply})
 	var got := FenceExtract.extract(reply)
 	if not bool(got["ok"]):
@@ -265,13 +279,118 @@ func _on_chat(res: Dictionary) -> void:
 		state = S_FAILED
 		stage = "工序链里混进了布局专属的节"
 		return
-	chain = str(got["text"])
-	chain_source = SRC_AI
+	_set_chain(str(got["text"]), SRC_AI, str(got["prose"]))
+	error_text = ""
+	error_kind = ""
+	_after_chain()
+
+
+# ------------------------------------------------------------------ 链与它的清单（唯一写入点）
+
+## **链、来源、轮次、说明、清单 —— 只在这里被写。**
+##
+## 分开写迟早出现"**新链配旧说明**"，而那种错**不报错**：用户会照着上一版的说明和清单，
+## 去验收这一版的链。
+##
+## 围栏失败 / 截断 / 拒绝 / 请求失败**一律不走这里**：那些路径没产出新链，
+## 所以链与说明都不许动（旧的说明仍然准确地描述着旧链）。
+func _set_chain(new_chain: String, source: String, prose: String) -> void:
+	chain = new_chain.strip_edges()
+	chain_source = source
+	chain_round = round_no if source == SRC_AI else 0
+	reply_prose = prose.strip_edges()
+	chain_routes = []
+	chain_parallel = []
+	# **链一换，试运行结果就作废。** 不作废的话 `save_to()` 会放行一份没验过的新链，
+	# 还在 generated.json 里写 `"tested": true` + 上一版的 makespan —— 数字错而无声。
+	trial["ran"] = false
+	trial["ok"] = false
+	trial["makespan"] = -1.0
+	trial["makespan_text"] = ""
+	trial["reason"] = ""
+	if source == SRC_AI and reply_prose == "":
+		warning_kind = "no_prose"
+		warning_text = ("模型这一轮没写工艺说明（协议要求它写）。链是能用的，"
+			+ "但你没法先读一遍它的思路 —— 想补就说一句「把工艺说明补上」。")
+	else:
+		_warn_clear()
+
+
+func _clear_chain() -> void:
+	chain = ""
+	chain_source = ""
+	chain_round = 0
+	reply_prose = ""
+	chain_routes = []
+	chain_parallel = []
+	_warn_clear()
+	trial["ran"] = false
+	trial["ok"] = false
+	trial["makespan"] = -1.0
+	trial["makespan_text"] = ""
+	trial["reason"] = ""
+
+
+func _warn_clear() -> void:
+	warning_kind = ""
+	warning_text = ""
+
+
+## 给界面用的一句话标签。**界面不许自己拼这句** —— 拼就要判断来源。
+func chain_label() -> String:
+	match chain_source:
+		SRC_AI:
+			return "AI 第 %d 版" % chain_round
+		SRC_FALLBACK:
+			return "兜底起点（程序按布局生成）"
+		SRC_HAND:
+			return "手工编辑"
+		_:
+			return "（还没有工序链）"
+
+
+## 链就位之后的固定动作：写 staging（试运行与落盘的输入）→ 让后端解析器出清单。
+## **清单由后端算**：前端没有 TOML reader，自己扫一遍就是第二份会漂开的读取器。
+func _after_chain() -> void:
+	var staged := _write_staging()
+	if not bool(staged["ok"]):
+		_set_failed(str(staged.get("kind", "assembly")), str(staged["reason"]))
+		return
+	stage = "清单：交给后端解析器（%s）" % chain_label()
+	var job := RunJob.new(ParseGate.digest_argv(_py(), _repo(),
+		str(staged["scenario"]), str(staged["process"]), str(staged["demand"])),
+		"工序清单", 120.0)
+	job.start()
+	_job = job
+	_job_kind = "digest"
+	state = S_DIGESTING
+
+
+func _on_digest(res: Dictionary) -> void:
+	var r := ParseGate.interpret_digest(res)
+	if not bool(r["ok"]):
+		if bool(r["fatal"]):
+			# **链本身没过后端解析** —— 与按 :try 会得到的是同一份原文，可以直接 :fix
+			error_kind = "parse"
+			error_text = str(r["errors"])
+			state = S_FAILED
+			stage = "后端解析没过"
+			return
+		# 环境/工具问题：**链没问题，不判失败**（判了就是白丢一份可用的配置）
+		warning_kind = "no_digest"
+		warning_text = str(r["errors"])
+		state = S_READY
+		stage = "%s：链就绪（清单没出来，打 `:show` 看原文）" % chain_label()
+		return
+	chain_routes = r["routes"] as Array
+	chain_parallel = r["parallel"] as Array
 	error_text = ""
 	error_kind = ""
 	state = S_READY
-	stage = "第 %d 轮：拿到工序链（%d 行）" % [round_no, chain.split("\n").size()]
-	_write_staging()
+	var n := 0
+	for rt in chain_routes:
+		n += ((rt as Dictionary).get("steps", []) as Array).size()
+	stage = "%s：工序链 + 清单（%d 步）" % [chain_label(), n]
 
 
 func _model_label() -> String:

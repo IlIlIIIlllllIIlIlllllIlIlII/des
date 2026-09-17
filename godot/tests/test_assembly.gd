@@ -72,12 +72,48 @@ func _test_fence() -> void:
 
 	# 围栏没闭合 = 被截断。**这条要与"格式不对"分开报**：
 	# 处置完全不同（一个是加大 max_tokens 重来，一个是让它改格式）
-	var r4 := FenceExtract.extract("```toml\n" + _chain())
+	# 前面带一段说明，围栏没闭合（= 被截断）——这样还能顺带验"正文没漏进散文"
+	var r4 := FenceExtract.extract("前言。\n\n```toml\n" + _chain())
 	_expect(not r4["ok"], "没闭合的围栏不该被当有效")
 	_expect(str(r4["reason"]).contains("截断"), "要说清是**被截断**了，实得「%s」" % str(r4["reason"]))
 
 	# 空围栏
 	_expect(not FenceExtract.extract("```toml\n\n```\n")["ok"], "空围栏不该算成功")
+
+	# ── 散文（围栏之外的行）：AI 写的那段工艺说明 ─────────────────────
+	_expect(str(r["prose"]) == "说明文字。\n\n再来点说明。",
+		"散文该是围栏前后两段（围栏留下的空行折掉），实得「%s」" % str(r["prose"]))
+	# **本文件最硬的一条**：把围栏正文的**每一行**拿去在散文里搜。
+	# 补集只要算错一行，它必响 —— 比查一两个关键词可靠得多。
+	for line in _chain().strip_edges().split("\n"):
+		_expect(not str(r["prose"]).contains(str(line)),
+			"散文里混进了围栏正文的一行：「%s」" % str(line))
+	_expect(not str(r["prose"]).contains("```"), "散文里不该留围栏标记")
+
+	# 只有围栏、没写说明 —— **不影响取链**（散文的有无不参与任何判定）
+	var bare := FenceExtract.extract("```toml\n" + _chain() + "```\n")
+	_expect(bare["ok"], "没写说明不该影响取链")
+	_expect(str(bare["prose"]) == "", "没写说明时散文该是空的，实得「%s」" % str(bare["prose"]))
+
+	# 说明全在围栏之后
+	var after := FenceExtract.extract("```toml\n" + _chain() + "```\n后半段的说明。")
+	_expect(str(after["prose"]) == "后半段的说明。", "围栏之后的说明也要算进散文")
+
+	# 多段围栏被拒 —— **但散文照给**（用户要读得到模型在想什么）
+	var two_p := FenceExtract.extract(
+		"前。\n\n```toml\na = 1\n```\n\n中间。\n\n```toml\nb = 2\n```\n\n后。")
+	_expect(not two_p["ok"], "多段围栏仍然要拒")
+	_expect(str(two_p["prose"]) == "前。\n\n中间。\n\n后。",
+		"被拒时也要给散文，实得「%s」" % str(two_p["prose"]))
+	_expect(not str(two_p["prose"]).contains("a = 1"), "散文里不许混进围栏正文")
+
+	# 未闭合（被截断）：正文一直吃到末尾，**不许漏进散文冒充"模型的说明"**
+	_expect(str(r4["prose"]) == "前言。",
+		"被截断时围栏正文不许漏进散文，实得「%s」" % str(r4["prose"]))
+
+	# 一段围栏都没有：整段回复字面上就是"围栏外的文字"
+	_expect(str(r3["prose"]) == _chain().strip_edges(),
+		"没围栏时散文就是整段原文，实得「%s」" % str(r3["prose"]))
 
 
 # --------------------------------------------------------------------- 节级闸

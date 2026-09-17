@@ -16,12 +16,28 @@ const MAX_BLOCKS := 8   # 超过这个数说明模型在胡写，不再往下抽
 
 ## 返回：
 ## ```
-## { "ok": bool, "text": String, "label": String, "blocks": int, "reason": String }
+## { "ok": bool, "text": String, "label": String, "blocks": int, "reason": String,
+##   "prose": String }
 ## ```
+##
+## `prose` = **围栏之外的全部原文**（围栏前、围栏后、前后都有都算）—— 也就是模型写的那段
+## 工艺说明。协议（`config_schema.md` §1）要求"每次回复 = 一段说明 + 一段围栏"，说明是给人读的。
+##
+## **它不参与任何判断**：`ok` / `reason` / `text` 的含义一个字都没变 ——
+## 围栏里有没有正文由围栏决定，跟外面写没写说明无关。
+##
+## 它是**按行取补集**算出来的（围栏块占掉的行区间之外全是散文），
+## 所以**结构上不可能**含围栏里的内容 —— 不需要另写一套围栏识别。
+## 只做一件事：把"因围栏被拿掉而留下的连续空行"折成一个空行。
+## **不摘要、不改写、不截断、不判质量**（那是人的活）。
+##
+## 边角：没围栏时整段回复字面上就是"围栏外的文字"，所以 `prose` = 整段原文；
+## 多段围栏被拒时**仍然给散文**（用户要读得到模型在想什么）。
 static func extract(reply: String) -> Dictionary:
 	var blocks := _blocks(reply)
 	var out := {
 		"ok": false, "text": "", "label": "", "blocks": blocks.size(), "reason": "",
+		"prose": _prose(reply, blocks),
 	}
 	if blocks.is_empty():
 		out["reason"] = "回复里没有围栏代码块（应当**恰好一段** ```toml ```）。原文已留着，可手工确认。"
@@ -73,14 +89,55 @@ static func _blocks(reply: String) -> Array:
 			j += 1
 		if not closed:
 			# 没闭合（模型被截断了）——**不当作有效块**，但也不吞掉：
-			# 记下来并打上标记，让 extract 那边如实报成"被截断"而不是"格式不对"
-			out.append({"label": str(open["label"]), "text": "", "unclosed": true})
+			# 记下来并打上标记，让 extract 那边如实报成"被截断"而不是"格式不对"。
+			# 行区间一直吃到末尾：被截断的正文**不许漏进散文**（它会冒充"模型的说明"）。
+			out.append({"label": str(open["label"]), "text": "", "unclosed": true,
+				"start": i, "end": lines.size() - 1})
 			break
-		out.append({"label": str(open["label"]), "text": "\n".join(body)})
+		out.append({"label": str(open["label"]), "text": "\n".join(body),
+			"start": i, "end": j})     # 开、收两行都算块内
 		if out.size() >= MAX_BLOCKS:
 			break
 		i = j + 1
 	return out
+
+
+## 围栏之外的原文 = 所有围栏块 `[start, end]` 行区间的**补集**。
+## 补集是"结构性"的：只要 `_blocks` 认得对，它就不可能夹带围栏正文。
+static func _prose(reply: String, blocks: Array) -> String:
+	if blocks.is_empty():
+		# 一段围栏都没有 —— 整段回复字面上就是"围栏外的文字"
+		return _tidy(reply)
+	var lines := reply.split("\n")
+	var keep := PackedStringArray()
+	var cur := 0
+	for b in blocks:
+		var bd := b as Dictionary
+		var s := int(bd.get("start", 0))
+		while cur < s and cur < lines.size():
+			keep.append(str(lines[cur]))
+			cur += 1
+		cur = maxi(cur, int(bd.get("end", cur)) + 1)
+	while cur < lines.size():
+		keep.append(str(lines[cur]))
+		cur += 1
+	return _tidy("\n".join(keep))
+
+
+## 折叠连续空行（最多留一个）。**只动空白，不动字。**
+## 这一步是必需的：围栏被拿掉后，前后两段说明之间会留下两个空行。
+static func _tidy(s: String) -> String:
+	var out := PackedStringArray()
+	var blank := 0
+	for line in s.strip_edges().split("\n"):
+		if str(line).strip_edges() == "":
+			blank += 1
+			if blank > 1:
+				continue
+		else:
+			blank = 0
+		out.append(str(line))
+	return "\n".join(out).strip_edges()
 
 
 ## 这一行是不是围栏开头？是就返回 {"mark": "```"|"~~~", "label": "toml"}

@@ -64,6 +64,114 @@ static func trial_argv(py: PackedStringArray, repo_root: String,
 	return out
 
 
+## 让**后端自己的解析器**把工序链的结构吐成 JSON —— 前端只负责渲染。
+##
+## 为什么不让前端自己读那段文本：前端**没有** TOML reader（这是 `PLAN_m3_base.md` §5.2 定的），
+## 自己扫一遍就等于造第二份会漂开的读取器。而这里用的是**同一个** `from_toml_split`
+## （解析闸用的也是它），所以清单**结构上不可能**和真跑的东西不一致。
+##
+## 用的是和解析闸同一套 `-c` 引导（`_boot()`），**不动 `beamyard/*.py` 一行**。
+static func digest_argv(py: PackedStringArray, repo_root: String,
+		scenario: String, process: String, demand: String) -> PackedStringArray:
+	var code := _boot(repo_root) + "import json\n" + _DIGEST_PY \
+		.replace("__SCENARIO__", _py_str(scenario)) \
+		.replace("__PROCESS__", _py_str(process)) \
+		.replace("__DEMAND__", _py_str(demand))
+	var out := PackedStringArray(py)
+	out.append("-c")
+	out.append(code)
+	return out
+
+
+## 解析完顺手把每一"步"的字段原样 dump 出来。**这些字段名就是后端的字段名**，
+## 前端不做任何转义或解释 —— 它只负责把这张表画成人能读的样子。
+##
+##  **整段只能用单引号**：`OS.execute` 在 Windows 上按命令行规则解析参数，
+## **双引号会被吃掉**。实测踩过 —— `print("DIGEST_JSON:")` 到了 Python 那边变成
+## `print(DIGEST_JSON:)`，直接语法错。现有的解析闸一直用单引号，才没暴露这件事。
+## **别为了好看把这里的引号换回去。**
+const _DIGEST_PY := """from beamyard.config import RunConfig, Triangle
+cfg = RunConfig.from_toml_split(
+    scenario_path=__SCENARIO__, process_path=__PROCESS__, demand_path=__DEMAND__)
+
+
+def _step(s):
+    # process_time 是 float 或 Triangle（**frozen dataclass，不是元组** —— 实测踩过：
+    # 按元组判断会掉到 json 的默认分支，抛 'Object of type Triangle is not JSON serializable'）
+    pt = s.process_time
+    return {
+        'name': s.name,
+        'process_time': [pt.low, pt.mode, pt.high] if isinstance(pt, Triangle) else float(pt),
+        'acquire': list(s.acquire),
+        'hold': list(s.hold),
+        'release': list(s.release),
+        'release_at': s.release_at,
+        'at': s.at,
+        'wait_until': s.wait_until,
+        'wait_free': s.wait_free,
+        'parallel': list(s.parallel),
+        'move': dict(s.move),
+        'release_bound': s.release_bound,
+        'release_slot': s.release_slot,
+    }
+
+
+d = {
+    'routes': [{'beam': t, 'steps': [_step(x) for x in cfg.routes[t]]} for t in cfg.routes],
+    'parallel': [{'beam': t, 'sub': n, 'steps': [_step(x) for x in cfg.parallel[t][n]]}
+                 for t in cfg.parallel for n in cfg.parallel[t]],
+}
+print('PARSE_OK')
+print('DIGEST_JSON:' + json.dumps(d, ensure_ascii=False))
+"""
+
+
+## 判读清单。**"链有问题"和"工具/环境有问题"必须分开** ——
+## 前者要判失败并把后端异常原文给用户（好去 `:fix`），后者只是提醒（链照样能用）。
+##
+## 返回 `{"ok": bool, "fatal": bool, "errors": String, "routes": Array, "parallel": Array}`：
+##  · `ok`      拿到清单了
+##  · `fatal`   **链本身没过后端解析**（原文在 `errors` 里）
+##  · `!fatal`  环境/工具问题（找不到 python、脚本没输出）—— 链没问题
+static func interpret_digest(res: Dictionary) -> Dictionary:
+	var out := {"ok": false, "fatal": false, "errors": "", "routes": [], "parallel": []}
+	if bool(res.get("timeout", false)):
+		out["errors"] = ("生成工序清单超时（%s）。**链本身没问题**，只是这边没等到结果 —— "
+			+ "打 `:show` 可以看原文。") % str(res.get("err", ""))
+		return out
+	var raw := str(res.get("out", ""))
+	var code := int(res.get("code", -1))
+	if code != 0:
+		if _looks_like_no_python(raw, code):
+			out["errors"] = "找不到 python 可执行文件，清单出不来（去设置页填「Python 路径」）。**链本身没问题。**"
+			return out
+		# 后端抛异常 → **链有问题**
+		out["fatal"] = true
+		out["errors"] = "后端解析没过：\n" + raw.strip_edges()
+		return out
+	var blob := _digest_line(raw)
+	if blob == "":
+		out["errors"] = "解析脚本退出码是 0，但没有输出清单 —— 这是工具的问题，不是链的问题。"
+		return out
+	var parsed: Variant = JSON.parse_string(blob)
+	if not (parsed is Dictionary):
+		out["errors"] = "清单不是合法的 JSON —— 工具的问题，不是链的问题。"
+		return out
+	var d := parsed as Dictionary
+	out["ok"] = true
+	out["routes"] = d.get("routes", [])
+	out["parallel"] = d.get("parallel", [])
+	return out
+
+
+static func _digest_line(out_text: String) -> String:
+	for line in out_text.split("\n"):
+		var s := str(line)
+		if s.begins_with("DIGEST_JSON:"):
+			return s.substr("DIGEST_JSON:".length())
+	return ""
+
+
 # ------------------------------------------------------------------ 判读
 
 ## 闸一的结果。**解析不过就把后端异常原文照还给调用方** ——

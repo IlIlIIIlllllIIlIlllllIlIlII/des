@@ -213,7 +213,9 @@ static func repair_message(previous_chain: String, errors: String) -> String:
 ## 每一轮都要重申的那段请求。**每次都说**，因为用户消息可能被裁掉，
 ## 而"只出工序链"这条协议一旦被忘掉，模型就会开始写容量和需求（那正是被明令禁止的）。
 static func _ask() -> String:
-	return ("请只给我 `[[routes]]` 与 `[[parallel]]` 这两段（整个回复**只放一段围栏块**）。\n"
+	return ("先用**一段话**说明这套工艺怎么排（几步、先后、每步为什么占那几个资源），"
+		+ "**再**给围栏；改一轮时也要重写这段说明。\n"
+		+ "请只给我 `[[routes]]` 与 `[[parallel]]` 这两段（整个回复**只放一段围栏块**）。\n"
 		+ "不要写 `[tracks.*]` / `[movers.*]` / `[mover_pools.*]` / `[scenario]` / `[[demand]]` —— "
 		+ "那些由程序按场布自动补上，写了会被拒。\n"
 		+ "节点名、资源键、数量一律照抄「布局硬约束」，**不要另编**。")

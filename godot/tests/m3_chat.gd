@@ -19,7 +19,10 @@ extends SceneTree
 ##   :save         落盘（没试运行过会被拒）
 ##   :save!        强制落盘（知道没验过；会先留 .bak）
 ##   :restart <…>  重开一轮
-##   :show         打印当前工序链
+##   :why          重印 AI 的工艺说明（围栏之外那段）
+##   :steps        重印工序清单（后端解析器给的）
+##   :raw          打印模型这一轮的完整原文（围栏提取失败时手工粘贴用）
+##   :show         打印工序链全文
 ##   :usage        打印累计用量（含缓存命中）
 ##   :help / ?     帮助
 ##   回车 / q      退出
@@ -36,6 +39,8 @@ var _save_dir := ""
 var _name := ""
 var _brief := ""
 var _last_stage := ""
+var _last_prose := ""
+var _last_steps := ""
 var _queue := PackedStringArray()
 var _batch := false
 
@@ -107,6 +112,7 @@ func _initialize() -> void:
 	if _brief != "":
 		print("布局里写了工艺说明，打 `:brief` 用它开第一轮。")
 	print("打 `:help` 看命令；空回车重来，`q` 退出。")
+	print("拿到链之后会先给你两样：AI 写的工艺说明（为什么这么排）+ 程序给的工序清单（实际写了什么）。")
 	_prompt()
 
 
@@ -128,7 +134,9 @@ func _process(_d: float) -> bool:
 
 
 func _is_busy() -> bool:
-	return _s.state == GenerateSession.S_REQUESTING or _s.state == GenerateSession.S_TRIAL_RUNNING
+	return _s.state == GenerateSession.S_REQUESTING \
+		or _s.state == GenerateSession.S_DIGESTING \
+		or _s.state == GenerateSession.S_TRIAL_RUNNING
 
 
 # ------------------------------------------------------------------ 交互
@@ -200,7 +208,18 @@ func _command(line: String) -> void:
 			else:
 				_s.start(rest)
 		"show":
-			print(_s.chain if _s.chain != "" else "（还没有工序链）")
+			if _s.chain == "":
+				print("（还没有工序链）")
+			else:
+				print("──────── 工序链（%s，完整 %d 行）────────"
+					% [_s.chain_label(), _s.chain.split("\n").size()])
+				print(_s.chain)
+		"steps":
+			_print_steps(true)
+		"why":
+			_print_prose(true)
+		"raw":
+			_print_raw()
 		"usage":
 			print("累计用量：%s" % JSON.stringify(_s.usage))
 			print("（cache_read = 服务端缓存命中；anthropic 才有显式断点，其余是自动前缀缓存）")
@@ -237,7 +256,10 @@ func _help() -> void:
   :save         落盘（没试运行过会被拒）
   :save!        强制落盘（知道没验过；会先留 .bak）
   :restart <…>  重开一轮
-  :show         打印当前工序链
+  :why          重印 AI 的工艺说明
+  :steps        重印工序清单
+  :raw          打印模型这一轮的完整原文（含围栏）
+  :show         打印工序链全文
   :usage        打印累计用量
   空回车        重新提示（不退出）
   q / exit      退出""")
@@ -259,9 +281,13 @@ func _report_step() -> void:
 
 func _print_state() -> void:
 	print("")
-	print("state=%s  source=%s" % [_s.state, _s.chain_source if _s.chain_source != "" else "-"])
-	if _s.chain.strip_edges() != "":
-		print("工序链：%d 行" % _s.chain.split("\n").size())
+	print("state=%s  %s" % [_s.state,
+		_s.chain_label() if _s.chain.strip_edges() != "" else "-"])
+	# 顺序就是给用户读的顺序：**先"为什么"，再"是什么"**，最后才是报错与结果
+	_print_prose(false)
+	_print_steps(false)
+	if _s.warning_text.strip_edges() != "":
+		print("⚠ " + _s.warning_text)
 	if _s.error_text.strip_edges() != "":
 		print("──────── 报错（原文）────────")
 		print(_s.error_text)
@@ -271,3 +297,43 @@ func _print_state() -> void:
 		print("        %s" % str(_s.trial["trace"]))
 	elif bool(_s.trial["ran"]):
 		print("试运行：没跑通")
+
+
+## AI 写的那段工艺说明。**不截断** —— 它就是给人读的。
+## 没变就不重印（否则每条命令都刷一遍，反而读不下去）；这是 `_report_step()` 的既有习惯。
+func _print_prose(force: bool) -> void:
+	var p := _s.reply_prose.strip_edges()
+	if p == "":
+		return              # 空标题没意义 —— `warning_text` 会说明为什么没写
+	if not force and p == _last_prose:
+		print("说明：（同上，打 `:why` 重看）")
+		return
+	_last_prose = p
+	print("──────── AI 说明（%s）────────" % _s.chain_label())
+	print(p)
+
+
+## 工序清单（**后端解析器**给的，描述的是真会跑的东西）。
+func _print_steps(force: bool) -> void:
+	if _s.chain.strip_edges() == "":
+		return
+	if _s.chain_routes.is_empty():
+		# 清单没出来（多半是 python 跑不起来）—— 如实说，并指出退路
+		if force:
+			print("（清单不可用；打 `:show` 看工序链原文）")
+		return
+	var text := ChainDigest.render_text(_s.chain_routes, _s.chain_parallel)
+	if not force and text == _last_steps:
+		print("清单：（同上，打 `:steps` 重看）")
+		return
+	_last_steps = text
+	print(text)
+
+
+## 模型这一轮的**完整原文**（含围栏）。围栏提取失败时靠它手工粘贴 —— 那本来就是它存在的理由。
+func _print_raw() -> void:
+	if _s.reply_raw.strip_edges() == "":
+		print("还没有拿到模型回复的原文。")
+		return
+	print("──────── 模型回复原文（%d 行）────────" % _s.reply_raw.split("\n").size())
+	print(_s.reply_raw)

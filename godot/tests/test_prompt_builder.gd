@@ -91,6 +91,8 @@ func _test_messages() -> void:
 	_expect(m1.contains("[[routes]]"), "第一句里要重申「只要这两段」")
 	_expect(m1.contains("[tracks."), "第一句里要重申禁止写哪些节（这句每轮都得说）")
 	_expect(m1.contains("布局硬约束"), "要提醒它照抄约束里的名字")
+	# `config_schema.md` §1 要求"每次回复 = 说明 + 围栏"，**每轮重申的那半句也得提** ——
+	# 只提围栏不提说明，模型省掉说明就是"合理"的（而说明是给用户看的那一半）
 	# 布局里没写工艺说明时也得能出提示词，而不是给一句空话
 	_expect(PromptBuilder.first_user_message("").contains("常规做法"),
 		"工艺描述为空时该给一句兜底，而不是把空串原样发出去")
@@ -106,6 +108,10 @@ func _test_messages() -> void:
 		"一键修复必须带上报错原文")
 	_expect(m3.contains(chain.strip_edges()), "一键修复要带上当前这一版")
 	_expect(m3.contains("其余原样保留"), "要明说只改出错的地方（否则它会把好的一起改掉）")
+	# `config_schema.md` §1 要求"每次回复 = 说明 + 围栏"，**每轮重申的那半句也得提** ——
+	# 只提围栏不提说明，模型省掉说明就是"合理的"（而说明正是给用户看的那一半）
+	_expect(m1.contains("先用**一段话**说明"), "第一句要重申「先写说明、再给围栏」")
+	_expect(m3.contains("先用**一段话**说明"), "一键修复那句也要重申（它同样走 _ask()）")
 
 
 func _test_history_trim() -> void:

@@ -707,6 +707,38 @@ godot --headless --path godot --script res://tests/m3_chat.gd -- \
 4. 第二次 `:save` 被"目标目录已有配置"挡下，`:save!` 才覆盖并留 `.bak-<时间戳>`，
    `generated.json` 里**没有 key**。
 
+---
+
+## 19. 补：让"AI 出的链"看得懂 —— AI 说明 + 工序清单（2026-09-17）
+
+**闭环**：AI 读布局 → 出一版配置 → **给你两样读懂它的东西** → 你觉得 OK → 试运行。
+「读布局 / 出配置 / 开第一轮 / 试运行」本来就能了，**缺的是"讲清楚"那一环**。
+
+| | 谁产出 | 说什么 | 可靠吗 |
+|---|---|---|---|
+| **AI 说明** | AI，**同一次回复里顺带写**（schema §1 要求"说明 + 恰好一段围栏"） | 它**打算**怎么做，含"为什么" | 是**自述**，可能和实际写的链不符 |
+| **工序清单** | **后端解析器**把 `process.toml` 解析一遍 dump 成 JSON，前端只渲染 | **实际**写成了什么 | 就是那份配置解析出来的，**不可能**不一致 |
+
+**清单一定问后端要**（§20 的决定 1）：前端没有 TOML reader，自己扫一遍就是第二份读取器；
+`ParseGate.digest_argv()` 走 `-c` 引导，调的是**同一个** `from_toml_split`。
+**白赚**：链能不能被解析，从"按 `:try` 才知道"提前到"生成完就知道"。
+
+**三种"不对劲"分开报**：python 跑不起来 → 只提醒（链没问题）；链解析不过 → 判失败 + 后端原文
+（直接可 `:fix`）；模型没写说明 → 只提醒（产物一个字节没变）。
+
+**两样都不落盘**：权威是三份 TOML + `generated.json`；存进 `config/` 只会诱使后来人
+把"自述"当文档信。
+
+**顺手修的 bug**：换链时没作废 `trial` → `save_to()` 会放行没验过的新链，
+还在 `generated.json` 写 `"tested": true` + 上一版的 makespan。
+现在链的写入收进唯一入口 `_set_chain()` / `_clear_chain()`，四件套一起换。
+
+**新增/改动**：`fence_extract.gd`（出 `prose`）、`parse_gate.gd`（`digest_argv`/`interpret_digest`）、
+`chain_digest.gd`（新，只渲染）、`generate_session.gd`（`S_DIGESTING` + 字段 + 收口）、
+`prompt_builder.gd`（`_ask()` 补"先写说明再给围栏"）、`m3_chat.gd`（打印 + `:why`/`:steps`/`:raw`）。
+
+**回归**：前端 25 个测试全 OK（新增 `test_chain_digest.gd`）；后端 `pytest` 227 passed。
+
 **期间修掉一个真 bug**：`makespan` 原先按"含「完工」"去 report 里抠数字，抠到了
 `完工口径：… 需求梁数=8` 的那个 8（且单位当成小时），界面显示成"完工 8.00 小时"。
 现在只认 `makespan(` 那一行、单位从行内读、认不出就报 -1。详见 `TODO.md` 第 21.2 条。

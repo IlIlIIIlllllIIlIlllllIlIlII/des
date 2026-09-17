@@ -1191,3 +1191,59 @@ godot --headless --path godot --script res://tests/m3_chat.gd -- \
 现在 `ParseGate.parse_makespan()` **只认 `makespan(` 那一行**，单位从行内括号里读；
 **认不出单位就报 -1，不替它猜**。`tests/test_run_gate.gd` 里有一条专门的夹具
 （`REPORT_FIXTURE`，形状与真报告一致、含那行陷阱）咬住这件事。
+
+---
+
+## 22. AI 说明 + 工序清单：让"AI 出的链"看得懂（2026-09-17）
+
+**闭环**：AI 读布局 → 出一版工序配置 → **给出两样让你读懂的东西** → 你觉得 OK → 试运行。
+
+| | 谁产出 | 说什么 | 可靠吗 |
+|---|---|---|---|
+| **AI 说明**（散文） | AI，**在同一次回复里顺带写**（`config_schema.md` §1 要求） | 它**打算**怎么做，含"为什么这么排" | 是**自述**，可能与实际写的链不符 |
+| **工序清单**（结构化） | **后端的解析器**把 `process.toml` 解析一遍 dump 成 JSON | **实际**写成了什么 | 就是那份配置解析出来的，**不可能**不一致 |
+
+两者互补：说明给"为什么"，清单给"是什么"；**对不上本身就是有用的信号**。
+
+**为什么清单一定要问后端要**：前端**没有** TOML reader（`PLAN_m3_base.md` §5.2 定的），
+自己扫一遍就是第二份会漂开的读取器。用 `ParseGate.digest_argv()` 走 `-c` 引导，
+调的是**同一个** `RunConfig.from_toml_split`（解析闸用的也是它）。
+**白赚一条**：链能不能被解析，从"按 `:try` 才知道"提前到"生成完就知道"。
+
+**三种"不对劲"分开报**（"不静默降级"的落地）：
+
+| 情况 | 处置 |
+|---|---|
+| python 跑不起来 / 超时 | **不判失败**，只提醒（`warning_kind="no_digest"`）。链没毛病，是环境 |
+| 链解析不过 | **判失败**，后端异常原文照显（`error_kind="parse"`）→ 直接 `:fix` |
+| 模型没写说明 | **不判失败**，只提醒（`warning_kind="no_prose"`）。产物一个字节没变 |
+
+**两样都不落盘**：权威是三份 TOML + `generated.json`。存进 `config/` 只会诱使后来人
+把"自述"当文档信 —— 写两份会漂开。
+
+**顺手修的 bug**：`_on_chat` 换链时没作废 `trial` → `save_to()` 会放行一份**没验过的新链**，
+还在 `generated.json` 写 `"tested": true` + **上一版的 makespan**。
+现在链的写入收进唯一入口 `_set_chain()` / `_clear_chain()`，四件套（链/来源/轮次/说明/清单）
+一起换，`trial` 一起归零。
+
+### 22.1 两条**推理推不出来、必须踩一次**的事实
+
+1. **`OS.execute` 在 Windows 上会把 `python -c` 代码里的双引号吃掉。**
+   实测：`print("DIGEST_JSON:" + ...)` 到了 Python 那边变成 `print(DIGEST_JSON: + ...)`，
+   直接语法错。**所以塞进 `-c` 的 Python 代码只能用单引号。**
+   现有的解析闸一直用单引号（`print('PARSE_OK')`），才一直没暴露这件事。
+   > 写新的 `-c` 引导脚本时**别为了好看换回双引号**。
+
+2. **`Triangle` 是 `@dataclass(frozen=True)`，不是具名元组。**
+   按 `isinstance(x, tuple)` 判断会掉到 `json` 的默认分支，抛
+   `TypeError: Object of type Triangle is not JSON serializable`。
+   要显式取 `[pt.low, pt.mode, pt.high]`。
+
+   两条都是**测试当场逮到的** —— 这也是"清单的牙"那条测试存在的意义：
+   它拿磁盘上的人工基准对账，不是拿自己的输出当基准。
+
+### 22.2 命令行界面新增的三条命令
+
+`:why`（重印 AI 说明）、`:steps`（重印工序清单）、`:raw`（打印模型这一轮的完整原文，
+围栏提取失败时手工粘贴用 —— 那本来就是 `last_reply` 当初想干的事）。
+说明与清单都**变了才重印**（照抄 `_report_step()` 里 `_last_stage` 的既有写法）。

@@ -50,23 +50,34 @@ func _process(_d: float) -> bool:
 	_srv.poll()
 	_s.tick()
 	_waited += 1
+	if _busy():
+		# 兜底，免得某一阶段悄悄挂死
+		if _waited > 18000:
+			_fails.append("阶段 %d 迟迟没结论（state=%s stage=%s）" % [_phase, _s.state, _s.stage])
+			_done()
+		return false
+	_waited = 0
 	match _phase:
 		0:
-			if _s.state != GenerateSession.S_REQUESTING:
-				_check_chat()
-				_start_trial()
+			_check_chat()
+			_start_trial()
 		1:
-			if _s.state != GenerateSession.S_TRIAL_RUNNING and _s.state != GenerateSession.S_REQUESTING:
-				_check_trial()
-				_start_save()
+			_check_trial()
+			_start_save()
 		2:
-			if _waited > 3:
-				_check_save()
-				_done()
-	if _waited > 18000:   # 兜底，免得某一阶段悄悄挂死
-		_fails.append("阶段 %d 迟迟没结论（state=%s stage=%s）" % [_phase, _s.state, _s.stage])
-		_done()
+			_check_save()
+			_start_revise()
+		3:
+			_check_revise_invalidates()
+			_done()
 	return false
+
+
+## 在跑活（等模型 / 出清单 / 试运行）就别推进阶段。
+func _busy() -> bool:
+	return _s.state == GenerateSession.S_REQUESTING \
+		or _s.state == GenerateSession.S_DIGESTING \
+		or _s.state == GenerateSession.S_TRIAL_RUNNING
 
 
 # --------------------------------------------------------------------- 阶段
@@ -119,6 +130,27 @@ func _check_chat() -> void:
 	_expect(_s.chain_source == GenerateSession.SRC_AI, "来源该标成 AI")
 	_expect(int(_s.usage["in"]) > 0 and int(_s.usage["cache_read"]) > 0,
 		"用量要累计（含缓存命中），实得 %s" % str(_s.usage))
+	# ── 两样要给用户看的东西 ────────────────────────────────────────
+	# ① AI 说明 = 围栏之外那段
+	_expect(_s.reply_prose == "这里是一段说明。",
+		"AI 说明该被切出来，实得「%s」" % _s.reply_prose)
+	for line in _chain_fixture.strip_edges().split("\n"):
+		_expect(not _s.reply_prose.contains(str(line)),
+			"说明里绝不许混进围栏正文的一行：「%s」" % str(line))
+	_expect(_s.reply_raw.contains("```toml") and _s.reply_raw.contains("这里是一段说明。"),
+		"完整原文要留着（围栏提取失败时手工粘贴靠它）")
+	# ② 工序清单 = **后端解析器**给的，不是前端扫出来的
+	_expect(not _s.chain_routes.is_empty(),
+		"清单该出得来（state=%s，warning=%s）" % [_s.state, _s.warning_text])
+	_expect(_s.warning_kind == "", "一切正常时不该有提醒，实得「%s」" % _s.warning_kind)
+	var n := 0
+	for rt in _s.chain_routes:
+		n += ((rt as Dictionary).get("steps", []) as Array).size()
+	_expect(n == _count_heads(_chain_fixture, "[[routes."),
+		"清单步数该等于链里 [[routes. 的块数（清单 %d，链 %d）"
+		% [n, _count_heads(_chain_fixture, "[[routes.")])
+	_expect(_s.chain_round == 1, "该标成第 1 轮产出，实得 %d" % _s.chain_round)
+	_expect(_s.chain_label() == "AI 第 1 版", "标签该由逻辑核给出，实得「%s」" % _s.chain_label())
 	# staging 在这一步就该有了：**只有完整回复才写 staging**
 	var staged := ProjectSettings.globalize_path(WORK.path_join("stage/process.toml"))
 	_expect(FileAccess.file_exists(staged), "拿到链之后 staging 里该有 process.toml")
@@ -164,6 +196,28 @@ func _check_save() -> void:
 		"generated.json 里**绝不许出现 API Key**")
 
 
+## 改一轮 → **试运行成绩必须作废**。
+## 不作废的话 `save_to()` 会放行一份没验过的新链，还在 generated.json 里写
+## `"tested": true` + **上一版的 makespan** —— 数字错而无声。
+func _start_revise() -> void:
+	_srv.reset()
+	_srv.script_reply(MOCK.chat_ok("第二版的说明：我把养护时间改短了。\n\n```toml\n%s\n```\n"
+		% _chain_fixture))
+	_s.revise("养护时间改短一点")
+	_phase = 3
+
+
+func _check_revise_invalidates() -> void:
+	_expect(_s.state == GenerateSession.S_READY,
+		"改一轮该拿到新链（state=%s，err=%s）" % [_s.state, _s.error_text])
+	_expect(_s.reply_prose.contains("第二版的说明"), "说明该换成新那一版")
+	_expect(_s.chain_round == 2, "该标成第 2 轮，实得 %d" % _s.chain_round)
+	_expect(not bool(_s.trial["ok"]), "**换链之后试运行成绩必须作废**")
+	_expect(not bool(_s.trial["ran"]), "作废要作废彻底（ran 也要清）")
+	var r := _s.save_to(ProjectSettings.globalize_path(WORK.path_join("after_revise")))
+	_expect(not bool(r["ok"]), "没验过的新链**不许落盘**，实得「%s」" % str(r["reason"]))
+
+
 # --------------------------------------------------------------------- 纯逻辑（不用端点）
 
 func _test_pure() -> void:
@@ -189,12 +243,23 @@ func _test_pure() -> void:
 	# 兜底起点：**取出来的必须是工序链那一段**，不含程序补的节
 	# （不切的话下一次拼装会被节级闸拒掉自己上一版）
 	s.use_fallback()
-	_expect(s.state == GenerateSession.S_READY, "兜底该给出起点，实得 %s" % s.state)
+	# 兜底也会去跑一次清单（python，不走假端点）—— 在这里把它推完，别让 job 悬着
+	_pump(s, 20000)
+	_expect(s.state == GenerateSession.S_READY, "兜底该给出起点，实得 %s（%s）"
+		% [s.state, s.error_text])
 	_expect(s.chain_source == GenerateSession.SRC_FALLBACK, "来源要标成兜底")
+	_expect(s.chain_label() == "兜底起点（程序按布局生成）",
+		"标签该由逻辑核给出，实得「%s」" % s.chain_label())
 	_expect(s.chain.contains("[[routes."), "兜底起点里该有工序链")
 	_expect(not s.chain.contains("[tracks."),
 		"兜底起点里**不许**留 [tracks]（那是程序那半，留着会被自己的节级闸拒掉）")
 	_expect(SectionGate.check(s.chain).is_empty(), "兜底起点该能过自己的节级闸")
+	# 兜底那一版**没有 AI 说明**，但**不该报 no_prose** —— 那不是模型写的，谈不上"漏写"
+	_expect(s.reply_prose == "", "兜底不是模型回复，说明该是空的")
+	_expect(s.warning_kind != "no_prose", "兜底不该被说成「模型没写说明」")
+	# 兜底的链照样该有清单（用户要能读懂它）
+	_expect(not s.chain_routes.is_empty(),
+		"兜底那一版也该有清单（warning=%s）" % s.warning_text)
 
 	# 没试运行就想存 → 明确拒绝（这就是"不静默降级"在落盘这一步的落地）
 	var r := s.save_to(ProjectSettings.globalize_path(WORK.path_join("untested")))
@@ -204,6 +269,31 @@ func _test_pure() -> void:
 
 
 # --------------------------------------------------------------------- 杂项
+
+## 数一段文本里**行首**是某个前缀的行有几行。
+## **不能按"子串出现次数"数** —— 基准链顶部的说明里就提到过 `[[routes.梁型]]`，
+## 那样会多算一个（`test_chain_digest` 里已经栽过一次）。
+func _count_heads(hay: String, prefix: String) -> int:
+	var n := 0
+	for line in hay.split("
+"):
+		if str(line).strip_edges(true, false).begins_with(prefix):
+			n += 1
+	return n
+
+
+## 把 session 的活推完（兜底那一步会去跑一次清单 —— 那是 python，不走假端点，
+## 所以在这里用 `tick()` + 睡一下就能推完，不必等主循环）。
+func _pump(s: GenerateSession, max_ms: int) -> void:
+	var t0 := Time.get_ticks_msec()
+	while Time.get_ticks_msec() - t0 < max_ms:
+		s.tick()
+		if s.state != GenerateSession.S_REQUESTING \
+				and s.state != GenerateSession.S_DIGESTING \
+				and s.state != GenerateSession.S_TRIAL_RUNNING:
+			return
+		OS.delay_msec(20)
+
 
 ## 从基准 process.toml 里切出"工序链那一段"（`[[routes]]` + `[[parallel]]`）。
 ## **现切不存副本** —— 存一份就等于又造了个会过期的基准。
