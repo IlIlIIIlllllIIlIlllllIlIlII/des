@@ -903,3 +903,150 @@ move = { mover = 'g1', from_bound = true, to_bound = true }
 **验收**：pytest 227 passed（220 + 7 条闸门）；前端 17 个脚本全过；前端写出的 TOML 喂给后端
 真解析器 `RunConfig.from_toml_split` → `gan_line` 为 `path`、13 节点；端到端 makespan 20.02 天
 与手工基准逐位相同、架梁满足率 100%。
+
+---
+
+## 15. ✅ 容量口径统一：一个站 = 一个单位（2026-09-17）
+
+**用户口径（早先就定了）**：**容量不是资源的属性** —— 画布上放一个站就是一个，
+放两个就是两个。调色板那句注释一直写着这件事（`layout_editor.gd` 顶部：
+"每个资源 = 1 个单位：数量 = 画布上放置的个数"）。
+
+**实际是两个口径并存**（这就是它一直没被发现的形态）：
+
+| 路径 | 口径 |
+|---|---|
+| 台车流水线（有 `mover_pools.pallet`） | ✅ 全按站计数；且模板/养护棚/存梁台座**按位注册**成独立 cap-1 资源（`resources.sto1 = 1`…），`form_sets`/`storage_capacity` 置 0 |
+| 老式路径（无池，v1 `ring` 那种） | ⚠️ `bed/form/storage/curing` **按 `sd.capacity` 求和**，而 `rebar/jigs` 按站数 —— 同一条函数里两套口径 |
+| 编辑器 | 调色板默认 cap 全 1、**没有改容量的入口**，但 `capacity` 会写进 `layout.json` |
+
+后果是**同一个数字在两处不是一个意思**：`config/raceway_demo/layout.json` 里 `rebar` 写着
+`capacity: 2`、`jigs` 写着 `2`，而模型按站数算 → 都是 1。**文件里写的和模型用的不是一回事。**
+
+**改法**：
+1. `yard_layout.gd::scenario_overrides()` —— `bed/form/storage/curing` 也改 `+= 1`，全按站计数。
+2. `StationDef.capacity` **退场**（字段/写出/读入/编辑器赋值/调色板 `cap`/默认布局全部去掉）。
+3. **老文件不静默按 1 处理**：`from_dict` 读到 `capacity > 1` → 进 `YardLayout.load_warnings`
+   并由编辑器弹出来（`push_warning` 只进 Godot 控制台，跑起来的用户看不到 ——
+   "6 个存梁台座被当成 1 个"是资源少 6 倍，必须浮到界面上）。牙在
+   `tests/runner.gd::_check_capacity_retired`（老文件报警 + 新文件无 `capacity` 键 + 对照）。
+4. 夹具迁移：`demo_ring`（bed 2 / curing 2 / storage 6 各拆成真的多个站，保住原意与
+   `beds=2`/`storage_capacity=6` 断言）、`pallet_5line`（storage 8 同样拆开；该夹具全仓库零引用）。
+5. `DEFAULT_STATIONS` 常量整段删除（**死代码**，全仓库只有定义、零引用，且带着旧口径的 cap）。
+
+**顺带修掉一条同源 bug**：`config_fallback._node_map()` 的规则是"**同类型的最后一个站胜出**"
+（循环里直接覆盖）—— 于是夹具里多摆一个 `bed2`，工序链的目的地就从 `to = 'bed'` 漂成
+`to = 'bed2'`（实测在 `test_toml_writer` 上炸出来）。改成**优先取"真在轨道上"的那个站**，
+兜底才是"最后一个"。**节点名该由轨道拓扑决定，不该由 `stations` 数组的书写顺序决定。**
+
+**验收**：前端 18 个脚本全过（含新增断言）、pytest 227 passed；
+**对台车模型零影响** —— 用 `config/raceway_demo/layout.json` 重新生成，
+`scenario.toml` 与 `process.toml` 与改前**逐字节一致**。
+
+**遗留**：`config/raceway_demo/layout.json` 里那两处死数据（`rebar: 2`、`jigs: 2`）还在，
+载入时会弹告警。要么删掉这两个键（模型本来就按 1 算），要么真的再摆一个站
+（如果你要 2 个钢筋加工区 / 2 个胎架）—— 这是场地语义，得由用户定。
+
+---
+
+## 16. ⭐ 移梁那一步的**步名**是产成口径的承重墙（2026-09-17 实测）
+
+**病灶**（`beamyard/model.py:762-773`）：
+
+```python
+if step.name == "move":          # ← 产成时刻 = 名为 "move" 的那一步结束的时刻
+    produce_time = t_end
+...
+if produce_time is None:
+    produce_time = ship_time     # ← 链里没有叫 "move" 的步 → 产成 = 装车时刻
+```
+
+**引擎把"这一步是入存梁"这件事挂在步名字符串上**，`StepDef` 里没有显式字段。
+而 `README.md` 只写了一句 `name = 'move'  # 移梁入存梁区建议名 'move'（产成口径约定）` ——
+一个"**建议**"，实际是**承重墙**。
+
+**实测代价**（M3 第 1 轮提示词验证，DeepSeek 把这一步起名 `to_storage`）：
+
+| | 产成时刻（8 片） | makespan | 架梁满足率 |
+|---|---|---|---|
+| 步名 `to_storage` | 240.2 / 240.3 / 480.2 / 480.2 / 720.1 / 720.1 / 960.0 / 960.1 | **40.00 天** | **0%** |
+| ↑ **只改步名成 `move`**，其它一字不动 | ~135 / 154 / … / 480 | **20.03 天** | **100%** |
+| 手写基准（步名 `move`） | 135.5 / 153.8 / 167.8 / 256.1 / 275.7 / 289.4 / 480.3 / 480.5 | 20.02 天 | 100% |
+
+**它是教科书级的"假绿灯"**：不报错、报表照出、`exit 0`，只有数字全错。
+
+**现状**：已在 `config_schema.md` §3.3 与 §4 写成**硬约定 + 为什么**（提示词兜住）。
+第 2 轮验证 5/5 都叫 `move` 了。
+
+**建议另开一片修**（不塞进 M3）：给 `StepDef` 加显式字段（如 `produces = true`），
+老的 `name == "move"` 保留为兼容路径，并在"两者都没给"时**告警**。
+这与仓库一贯原则一致：**引擎知道的事实别靠约定/反推** —— 这里更糟，引擎自己都在猜。
+
+---
+
+## 17. 班组 / 设备容量的**独立指定**（2026-09-17 定：**推后**）
+
+**用户诉求**：钢筋班组、浇筑、张拉、压浆这些**不在布局画布上体现**的资源，
+容量应当**单独指定**（如"2 个班组"），而不是被别的数量牵着走。
+
+**现状（已核实，卡点全在前端；后端早就支持）**：
+
+- 后端：TOML 里写 `resources.rebar_crew = 2` 即可；`concrete_placers` / `tension_jacks` /
+  `grout_machines` / `form_sets` 是内置字段。**没有任何校验或覆盖会拦它。**
+- 前端挡住两处：
+  1. `scripts/data/yard_layout.gd:227` 把 `resources.rebar_crew` **钉死** = 画布上
+     "钢筋加工"站的个数，且**没有任何 UI 输入口** —— 班组是"人"，却被绑在"地点"的数量上；
+  2. 浇筑/张拉/压浆/模板套数**有** SpinBox（`scenes/editor/layout_editor.gd:1833` 起，
+     但调色板 `TEMPLATES`（`layout_editor.gd:9-18`）里**没有 `equipment` 站型**
+     → 画布上放不出来，那组 SpinBox 等于够不着（只能预先手写 `layout.json`）。
+- 台车模型下这四项默认 = 台车数（`scripts/claude/config_fallback.gd:95-98`）。
+
+**为什么可以推后**：将来要改的只有三处 —— `YardLayout`（加字段）、
+`scenario_overrides()`（指定值优先于派生）、编辑器（加面板）；**M3 一处都不碰**。
+
+> **⚠ 前提（M3 必须守住）**：**提示词里的资源数量只能从 `ConfigFallback` 取，
+> 不许写死、不许另算一份**（`AppState.hard_constraints_text()` 现在就是这么写的）。
+> 守住了，推后 = 零返工；守不住才会大范围返工。
+
+**推后期间的代价**（如实记）：界面上表达不了"2 个班组"（只能手写 `layout.json` 或生成后手改）。
+
+---
+
+## 18. M3 方向定案：**AI 只出「工序链」**（2026-09-17，两轮提示词验证后）
+
+**背景**：M3「AI 对话定工艺」开工前先做了两轮**零代码提示词验证**（DeepSeek，
+详见 `PLAN_m3.md` §13/§14）。第 1 轮暴露 5 处问题、第 2 轮 4/5 跑通 —— 结论有两条：
+
+### 18.1 分工改了：AI 只出工序链
+
+| 产出 | 谁 |
+|---|---|
+| `demand.toml` | **程序**（逐字来自 `layout.demand`） |
+| `scenario.toml` 的容量/资源键/统计参数 | **程序**（`ConfigFallback.scenario_params()`） |
+| `scenario.toml` 的 3 个方案级参数 | **用户**（界面选：`completion_event` / `dispatch` / `reliability`） |
+| `process.toml` 的 `[tracks]`/`[movers]`/`[mover_pools]` | **程序** |
+| `process.toml` 的 `[[routes]]`/`[[parallel]]` | **AI（唯一）** |
+
+**为什么**：第 1 轮里 scenario/demand 两份**全是"抄"**（逐字来自布局硬约束）——
+抄对了不加分、抄错了扣分，而且 `completion_event`/`name` 是模型**没有依据的瞎猜**。
+确定的东西不该交给模型。买到的：出错面从"三份文件"缩到"一段工序链"；
+**闸二（布局硬约束扫描）基本退休**（AI 文本里根本不会有容量/需求/轨道行）；
+提示词更短；假绿灯风险大降。
+
+### 18.2 提示词两轮数据（成功率）
+
+| | 第 1 轮 | 第 2 轮 |
+|---|---|---|
+| 跑通 | 0/1 | **4/5（80%）** |
+| 移梁步叫 `move` | ✗ | **5/5 ✓** |
+| `hold` 误用（→ 死锁） | ✗ | **5/5 无** |
+| `xfer_car_*` 用上 | ✗ 全没用 | **5/5 用上** |
+| makespan | 40 天（假） | **20.03 天**（基准 20.02） |
+
+第 1 轮的坑靠**改提示词**（`config_schema.md` 的 `hold`/`release` 反例 + 步名硬约定 +
+约束文本给资源键加用途）全部按住。**唯一残留失败是"漏一步"**（`release` 了没 `acquire` 过的
+`bed`）—— 错误信息精确，正是 M3「一键修复」该管的事，**不追提示词**。
+
+**顺带记一种"合法但不优"写法**（2/5）：在 `rebar_bind` 里把 `bed/浇筑/张拉/压浆` 一次
+acquire、再逐步 release（**占用前移**）。检查全过、本布局 makespan 也没变
+（瓶颈是台座/台车），但它提前占住了设备。**以后某个布局数字不对，先怀疑这里。**
