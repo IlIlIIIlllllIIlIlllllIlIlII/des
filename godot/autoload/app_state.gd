@@ -59,10 +59,15 @@ func hard_constraints_text() -> String:
 	lines.append("# 每行格式：键 = 数量   # 中文名（括号里是它的用途，链里该用上的别漏）")
 	var sc := ConfigFallback.scenario_params(current_layout)
 	var caps := sc.build_resource_capacities()   # 键序 = 全局锁序（acquire 必须按此递增）
+	# 按位建模的工位：资源键 == 站点 id（键在页面里就长这样：`sto1 = 1`、`f1f = 1`）。
+	# 用它来判"这个键是不是地点"，用途说明就能按**规则**给，不必逐个手写。
+	var site_ids := {}
+	for s in current_layout.stations:
+		site_ids[(s as StationDef).id] = true
 	for k in caps:
 		var key := str(k)
 		var label := str(sc.resource_labels.get(key, ""))
-		var tip := _resource_tip(key)
+		var tip := _resource_tip(key, site_ids.has(key))
 		if label == "" and tip == "":
 			lines.append("%s = %s" % [key, str(int(caps[key]))])
 		elif tip == "":
@@ -117,7 +122,13 @@ func hard_constraints_text() -> String:
 ## 资源键的"用途"补充。**光给数量不够**：实测（2026-09-17，DeepSeek）
 ## 端头横移台车在约束里只出现为一个数字 `xfer_car_head = 1`，模型整条工序链**一次都没占用它** ——
 ## 因为"这台设备是干嘛的、什么时候该占"没写出来。给数量不给用途，等于没给。
-static func _resource_tip(key: String) -> String:
+##
+## **按规则生成，不逐个手写**：`is_site` 由调用方算出（资源键 == 站点 id ⇒ 按位建模的工位）。
+## 这样新增工位类站型时**自动带上说明**；只有真正新的一类资源才需要在这里补一条 ——
+## 否则这里就是又一份"会过期的手写副本"（本仓库最贵的那种 bug，见 TODO 第 19 条）。
+static func _resource_tip(key: String, is_site: bool) -> String:
+	if is_site:
+		return "工位：用 `occupy` 占住本线的这一个，**链里必须有步骤占用它**"
 	if key.begins_with("xfer_car_"):
 		return "端头换向设备（台车换线时占用）：**链里必须有步骤占用它**，否则它全程闲着"
 	match key:

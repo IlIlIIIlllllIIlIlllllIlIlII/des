@@ -206,6 +206,7 @@ func scenario_overrides() -> Dictionary:
 	# 默认布局里 `storage: cap 6` 表示"6 个存梁台座"，而主路径（台车模型）压根不看它、
 	# 按站数算成 1 —— 文件里写的和模型用的不是一个数。
 	# 现在一律按站计数，`StationDef.capacity` 已退场（老文件里若还写着 >1 会 push_warning）。
+	var unknown_types := {}
 	for s in stations:
 		var sd := s as StationDef
 		match sd.type:
@@ -217,9 +218,26 @@ func scenario_overrides() -> Dictionary:
 			"cure": curing += 1
 			"jigs": jig += 1
 			"mover": mover += 1
+			"truck", "pallet", "load", "tension", "grout":
+				pass   # 已知、但**不产生顶层容量键**的站型：
+				       #   truck  → 只决定 truck_out（config_fallback 里判）
+				       #   pallet → 走 [movers] / [mover_pools]，不进容量键
+				       #   load / tension / grout → 设备类站，容量目前由默认值给
 			"equipment":
 				for k in sd.params:
 					equip[str(k)] = int(sd.params[k])
+			_:
+				unknown_types[str(sd.type)] = true
+	# **静默漏接**是这里最容易犯的错：站型没有分支 → 不产生任何资源键、也不报错，
+	# 于是那个站在生成的配置里根本不存在、也进不了提示词的约束文本，**而你收不到任何迹象**。
+	# 所以这里 fail-closed 喊出来（新增站型时要同步三处，见 `TODO.md` 第 19 条）。
+	if not unknown_types.is_empty():
+		var names: Array = unknown_types.keys()
+		names.sort()
+		push_warning("布局里有 %d 种站型没有资源键映射：%s —— 它们不会出现在生成的配置里。"
+			% [names.size(), ", ".join(PackedStringArray(names))]
+			+ "新增站型请同步：① 本函数（yard_layout.gd）② config_fallback.gd 的按位建模白名单"
+			+ " ③ AppState._resource_tip()（用途说明）。见 TODO.md 第 19 条。")
 	if bed > 0: o["beds"] = bed
 	if storage > 0: o["storage_capacity"] = storage
 	if rebar > 0:

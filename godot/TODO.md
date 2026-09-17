@@ -1050,3 +1050,45 @@ if produce_time is None:
 **顺带记一种"合法但不优"写法**（2/5）：在 `rebar_bind` 里把 `bed/浇筑/张拉/压浆` 一次
 acquire、再逐步 release（**占用前移**）。检查全过、本布局 makespan 也没变
 （瓶颈是台座/台车），但它提前占住了设备。**以后某个布局数字不对，先怀疑这里。**
+
+---
+
+## 19. 新增一个「资源类型 / 站型」时，必须同步的地方（2026-09-17）
+
+**背景**：M3 的提示词（`config_schema.md` + `hard_constraints_text()`）描述的是**引擎语义**。
+改引擎/布局时，有的半会自动跟上、有的半不会 —— 这份清单就是防止"漏一处、静默失效"。
+
+**关键的区分**：
+
+| | 会不会自动跟上 |
+|---|---|
+| 资源键 / 数量 / 轨道节点 / 站点 id→类型 / 需求行 | ✅ **现算的**（约束文本从 `ConfigFallback.scenario_params()` 取） |
+| `config_schema.md` 的语法与示例、资源**用途说明** | ❌ **手写的**，要同步 |
+
+### 要动的地方（按顺序）
+
+| # | 位置 | 漏了会怎样 |
+|---|---|---|
+| ① | `yard_layout.gd::scenario_overrides()` 的 `match sd.type` | **静默**：那个站在模型里根本不存在。已加 fail-closed（见下） |
+| ② | `config_fallback.gd:140` 的按位建模白名单 `["storage","form","cure"]` | 新工位不会按站注册成独立 cap-1 资源 |
+| ③ | `AppState._resource_tip()`（`autoload/app_state.gd`） | 模型不知道它"什么时候该占"→ **整条链一次都不用**（`xfer_car_*` 就是这么漏的） |
+| ④ | 调色板 `TEMPLATES` / `_default_plan`（`layout_editor.gd:9 / :699`） | 画布上放不出来 / 平面尺寸 1×1 |
+| ⑤ | 回放 `_res_keys_for_type`（`trace_viewer.gd:311`） | 回放里那个站永远暗着 |
+| ⑥ | `config_schema.md` §5 标准链（若该资源是"链里必须占"的） | 模型可能想不到要占它 |
+
+### ① 已经做成 fail-closed（本次）
+
+`scenario_overrides()` 的 `match` 加了 `_` 分支：遇到不认识的 `sd.type` 会 `push_warning`
+喊出来（"这些站型没有资源键映射，不会出现在生成的配置里"），并指向本条。
+`"truck"/"pallet"/"load"/"tension"/"grout"` 是**已知但不产生顶层容量键**的站型，显式列了 `pass`。
+
+### ③ 已经改成**按规则生成**（本次）
+
+`_resource_tip(key, is_site)` —— `is_site` 由"资源键 == 站点 id"判定，
+**工位类站型自动带上**"用 `occupy` 占住本线的这一个，链里必须有步骤占用它"。
+只有真正新的一类资源才需要在这里补一条。
+
+**未解决的小疑点**（先记着，没动）：画布上的 `tension` / `grout` 站
+**不产生 `tension_jacks` / `grout_machines`** 容量（`scenario_overrides()` 里是 `pass`）。
+调色板里本来也没有这两种站型（只从手写 `layout.json` 来），所以影响面小；
+但语义上"摆了个张拉站却没有张拉能力"是说不通的 —— 要用这两种站型之前先处理这里。
