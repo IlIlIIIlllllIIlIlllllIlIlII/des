@@ -136,7 +136,11 @@ func _check_trial() -> void:
 	if _s.state != GenerateSession.S_PASSED:
 		_fails.append("试运行该跑通，实得 state=%s：%s" % [_s.state, _s.error_text])
 		return
-	_expect(float(_s.trial["makespan"]) > 0.0, "该读出 makespan，实得 %s" % str(_s.trial["makespan"]))
+	# 基准链是 20 天量级。断言 >400 小时是为了咬住**单位**：
+	# 报告里写的是 `makespan(天) = 20.02`，当成小时读就会得到 20.02（差 24 倍）。
+	_expect(float(_s.trial["makespan"]) > 400.0,
+		"makespan 该是小时且是 20 天量级，实得 %s（原文：%s）"
+		% [str(_s.trial["makespan"]), str(_s.trial["makespan_text"])])
 	_expect(FileAccess.file_exists(str(_s.trial["trace"])), "trace.json 该在")
 	_expect(ParseGate.trace_version(str(_s.trial["trace"])) >= TraceDoc.MIN_VERSION,
 		"trace 版本要够（否则回放会静默画错）")

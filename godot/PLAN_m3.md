@@ -683,3 +683,30 @@ AI 的工序链文本（[[routes]] + [[parallel]]）
 - `KeyStore.proxy` 存下来了但**没接进 `connect_to_host`**（`HTTPClient.set_http_proxy` 还没用上）。
 - 自签证书的端点：`ChatJob._tls()` 用的是 `TLSOptions.client()`（**校验证书**），
   自签证书过不去 —— 这是**有意的**，宁可拒也不能用 `client_unsafe()`。
+
+---
+
+## 18. 补：没有界面时的验收手段 —— `tests/m3_chat.gd`
+
+§15.3 说的"headless 驱动脚本"原先只做成了**测试**（`test_generate_session.gd`，
+用假端点回基准链）。那只证明机制对，**不能让你拿真模型试**。补一个：
+
+```bash
+godot --headless --path godot --script res://tests/m3_chat.gd -- \
+      config/raceway_demo/layout.json [存档目录] [设置文件]
+```
+
+交互命令：`:brief`（用布局里写的工艺说明开第一轮）、`:fallback`、`:try`、`:fix`、
+`:save` / `:save!`、`:restart`、`:show`、`:usage`、`:help`。管道可喂 → 也是非交互验收脚本。
+
+**实测过的四条**：
+1. 没配 Key → **明确拒绝**并指出 `settings.cfg` 的绝对路径（不假装没配）；
+2. 假 Key → 真发到 DeepSeek，拿回 401，归类 `auth`，**厂商原文照显**（连 JSON 原文一起）
+   —— 顺带证明 DNS/TLS/HTTP 这条真路是通的；
+3. `:fallback → :try → :save` 全离线走通，完工 **480.48 小时**（20.02 天，与基准一致）；
+4. 第二次 `:save` 被"目标目录已有配置"挡下，`:save!` 才覆盖并留 `.bak-<时间戳>`，
+   `generated.json` 里**没有 key**。
+
+**期间修掉一个真 bug**：`makespan` 原先按"含「完工」"去 report 里抠数字，抠到了
+`完工口径：… 需求梁数=8` 的那个 8（且单位当成小时），界面显示成"完工 8.00 小时"。
+现在只认 `makespan(` 那一行、单位从行内读、认不出就报 -1。详见 `TODO.md` 第 21.2 条。

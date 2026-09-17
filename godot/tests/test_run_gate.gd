@@ -16,6 +16,17 @@ const CFG := "res://../config/raceway_demo"
 const OUT := "res://../results/_gatecheck"
 const TRACE := "res://../results/_gatecheck/trace.json"
 
+## 一份**形状与真报告一致**的 report.txt —— 特意带上那行会误导人的
+## `完工口径：… 需求梁数=8`。拿它当夹具，是为了让"抠错行 / 认错单位"这类错
+## **在测试里就现形**（它真发生过，界面上显示成"完工 8.00 小时"）。
+const REPORT_FIXTURE := """方案：x
+完工口径：storage  |  装车运出(truck_out)=True  |  需求梁数=8
+
+-- 完工时间（小时/天）--
+复现次数 n=1：makespan(天) = 20.02 ± 0.00（95%CI [nan, nan] 天）
+架梁满足率（产成 ≤ 架梁时刻）：100%
+"""
+
 var _fails: PackedStringArray = []
 var _skips: PackedStringArray = []
 var _job: RunJob = null
@@ -227,7 +238,7 @@ func _test_check_trial() -> void:
 	_expect(str(r1["reason"]).contains("不算跑通"), "要说清为什么不算，实得「%s」" % str(r1["reason"]))
 
 	# 2) report 在、trace 在，但版本太老
-	_write(report, "完工时间 480.0 小时\n")
+	_write(report, REPORT_FIXTURE)
 	_write(trace, JSON.stringify({"meta": {"version": 3}}))
 	_expect(not ParseGate.check_trial({"code": 0, "out": "", "timeout": false}, dir, trace)["ok"],
 		"trace 版本太老不算跑通（老回放读它会静默画错）")
@@ -236,8 +247,22 @@ func _test_check_trial() -> void:
 	_write(trace, JSON.stringify({"meta": {"version": TraceDoc.MIN_VERSION}}))
 	var r3 := ParseGate.check_trial({"code": 0, "out": "", "timeout": false}, dir, trace)
 	_expect(r3["ok"], "四条都过才算跑通，实得「%s」" % str(r3["reason"]))
-	_expect(absf(float(r3["makespan"]) - 480.0) < 0.5,
-		"该从 report.txt 里读出 makespan，实得 %s" % str(r3["makespan"]))
+	# **本文件最该有牙的一条**：报告写的是 `makespan(天) = 20.02`，而同一份报告里还有
+	# 一行 `完工口径：… 需求梁数=8`。按"含完工"去找就会抠到那个 8（真发生过）。
+	# 所以既要认对行，也要认对**单位**。
+	_expect(absf(float(r3["makespan"]) - 20.02 * 24.0) < 0.5,
+		"该读出 20.02 天 = 480.48 小时，实得 %s" % str(r3["makespan"]))
+	_expect(str(r3["makespan_text"]).contains("makespan(天)"),
+		"原文那一行也要带出来，实得「%s」" % str(r3["makespan_text"]))
+
+	# 单位不认识时**不替它猜**：数字照给，小时数报 -1
+	var weird := ParseGate.parse_makespan("makespan(周) = 3\n")
+	_expect(absf(float(weird["value"]) - 3.0) < 1e-6, "认不出单位也要把数字给出来")
+	_expect(float(weird["hours"]) < 0.0, "认不出单位时**不许瞎换算**（要报 -1）")
+	_expect(absf(float(ParseGate.parse_makespan("makespan(小时) = 12.5\n")["hours"]) - 12.5) < 1e-6,
+		"写小时就是小时")
+	_expect(float(ParseGate.parse_makespan("完全没有\n")["hours"]) < 0.0,
+		"找不到就报 -1，不能编一个 0")
 
 	# 4) 退出码非 0
 	var r4 := ParseGate.check_trial({"code": 1, "out": "炸了", "timeout": false}, dir, trace)

@@ -91,31 +91,33 @@ static func interpret_parse(res: Dictionary) -> Dictionary:
 ## 返回 `{ok, reason, makespan}`；`makespan` 从 report.txt 里抠出来，抠不到就是 -1。
 static func check_trial(res: Dictionary, out_dir: String, trace_path: String) -> Dictionary:
 	if bool(res.get("timeout", false)):
-		return {"ok": false, "makespan": -1.0,
+		return {"ok": false, "makespan": -1.0, "makespan_text": "",
 			"reason": "试运行超时：%s" % str(res.get("err", ""))}
 	var code := int(res.get("code", -1))
 	if code != 0:
 		var raw := str(res.get("out", "")).strip_edges()
 		if _looks_like_no_python(raw, code):
-			return {"ok": false, "makespan": -1.0,
+			return {"ok": false, "makespan": -1.0, "makespan_text": "",
 				"reason": "找不到 python 可执行文件（设置页里填一下 Python 路径）。"}
-		return {"ok": false, "makespan": -1.0,
+		return {"ok": false, "makespan": -1.0, "makespan_text": "",
 			"reason": "试运行退出码是 %d：\n%s" % [code, _tail(raw)]}
 
 	# 退出码 0 之后，**产物一个都不能少** —— 这就是"假绿灯"那道坎
 	var report := out_dir.path_join("report.txt")
 	if not FileAccess.file_exists(report):
-		return {"ok": false, "makespan": -1.0,
+		return {"ok": false, "makespan": -1.0, "makespan_text": "",
 			"reason": "退出码是 0，但没有 %s —— **不算跑通**（这就是「假绿灯」）。" % report}
 	var ver := trace_version(trace_path)
 	if ver < 0:
-		return {"ok": false, "makespan": -1.0,
+		return {"ok": false, "makespan": -1.0, "makespan_text": "",
 			"reason": "退出码是 0，但没有 %s —— **不算跑通**。" % trace_path}
 	if ver < TraceDoc.MIN_VERSION:
-		return {"ok": false, "makespan": -1.0,
+		return {"ok": false, "makespan": -1.0, "makespan_text": "",
 			"reason": ("trace 版本是 %d，回放认的最低是 %d —— 老回放读它会**静默画错**，"
 				+ "所以这不算跑通。") % [ver, TraceDoc.MIN_VERSION]}
-	return {"ok": true, "makespan": _makespan_of(report), "reason": ""}
+	var ms := _makespan_of(report)
+	return {"ok": true, "makespan": float(ms["hours"]),
+		"makespan_text": str(ms["text"]), "reason": ""}
 
 
 ## trace.json 的 `meta.version`。读不到返回 -1。
@@ -137,28 +139,63 @@ static func trace_version(trace_path: String) -> int:
 	return int((meta as Dictionary).get("version", -1))
 
 
-## 从 report.txt 里抠 makespan。抠不到返回 -1（界面显示"没读出来"，而不是显示 0）。
-static func _makespan_of(report_path: String) -> float:
+## 从 report.txt 里读 makespan。
+##
+## ⚠ **只认 `makespan(` 那一行，且单位从行内括号里读。** 这两条都是踩出来的：
+## 早先按"含「完工」"去找，抠到了 `完工口径：storage | 装车运出=True | 需求梁数=8`
+## 里的那个 **8** —— 界面上显示"完工 8.00 小时"，真值是 `makespan(天) = 20.02`。
+## **数字错而无声**，正是本仓库最忌的那一类。
+##
+## 返回 `{"hours": float, "value": float, "unit": String, "text": String}`。
+## 认不出单位时 `hours = -1` 而 `value` 照旧给出来 —— **不替它猜单位**。
+static func parse_makespan(report_text: String) -> Dictionary:
+	var miss := {"hours": -1.0, "value": -1.0, "unit": "", "text": ""}
+	for line in report_text.split("\n"):
+		var s := str(line)
+		var i := s.find("makespan(")
+		if i < 0:
+			continue
+		var j := s.find(")", i)
+		if j < 0:
+			continue
+		var eq := s.find("=", j)
+		if eq < 0:
+			continue
+		var num := _first_number(s.substr(eq + 1))
+		if num == "":
+			continue
+		var unit := s.substr(i + 9, j - i - 9).strip_edges()
+		var v := float(num)
+		var hours := -1.0
+		var low := unit.to_lower()
+		if unit.contains("天") or low.begins_with("day"):
+			hours = v * 24.0
+		elif unit.contains("小时") or low.begins_with("h"):
+			hours = v
+		return {"hours": hours, "value": v, "unit": unit, "text": s.strip_edges()}
+	return miss
+
+
+static func _makespan_of(report_path: String) -> Dictionary:
 	var f := FileAccess.open(report_path, FileAccess.READ)
 	if f == null:
-		return -1.0
+		return {"hours": -1.0, "value": -1.0, "unit": "", "text": ""}
 	var txt := f.get_as_text()
 	f.close()
-	for line in txt.split("\n"):
-		var s := str(line)
-		if s.contains("完工") or s.to_lower().contains("makespan"):
-			# 取这一行里的第一个数字
-			var num := ""
-			var seen := false
-			for ch in s:
-				if ch >= "0" and ch <= "9" or (ch == "." and seen):
-					num += ch
-					seen = true
-				elif seen:
-					break
-			if num != "":
-				return float(num)
-	return -1.0
+	return parse_makespan(txt)
+
+
+## 一段文本里的第一个数字（"20.02 ± 0.00" → "20.02"）。
+static func _first_number(s: String) -> String:
+	var out := ""
+	var started := false
+	for ch in s:
+		if (ch >= "0" and ch <= "9") or (ch == "." and not out.ends_with(".")):
+			out += ch
+			started = true
+		elif started:
+			break
+	return out
 
 
 ## `python` 到底在不在 —— **只能靠平台自己的措辞去猜**（这里没有更硬的证据）。

@@ -1,0 +1,273 @@
+extends SceneTree
+## **M3 的临时命令行界面**：没有图形界面时，用它在真模型上把整条链跑一遍。
+##
+## ```
+## godot --headless --path godot --script res://tests/m3_chat.gd -- <layout.json> [存档目录]
+## ```
+##
+## 它**不含任何业务判断** —— 全部调 `GenerateSession`，只负责"读一行、调方法、打印状态"。
+## 这正是将来图形界面要做的事：**界面只负责"调用逻辑 + 显示状态"**（`PLAN_m3.md` §15.4）。
+## 所以这个脚本顺便是一次预演：凡是它需要而 `GenerateSession` 没暴露的东西，图形界面同样会缺。
+##
+## 交互命令（`:` 开头是命令，其余一律当"跟模型说的话"）：
+## ```
+##   <随便写>      没有链时 = 第一轮描述；已有链时 = 改一轮
+##   :brief        用布局里写的工艺说明当第一轮
+##   :fallback     用布局兜底生成一个起点（不调模型）
+##   :try          试运行（拼装 → 后端解析闸 → 真跑仿真）
+##   :fix          一键修复（把上次报错**原文**喂回去）
+##   :save         落盘（没试运行过会被拒）
+##   :save!        强制落盘（知道没验过；会先留 .bak）
+##   :restart <…>  重开一轮
+##   :show         打印当前工序链
+##   :usage        打印累计用量（含缓存命中）
+##   :help / ?     帮助
+##   回车 / q      退出
+## ```
+## 管道也能喂：`printf ':brief\n:try\n:save\nq\n' | godot --headless …` ——
+## 所以它能当**非交互的验收脚本**用。
+
+const DEFAULT_LAYOUT := "res://../config/raceway_demo/layout.json"
+const KEY_STORE := "res://autoload/key_store.gd"
+
+var _s: GenerateSession = null
+var _busy := false
+var _save_dir := ""
+var _name := ""
+var _brief := ""
+var _last_stage := ""
+var _queue := PackedStringArray()
+var _batch := false
+
+
+func _initialize() -> void:
+	var args := OS.get_cmdline_user_args()
+	var lp := str(args[0]) if args.size() >= 1 else DEFAULT_LAYOUT
+	var layout := LayoutIO.load(lp)
+	if layout == null:
+		printerr("读不了布局：" + lp)
+		quit(2)
+		return
+	if not layout.rails.is_empty():
+		GeneratorUtil.build_tracks_from_rails(layout)
+
+	_name = layout.name + "_gen"
+	_save_dir = str(args[1]) if args.size() >= 2 else Paths.config_dir(_name)
+	_brief = layout.process_brief
+
+	# autoload 在 `--script` 模式下不实例化 —— 自己造一个读同一份 settings.cfg。
+	# **读的是用户真正的那份**（key 在里面），所以这一步失败要明说，不能假装没配。
+	var ks: Node = load(KEY_STORE).new()
+	# 第三个参数可以指到另一份 settings.cfg —— 试装、CI、多套配置时用；
+	# 不给就读用户真正的那一份（key 在里面）。
+	if args.size() >= 3 and str(args[2]) != "":
+		ks.settings_path = str(args[2])
+		print("（用指定设置文件：%s）" % ks.settings_path)
+	ks.load_settings()
+	for w in ks.load_warnings:
+		print("⚠ " + str(w))
+	var why: String = ks.unconfigured_reason()
+	if why != "":
+		printerr("AI 还没配好：%s" % why)
+		printerr("（去设置页配 —— 图形界面还没做，可以先手工编辑：%s）"
+			% ProjectSettings.globalize_path("user://settings.cfg"))
+		quit(3)
+		return
+
+	var client := ChatClient.create(ks.provider, ks.profile())
+	if client == null:
+		printerr("造不出客户端：provider=%s" % ks.provider)
+		quit(3)
+		return
+
+	var cfg := {
+		"python_path": ks.python_path,
+		"repo_root": Paths.repo_root(),
+		"staging_dir": Paths.staging_dir(_name),
+		"out_dir": Paths.results_dir(_name),
+		"layout_path": ProjectSettings.globalize_path(lp),
+		"scenario_name": _name,
+		"max_tokens": ks.effective_max_tokens(),
+		"effort": ks.effort,
+		"thinking": client.supports_thinking(),
+		"timeout_s": ks.request_timeout_s,
+		"trial_timeout_s": 300.0,
+	}
+	_s = GenerateSession.new(layout, PromptBuilder.layout_constraints(layout), client, cfg)
+
+	print("════════ M3 命令行界面 ════════")
+	print("布局    %s（%d 个站、%d 条轨、%d 台移动体）"
+		% [layout.name, layout.stations.size(), layout.tracks.size(), layout.movers.size()])
+	print("厂商    %s / %s" % [ks.preset_id(), ks.model()])
+	print("端点    %s" % client.endpoint())
+	print("上限    max_tokens=%d（用户设 %d ∩ 厂商上限 %d）"
+		% [ks.effective_max_tokens(), ks.max_tokens, ProviderPresets.max_tokens(ks.preset_id())])
+	print("暂存    %s" % Paths.staging_dir(_name))
+	print("存档    %s" % _save_dir)
+	if _brief != "":
+		print("布局里写了工艺说明，打 `:brief` 用它开第一轮。")
+	print("打 `:help` 看命令；空回车重来，`q` 退出。")
+	_prompt()
+
+
+func _process(_d: float) -> bool:
+	if _s == null:
+		quit(0)
+		return false
+	if _busy:
+		if _s.tick():
+			_report_step()
+		if _is_busy():
+			return false
+		_busy = false
+		_print_state()
+		_prompt()
+		return false
+	_repl()
+	return false
+
+
+func _is_busy() -> bool:
+	return _s.state == GenerateSession.S_REQUESTING or _s.state == GenerateSession.S_TRIAL_RUNNING
+
+
+# ------------------------------------------------------------------ 交互
+
+func _repl() -> void:
+	if _queue.is_empty():
+		var text := OS.read_string_from_stdin()
+		if text == "":
+			# 真 EOF（管道喂完 / Ctrl-D）——走人
+			quit(0)
+			return
+		var lines := text.split("\n")
+		# **一次读到多行 = 批处理**（管道）；一次一行 = 交互式终端。
+		# 这个差别来自 `OS.read_string_from_stdin()` 本身：交互时它按行返回，
+		# 管道里它读到 EOF 才返回。实测确认过一次（整串命令被当成一条）。
+		_batch = lines.size() > 1
+		for l in lines:
+			var t := str(l).strip_edges()
+			if t != "":
+				_queue.append(t)
+		if _queue.is_empty():
+			return   # 交互时按了个空回车：重新提示，不退出
+	var line := str(_queue[0])
+	_queue.remove_at(0)
+	if _batch:
+		print(line)
+	if line == "q" or line == "quit" or line == "exit":
+		quit(0)
+		return
+	if line.begins_with(":"):
+		_command(line)
+	else:
+		_say(line)
+	if _is_busy():
+		_busy = true
+		_last_stage = ""
+		_report_step()
+	else:
+		_print_state()
+		if _queue.is_empty():
+			_prompt()
+
+
+func _command(line: String) -> void:
+	var parts := line.substr(1).split(" ", false, 1)
+	var cmd := str(parts[0]).to_lower()
+	var rest := str(parts[1]).strip_edges() if parts.size() > 1 else ""
+	match cmd:
+		"help", "?":
+			_help()
+		"brief":
+			if _brief.strip_edges() == "":
+				print("布局里没写工艺说明（layout.json 的 process_brief 是空的）。")
+			else:
+				_say(_brief)
+		"fallback":
+			_s.use_fallback()
+		"try", "run":
+			_s.trial_run()
+		"fix":
+			_s.repair()
+		"save":
+			_save(false, false)
+		"save!":
+			_save(true, true)
+		"restart":
+			if rest == "":
+				print("用法：:restart <工艺描述>")
+			else:
+				_s.start(rest)
+		"show":
+			print(_s.chain if _s.chain != "" else "（还没有工序链）")
+		"usage":
+			print("累计用量：%s" % JSON.stringify(_s.usage))
+			print("（cache_read = 服务端缓存命中；anthropic 才有显式断点，其余是自动前缀缓存）")
+		_:
+			print("不认识的命令：%s（打 :help）" % cmd)
+
+
+func _say(text: String) -> void:
+	if _s.chain.strip_edges() == "":
+		_s.start(text)
+	else:
+		_s.revise(text)
+
+
+func _save(force: bool, overwrite: bool) -> void:
+	var r := _s.save_to(_save_dir, force, overwrite)
+	if bool(r["ok"]):
+		print("✔ 已存到 %s" % _save_dir)
+		for p in (r.get("written", []) as PackedStringArray):
+			print("    " + str(p))
+		for b in (r.get("backups", []) as PackedStringArray):
+			print("    备份 " + str(b))
+	else:
+		print("✘ 没存：%s" % str(r["reason"]))
+
+
+func _help() -> void:
+	print("""
+  <随便写>      没有链时 = 第一轮描述；已有链时 = 改一轮
+  :brief        用布局里写的工艺说明当第一轮
+  :fallback     用布局兜底生成一个起点（不调模型）
+  :try          试运行（拼装 → 后端解析闸 → 真跑仿真）
+  :fix          一键修复（把上次报错原文喂回去）
+  :save         落盘（没试运行过会被拒）
+  :save!        强制落盘（知道没验过；会先留 .bak）
+  :restart <…>  重开一轮
+  :show         打印当前工序链
+  :usage        打印累计用量
+  空回车        重新提示（不退出）
+  q / exit      退出""")
+
+
+func _prompt() -> void:
+	printraw("> ")
+
+
+# ------------------------------------------------------------------ 打印状态
+
+## 只在阶段真的变了的时候打一行 —— 否则每帧都刷屏。
+func _report_step() -> void:
+	if _s.stage == _last_stage:
+		return
+	_last_stage = _s.stage
+	print("… " + _s.stage)
+
+
+func _print_state() -> void:
+	print("")
+	print("state=%s  source=%s" % [_s.state, _s.chain_source if _s.chain_source != "" else "-"])
+	if _s.chain.strip_edges() != "":
+		print("工序链：%d 行" % _s.chain.split("\n").size())
+	if _s.error_text.strip_edges() != "":
+		print("──────── 报错（原文）────────")
+		print(_s.error_text)
+		print("（打 `:fix` 把这段原文喂回模型）")
+	if bool(_s.trial["ok"]):
+		print("试运行：跑通，完工 %.2f 小时" % float(_s.trial["makespan"]))
+		print("        %s" % str(_s.trial["trace"]))
+	elif bool(_s.trial["ran"]):
+		print("试运行：没跑通")

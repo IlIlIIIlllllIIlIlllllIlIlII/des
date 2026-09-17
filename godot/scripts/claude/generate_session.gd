@@ -50,7 +50,8 @@ var error_text := ""               # **原文**，不是转述
 var error_kind := ""               # ChatClient 的 ERR_* 或 "gate"/"assembly"
 var last_reply := ""               # 模型最近一次的原始回复（围栏提取失败时靠它）
 var usage := {}                    # 累计 token（含缓存）
-var trial := {"ok": false, "ran": false, "makespan": -1.0, "reason": "", "report": "", "trace": ""}
+var trial := {"ok": false, "ran": false, "makespan": -1.0, "makespan_text": "",
+	"reason": "", "report": "", "trace": ""}
 var provenance := {}               # 落盘要写进 generated.json 的溯源（**绝不含 key**）
 var history: Array = []            # [{role, content}]；裁到 8 条但**永不留掉第一条**
 var saved_paths: PackedStringArray = []
@@ -337,7 +338,8 @@ func _on_trial(res: Dictionary) -> void:
 	var trace_path := out_dir.path_join("trace.json")
 	var r := ParseGate.check_trial(res, out_dir, trace_path)
 	trial["ok"] = bool(r["ok"])
-	trial["makespan"] = float(r["makespan"])
+	trial["makespan"] = float(r["makespan"])          # **小时**（报告里写的是天，已换算）
+	trial["makespan_text"] = str(r.get("makespan_text", ""))
 	trial["reason"] = str(r["reason"])
 	trial["report"] = out_dir.path_join("report.txt")
 	trial["trace"] = trace_path
