@@ -292,8 +292,9 @@ func _print_state() -> void:
 	# 顺序就是给用户读的顺序：**先"为什么"，再"是什么"**，最后才是报错与结果
 	_print_prose(false)
 	_print_steps(false)
-	if _s.warning_text.strip_edges() != "":
-		print("⚠ " + _s.warning_text)
+	# **可能不止一条**（没写说明 / 清单出不来 / 有资源没用上）—— 一条一行全打出来
+	for w in _s.warnings:
+		print("⚠ " + str((w as Dictionary).get("text", "")))
 	if _s.error_text.strip_edges() != "":
 		print("──────── 报错（原文）────────")
 		print(_s.error_text)
@@ -310,7 +311,7 @@ func _print_state() -> void:
 func _print_prose(force: bool) -> void:
 	var p := _s.reply_prose.strip_edges()
 	if p == "":
-		return              # 空标题没意义 —— `warning_text` 会说明为什么没写
+		return              # 空标题没意义 —— 那条 no_prose 提醒会说明为什么没写
 	if not force and p == _last_prose:
 		print("说明：（同上，打 `:why` 重看）")
 		return

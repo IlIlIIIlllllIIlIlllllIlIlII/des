@@ -27,6 +27,7 @@ var _waited := 0
 
 func _initialize() -> void:
 	_test_render_pure()
+	_test_usage()
 	var d := DirAccess.open("res://../results")
 	if d != null and d.dir_exists("_digestcheck"):
 		_rm(ProjectSettings.globalize_path(OUT.path_join("process.toml")))
@@ -142,6 +143,18 @@ func _check(res: Dictionary) -> void:
 	_expect(text.contains("h"), "渲染出来的清单里该有时长")
 	_expect(text.contains("工序清单"), "渲染出来的清单该有标题")
 
+	# **本文件最有价值的一条**：人工基准链必须**零提醒**。
+	# 它要是自己都报，说明这个检查在喊狼来了 —— 那它就废了。
+	var lay := LayoutIO.load("res://../config/raceway_demo/layout.json")
+	_expect(lay != null, "读不到布局，没法对资源账")
+	if lay != null:
+		if not lay.rails.is_empty():
+			GeneratorUtil.build_tracks_from_rails(lay)
+		var must := PromptBuilder.must_use_keys(lay)
+		var unused := ChainUsage.unused_keys(must, routes, r["parallel"])
+		_expect(unused.is_empty(),
+			"**人工基准链**该把所有资源键都用上，却报出没用的：%s" % str(unused))
+
 
 # --------------------------------------------------------------------- 纯渲染
 
@@ -187,6 +200,67 @@ func _test_render_pure() -> void:
 		"release_bound": false, "release_slot": false}]
 	var t2 := ChainDigest.render_text([{"beam": "B32", "steps": odd}], [])
 	_expect(t2.contains("到哪个新字段=abc"), "认不出的 move 键要照原样显示，实得「%s」" % t2)
+
+
+# --------------------------------------------------------------------- 资源用上没
+
+## 一条**纯逻辑**的对照：布局里有那些键、链里用了哪些，差集就是"漏了的"。
+## 真跑那一半（拿人工基准对账）在 `_check()` 末尾。
+func _test_usage() -> void:
+	var caps := PackedStringArray(["a", "b"])
+
+	# ① 都用了 → 不报
+	var full := [{"beam": "X", "steps": [
+		{"acquire": ["a"], "hold": [], "release": [], "move": {}},
+		{"acquire": [], "hold": [], "release": ["a"], "move": {}},
+		{"acquire": ["b"], "hold": [], "release": [], "move": {}},
+		{"acquire": [], "hold": [], "release": ["b"], "move": {}},
+	]}]
+	_expect(ChainUsage.unused_keys(caps, full, []).is_empty(),
+		"键都用上了就不该报，实得 %s" % str(ChainUsage.unused_keys(caps, full, [])))
+
+	# ② 漏了 b → **只报 b**（a 用了、zero 数量为 0 不算）
+	var miss_b := [{"beam": "X", "steps": [
+		{"acquire": ["a"], "hold": [], "release": [], "move": {}},
+	]}]
+	var u := ChainUsage.unused_keys(caps, miss_b, [])
+	_expect(u.size() == 1 and str(u[0]) == "b",
+		"该恰好报出 b 一个，实得 %s" % str(u))
+	# **不能自己发明"哪些键该用"** —— 那条清单由 PromptBuilder 给。
+	# 实测按"数量>0 就该用上"来判，会对人工基准喊狼来了（它自己就不占 rebar_station）。
+	_expect(not ChainUsage.unused_keys(PackedStringArray(["c"]), miss_b, []).is_empty(),
+		"传进来的键没用上就该报")
+	_expect(str(ChainUsage.warning_text(u)).contains("一次都没用上"),
+		"提醒的话要说清楚是「没用上」")
+
+	# ③ **`move.occupy = true` 的候选位算"用上了"**
+	#    那个站在链里**不写名字**，是运行时按"本车在哪条线上"选的。
+	#    漏了这条，f1f/cure1/sto1 会被统统报成"没用上" —— 那这条提醒就废了。
+	var occ := [{"beam": "X", "steps": [
+		{"acquire": ["a"], "hold": [], "release": [],
+			"move": {"mover": "m", "to": ["c1", "c2"], "occupy": true}},
+		{"acquire": ["b"], "hold": [], "release": [], "move": {}},
+	]}]
+	_expect(ChainUsage.unused_keys(PackedStringArray(["a", "b", "c1", "c2"]), occ, []).is_empty(),
+		"occupy 占住的候选位要算用上了，实得 %s"
+		% str(ChainUsage.unused_keys(PackedStringArray(["a", "b", "c1", "c2"]), occ, [])))
+	# 没写 occupy 的 move，它的 to 就**不算**
+	var noocc := [{"beam": "X", "steps": [
+		{"acquire": ["a"], "hold": [], "release": [],
+			"move": {"mover": "m", "to": ["c1"], "occupy": false}},
+	]}]
+	_expect(not ChainUsage.unused_keys(PackedStringArray(["a", "c1"]), noocc, []).is_empty(),
+		"没写 occupy 的 move 不该把目标位算成占用")
+
+	# ④ 并行子链里用的键也要算
+	var par := [{"beam": "X", "steps": [
+		{"acquire": ["a"], "hold": [], "release": [], "move": {}},
+	]}]
+	var parsub := [{"beam": "X", "sub": "s", "steps": [
+		{"acquire": ["b"], "hold": [], "release": [], "move": {}},
+	]}]
+	_expect(ChainUsage.unused_keys(caps, par, parsub).is_empty(),
+		"并行子链里用的键也算，实得 %s" % str(ChainUsage.unused_keys(caps, par, parsub)))
 
 
 # --------------------------------------------------------------------- 杂项

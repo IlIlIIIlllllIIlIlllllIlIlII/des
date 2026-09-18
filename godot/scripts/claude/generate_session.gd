@@ -59,11 +59,14 @@ var reply_prose := ""
 var reply_raw := ""
 var error_text := ""               # **原文**，不是转述
 var error_kind := ""               # ChatClient 的 ERR_* 或 "gate"/"assembly"
-## **非致命但必须看得见**的事。目前两个值：
-##   "no_digest" —— 清单出不来（python 跑不起来之类），链本身没问题
-##   "no_prose"  —— 模型这一轮没写说明，链照样能用，只是你没法先读它的理由
-var warning_kind := ""
-var warning_text := ""
+## **非致命但必须看得见**的事，`[{kind, text}]`。
+##
+## **是一个列表，不是一格** —— 三条来源互相独立，合成一格就会**互相盖掉**，
+## 而"盖掉某条提醒"正是这个仓库最忌的那种安静的错。目前三个 kind：
+##   "no_prose"    —— 模型这一轮没写说明，链照样能用，只是你没法先读它的理由
+##   "no_digest"   —— 清单出不来（python 跑不起来之类），链本身没问题
+##   "unused_keys" —— 布局里有、这轮链里一次都没用上的资源键（见 `ChainUsage`）
+var warnings: Array = []
 var usage := {}                    # 累计 token（含缓存）
 var trial := {"ok": false, "ran": false, "makespan": -1.0, "makespan_text": "",
 	"reason": "", "report": "", "trace": ""}
@@ -309,11 +312,8 @@ func _set_chain(new_chain: String, source: String, prose: String) -> void:
 	trial["makespan_text"] = ""
 	trial["reason"] = ""
 	if source == SRC_AI and reply_prose == "":
-		warning_kind = "no_prose"
-		warning_text = ("模型这一轮没写工艺说明（协议要求它写）。链是能用的，"
+		_warn_add("no_prose", "模型这一轮没写工艺说明（协议要求它写）。链是能用的，"
 			+ "但你没法先读一遍它的思路 —— 想补就说一句「把工艺说明补上」。")
-	else:
-		_warn_clear()
 
 
 func _clear_chain() -> void:
@@ -332,8 +332,30 @@ func _clear_chain() -> void:
 
 
 func _warn_clear() -> void:
-	warning_kind = ""
-	warning_text = ""
+	warnings = []
+
+
+func _warn_add(kind: String, text: String) -> void:
+	for w in warnings:
+		if str((w as Dictionary).get("kind", "")) == kind:
+			return                      # 同一种事不重复报
+	warnings.append({"kind": kind, "text": text})
+
+
+## 有没有某一类提醒。**界面别自己去列表里翻** —— 那是判断。
+func has_warning(kind: String) -> bool:
+	for w in warnings:
+		if str((w as Dictionary).get("kind", "")) == kind:
+			return true
+	return false
+
+
+## 给人看的合并文本（界面/命令行直接用）。空 = 没有要说的。
+func warnings_text() -> String:
+	var out := PackedStringArray()
+	for w in warnings:
+		out.append(str((w as Dictionary).get("text", "")))
+	return "\n".join(out)
 
 
 ## 给界面用的一句话标签。**界面不许自己拼这句** —— 拼就要判断来源。
@@ -377,8 +399,7 @@ func _on_digest(res: Dictionary) -> void:
 			stage = "后端解析没过"
 			return
 		# 环境/工具问题：**链没问题，不判失败**（判了就是白丢一份可用的配置）
-		warning_kind = "no_digest"
-		warning_text = str(r["errors"])
+		_warn_add("no_digest", str(r["errors"]))
 		state = S_READY
 		stage = "%s：链就绪（清单没出来，打 `:show` 看原文）" % chain_label()
 		return
@@ -391,6 +412,14 @@ func _on_digest(res: Dictionary) -> void:
 	for rt in chain_routes:
 		n += ((rt as Dictionary).get("steps", []) as Array).size()
 	stage = "%s：工序链 + 清单（%d 步）" % [chain_label(), n]
+	# **布局里有、这轮一次都没用上的资源键** —— 忘掉一个不会报错，所以只能摆出来让人看一眼
+	if layout != null:
+		# **"该用哪些键"由 `PromptBuilder` 给**（提示词里就是这么要求的）——
+		# 检查器不自己发明标准，否则会跟提示词漂开、或者对基准喊狼来了。
+		var must := PromptBuilder.must_use_keys(layout)
+		var unused := ChainUsage.unused_keys(must, chain_routes, chain_parallel)
+		if not unused.is_empty():
+			_warn_add("unused_keys", ChainUsage.warning_text(unused))
 
 
 func _model_label() -> String:

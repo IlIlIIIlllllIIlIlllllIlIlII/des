@@ -141,8 +141,8 @@ func _check_chat() -> void:
 		"完整原文要留着（围栏提取失败时手工粘贴靠它）")
 	# ② 工序清单 = **后端解析器**给的，不是前端扫出来的
 	_expect(not _s.chain_routes.is_empty(),
-		"清单该出得来（state=%s，warning=%s）" % [_s.state, _s.warning_text])
-	_expect(_s.warning_kind == "", "一切正常时不该有提醒，实得「%s」" % _s.warning_kind)
+		"清单该出得来（state=%s，warnings=%s）" % [_s.state, str(_s.warnings)])
+	_expect(_s.warnings.is_empty(), "一切正常时不该有提醒，实得「%s」" % _s.warnings_text())
 	var n := 0
 	for rt in _s.chain_routes:
 		n += ((rt as Dictionary).get("steps", []) as Array).size()
@@ -201,8 +201,10 @@ func _check_save() -> void:
 ## `"tested": true` + **上一版的 makespan** —— 数字错而无声。
 func _start_revise() -> void:
 	_srv.reset()
+	# **故意喂一条漏了 `concrete_placer` 的链** —— 正是实测里真发生过的那种"整条忘掉一个资源"
+	# （忘掉它不报错：解析过、节级闸过、仿真照跑）。这里验的是它**会被看见**。
 	_srv.script_reply(MOCK.chat_ok("第二版的说明：我把养护时间改短了。\n\n```toml\n%s\n```\n"
-		% _chain_fixture))
+		% _chain_without_placer()))
 	_s.revise("养护时间改短一点")
 	_phase = 3
 
@@ -214,6 +216,11 @@ func _check_revise_invalidates() -> void:
 	_expect(_s.chain_round == 2, "该标成第 2 轮，实得 %d" % _s.chain_round)
 	_expect(not bool(_s.trial["ok"]), "**换链之后试运行成绩必须作废**")
 	_expect(not bool(_s.trial["ran"]), "作废要作废彻底（ran 也要清）")
+	# **这条是"漏了会被看见"的端到端证据**：忘掉一个资源不报错，只能靠这个检查摆出来
+	_expect(_s.has_warning("unused_keys"),
+		"漏了 concrete_placer 该报出来，实得 warnings=%s" % str(_s.warnings))
+	_expect(_s.warnings_text().contains("concrete_placer"),
+		"提醒里要点名是哪个键，实得「%s」" % _s.warnings_text())
 	var r := _s.save_to(ProjectSettings.globalize_path(WORK.path_join("after_revise")))
 	_expect(not bool(r["ok"]), "没验过的新链**不许落盘**，实得「%s」" % str(r["reason"]))
 
@@ -256,10 +263,10 @@ func _test_pure() -> void:
 	_expect(SectionGate.check(s.chain).is_empty(), "兜底起点该能过自己的节级闸")
 	# 兜底那一版**没有 AI 说明**，但**不该报 no_prose** —— 那不是模型写的，谈不上"漏写"
 	_expect(s.reply_prose == "", "兜底不是模型回复，说明该是空的")
-	_expect(s.warning_kind != "no_prose", "兜底不该被说成「模型没写说明」")
+	_expect(not s.has_warning("no_prose"), "兜底不该被说成「模型没写说明」")
 	# 兜底的链照样该有清单（用户要能读懂它）
 	_expect(not s.chain_routes.is_empty(),
-		"兜底那一版也该有清单（warning=%s）" % s.warning_text)
+		"兜底那一版也该有清单（warnings=%s）" % s.warnings_text())
 
 	# 没试运行就想存 → 明确拒绝（这就是"不静默降级"在落盘这一步的落地）
 	var r := s.save_to(ProjectSettings.globalize_path(WORK.path_join("untested")))
@@ -293,6 +300,13 @@ func _pump(s: GenerateSession, max_ms: int) -> void:
 				and s.state != GenerateSession.S_TRIAL_RUNNING:
 			return
 		OS.delay_msec(20)
+
+
+## 把基准链里 `pour` 那步的 `concrete_placer` 拿掉 —— 其余一字不动。
+func _chain_without_placer() -> String:
+	var out := _chain_fixture.replace("acquire = ['concrete_placer']", "acquire = []")
+	_expect(out != _chain_fixture, "夹具里该有 acquire = ['concrete_placer'] 可供拿掉")
+	return out
 
 
 ## 从基准 process.toml 里切出"工序链那一段"（`[[routes]]` + `[[parallel]]`）。

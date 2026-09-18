@@ -150,6 +150,12 @@ static func _resource_tip(key: String, is_site: bool) -> String:
 	if key.begins_with("xfer_car_"):
 		return "端头换向设备（台车换线时占用）：**链里必须有步骤占用它**，否则它全程闲着"
 	match key:
+		"concrete_placer":
+			return "混凝土布料机：**浇筑那一步占用它**"
+		"tension_jack":
+			return "张拉千斤顶：**张拉那一步占用它**"
+		"grout_machine":
+			return "压浆机：**压浆那一步占用它**"
 		"bed":
 			# **这条是补的，而且是被真模型踩出来的**：`bed` 原先只有数量没有用途，
 			# 于是模型两轮都在这儿错 —— 一版写了 `release bed` 却没任何一步 `acquire bed`
@@ -159,13 +165,48 @@ static func _resource_tip(key: String, is_site: bool) -> String:
 			# 而它比别的键更需要说明 —— 它叫"移动台座"，和台车池是**同一批东西的两套记法**，
 			# 光看名字猜不出"要不要单独占、什么时候占"。
 			return ("台座槽位（在台车流水线里就是「这条线被占着」）："
-				+ "**登车那一步 `acquire` 并 `hold`，卸梁那一步才 `release`** —— "
-				+ "要么从头占到尾，要么一句都别写；**只写 release 没写 acquire，后端会直接报错**")
+				+ "**登车那一步 `acquire` 并 `hold`，卸梁那一步才 `release`**；"
+				+ "**只写 release 不写 acquire，后端会直接报错**")
 		"rebar_crew":
 			return "钢筋班组（是人，不在画布上）：绑扎时占用"
 		"jig":
 			return "胎架：钢筋骨架在它上面绑扎，绑完由龙门吊吊上台车"
 	return ""
+
+
+## **提示词里明确要求"链里必须有步骤占用它"的那些键。**
+##
+## `ChainUsage` 的检查读的就是这一份 —— **提示词与检查器读同一个判断，不可能漂开**。
+## 这是本仓库的老规矩：一份事实只留一处，别让消费方各自去推。
+##
+## ⚠ **别用"数量 > 0 就该用上"这种自己发明的标准**：实测人工基准链**自己就不占
+## `rebar_station`**（台车流水线里它是冗余的），按那条规则会**每次都对基准喊狼来了**。
+## 检查器只该验"**我们要求过的**"，不该替人发明标准。
+static func must_use_keys(layout: YardLayout) -> PackedStringArray:
+	var out := PackedStringArray()
+	if layout == null:
+		return out
+	GeneratorUtil.ensure_derived(layout)
+	var caps := ConfigFallback.scenario_params(layout).build_resource_capacities()
+	var site_ids := {}
+	for s in layout.stations:
+		site_ids[(s as StationDef).id] = true
+	for k in caps:
+		var key := str(k)
+		if int(caps[key]) <= 0:
+			continue          # 数量为 0 的键本就不该被占（form / gantry / storage）
+		if _must_use(key, site_ids.has(key)):
+			out.append(key)
+	return out
+
+
+static func _must_use(key: String, is_site: bool) -> bool:
+	if is_site:
+		return true
+	if key.begins_with("xfer_car_"):
+		return true
+	return key in ["bed", "rebar_crew", "jig",
+		"concrete_placer", "tension_jack", "grout_machine"]
 
 
 static func _fmt_num(v) -> String:
