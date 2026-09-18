@@ -13,7 +13,8 @@
 |---|---|---|---|
 | 0 | 钉钉子 | ✅ 完成 | `tests/test_station_pos.gd`（新增）、`LayoutIO.load`、`generator_util._write_back_rail_station_pos` |
 | 1 | 画布纯搬移（**行为零变化**） | ✅ 完成（网格已目视确认） | 新增 `scenes/workbench/yard_canvas.gd`；`layout_editor.gd` 改别名引用 |
-| 2 | 外壳：模式机、冻结、抽屉、改名 | ☐ 未开始 | `workbench.gd`、`app_state.gd`、`project.godot` |
+| 2a | 外壳与模式机（模式机 + 冻结 + 改名） | ✅ 完成 | `workbench_mode.gd`、`workbench.gd`、`Workbench.tscn`、`main.gd` |
+| 2b | 观感与入口（浮层、主题、设置、启动场地） | ☐ 未开始 | `app_theme.tres`、`workbench.gd` |
 | 3 | AI 模式 + 布局快照 | ☐ 未开始 | `generate_session.gd`、`scenes/ai/` |
 | 4 | 回放模式 + 历史 trace 选择器 | ☐ 未开始 | `scenes/replay/`、`test_viewer.gd` |
 | 5 | 收口与视觉去重 | ☐ 未开始 | 删死件、轨道绘制三份合一份 |
@@ -51,6 +52,9 @@
    "设置" → 顶部齿轮 → **模态对话框**（画布在下面一直活着）。
    主菜单四个按钮的去向：三个变模式（本来就在工作台里）、设置变对话框，**剩下的功能是零**
    —— 它只是多一次点击、多一次画布销毁（正是要消灭的那个）。
+   **⚠ 这一条推迟到第 4 批才落地**（用户 2026-09-18 定）。在此之前主菜单要留着：
+   **它是回放唯一的入口**（回放第 4 批才并进工作台）。删了菜单而回放还没并进来，
+   回放就没路可走。**不引入"临时入口"** —— 那只是把同一个问题换个地方摆。
 2. **模式二冻结 = 只禁改，保留选中/查看与平移缩放。** 点台座仍能看它的属性（只读）。
    理由：AI 正在按这份布局写链，人得能对着画布看懂它在说什么。
 3. **模式三给一个历史 trace 选择器**（现在 viewer 写死 `results/raceway_demo/`）。
@@ -259,24 +263,92 @@ done
 `--script` 不会。新加 `class_name` 的脚本后必须先跑一次 `--import`，
 否则引用它的脚本会报 `Identifier "X" not declared in the current scope`。
 
-### 第 2 批 · 外壳：模式机、冻结、抽屉、改名
+> **第 2 批已拆成 2a / 2b**（用户 2026-09-18 定）。理由：2a 动的是"**能不能跑**"的结构
+> （模式机、冻结、改名），2b 动的是"**好不好看**"（浮层、主题、设置、启动场地）。
+> 混在一起出问题不好定位。
 
-**断点续做要读什么**：§4 的 D1/D3/D5 + §5 的节点树 + §7 的第 4、5、9 条。
+### 第 2a 批 · 外壳与模式机 ✅ **已完成**（**这一批开始动行为**）
 
-- 新增 `scenes/workbench/workbench_mode.gd`（enum + `CanvasSession`）。
-- `layout_editor.gd` → **`scenes/workbench/workbench.gd`**（改名，职责扩成外壳 + 画布宿主 + 模式一）。
-  `LayoutEditor.tscn` 保留成兼容壳，7 个测试文件的场景路径机械替换。
-- 改 `project.godot:14`，主场景指向新工作台；`main.gd` 的 `_show_scene`/`_content`/`_show_menu`
-  **整体删除**，`main.gd` 退成薄壳或直接退役（届时 `tests/test_modeswitch.gd` 整个重写）。
-- `app_state.gd`：删 `mode_requested(String)` / `request_mode`，改 typed 信号。
+**断点续做要读什么**：§4 的 D1/D3/D4/D5 + §5 的节点树 + §7 的第 4、5 条。
+
+**⚠ 主菜单在本批保留**：回放此时还在独立的 `TraceViewer` 场景里，删了菜单它就没入口
+（回放第 4 批才并进来）。**取消主菜单挪到第 4 批**（用户 2026-09-18 定，见 §2 第 1 条）。
+
+1. 新增 `scenes/workbench/workbench_mode.gd`：`enum M { EDIT, AI, REPLAY }` +
+   `class CanvasSession`（`RefCounted`，只有 `camera` / `add_layer()` / `set_interaction()` /
+   `fit_view()`）。**模式手里没有能 free 或 reparent 画布的句柄** —— 这是 D1 的结构保证，
+   不靠自觉。
+2. `scenes/editor/layout_editor.gd` → **`scenes/workbench/workbench.gd`**（`git mv`）。
+   新增 `scenes/workbench/Workbench.tscn`；`scenes/editor/LayoutEditor.tscn` 改成
+   **兼容壳**（`ext_resource` 指向新脚本、**根节点名不变**）→ **测试文件的场景路径零改动**。
+3. **模式机**：`set_mode(want) -> bool`，先问 `can_leave()` 再问 `can_enter()`，两个都过才切；
+   守卫统一返回 `{ok, reason}` —— **跟 `GenerateSession.can_*()` 同一套协议**。
+   切完调 `_assert_canvas_intact()`（`is_instance_valid` + 父节点检查），
+   **把"画布没被销毁"写成代码而不是注释**。
+4. **冻结**（D3）：`YardCanvas.set_interaction(EDIT | PAN_ZOOM)`；在**唯一的鼠标入口
+   `_on_canvas_input` 顶部**加一道闸 —— 非编辑态只放行滚轮缩放与中/右键平移。
+   **下面那些分支（铺轨/矩阵/拾取/框选）一行不动**，它们因此**结构性不可达**。
+   另外三处必须**显式**关（`visible=false` 停不了它们）：
+   - `_process` 首行守卫（拖拽轮询）；
+   - `on_leave()` 里 `set_process_unhandled_input(false)` —— 否则 **Delete 键照删站点**，
+     模式二右侧是输入框时还会抢键；
+   - `on_leave()` 里清进行中的手势（`_drag_node/_drag_press/_marqueeing/_g_drag`）
+     + 收起左面板时清 `_template_drag`。
+5. **顶栏按模式重建**，非编辑态**只留"方案名 + 模式切换"** —— `_on_gen_ring` / `_on_auto_xfer`
+   点一下就能改布局，而它们**不是画布输入，门闸拦不住**（§7 第 4 条）。
+6. **模式二先做占位抽屉**：右侧换成一块空面板，写明"AI 工艺配置（第 3 批）"。
+   只为让"冻结"有一个**真能进**的模式可验；真内容第 3 批做。
+7. **真 `_dirty`**：`_dirty` 是死字段（声明了从未读写，名字却在承诺"有未保存改动"）。
+   把所有改 `_layout` 的路径收口到一个 `_touch_layout()`，供 `can_leave()` 判断
+   —— 没有它，"有未保存改动时拦一下"这条守卫就是空的。
+8. **入口**：主菜单的「布局编辑器」→ 工作台模式一；「工艺对话与试运行」→ **工作台模式二**
+   （不再 `_show_toast`）。「施工流程回放」「设置」**不动**。
+9. **测试**：新增 `tests/test_workbench_freeze.gd`（模式二注入画布事件后
+   `_layout.stations` 数量与坐标不变、滚轮仍改 zoom、属性面板不可见、Delete 不删站点、
+   顶栏改布局的按钮不可达）。`test_modeswitch.gd` **改了一处**（见下）。
+10. **验收**：全量回归（**29 全绿** = 27 + 新增 2）+ 手工：菜单进模式一 → 进模式二
+    （画布冻住、但还能缩放平移）→ 回模式一，**相机 `position/zoom` 逐位不变**。
+
+#### 实际做下来：三处偏离计划，一处是**新发现的真 bug**
+
+1. **`test_modeswitch.gd` 改了**（计划说本批不用改）。原因：工作台场景的**根节点名**
+   从 `LayoutEditor` 变成了 `Workbench`，而那个测试是**按节点名计数**的。
+   顺带把断言升级成这一批真正该验的东西：**切模式后实例 id 不变**（变了 = 画布被销毁过）
+   + 相机 `position` / `zoom` **逐位不变**。
+2. **`_dirty` 没用计划里的"收口到 `_touch_layout()`"**，改成**算指纹**：
+   `JSON.stringify(_layout.to_dict())` 跟存盘/载入时的基线比。
+   理由：改 `_layout` 的地方有十几处（拖动收尾 / 矩阵 / 铺轨 / 属性面板 / 删除 / 需求行 /…），
+   "**记出来的**"漏一处就是静默丢改动；"**算出来的**"没地方可以忘。
+   那个死字段 `_dirty` 同时删掉了 —— 它名字在承诺"有未保存改动"，实现为零。
+3. **🔴 修了一个真 bug：提示条（toast）一直在屏幕外。**
+   用户手工验收时报"点「施工回放」没弹出任何提示"。
+   查下来 `_show_toast()` 用 `set_anchors_preset(PRESET_CENTER_BOTTOM)` +
+   `offset_bottom = -8` 摆位置 —— 那一套的语义是"**尺寸由两个 offset 之差决定**"，
+   而设锚点时 Label 尺寸是 0、还不在树里（父尺寸也是 0），于是四个 offset 全算成 0；
+   `anchor_bottom = 1.0` 又把它的**上沿**摆在视口底边上 —— **整条画在屏幕外**
+   （实测矩形 y=1600..1622，视口高 1600，差一点点，正好全在画面外）。
+   **`main.gd` 的同名函数是同一个写法、同一个病**，一起改了。
+   新增 `tests/test_toast_visible.gd` 钉住（**先红后绿** —— 红过才证明它咬得住）。
+   这条通道在 `workbench.gd` 里有 ~35 处调用，**却从来没被任何测试或文档验过**。
+4. **顺带**：「进不去的模式」不再靠一闪而过的 toast 说，改成**按钮置灰 + 悬停说明原因**
+   （`_apply_mode_buttons()` 问 `can_enter_mode()`，判断仍然只在那一个函数里）。
+   理由跟 `GenerateSession` 那套 `{ok, refused, reason}` 一致：**拒绝要看得见、常驻。**
+
+### 第 2b 批 · 观感与入口（浮层化、主题、设置、启动场地）
+
+**断点续做要读什么**：§4 的 D2 + §7 的第 1、2、7 条 + `TODO.md` §23.3 第 4 条的账。
+
+- **左/右栏浮层化**（D2）：现在 `mid` 是 `HBoxContainer` + `custom_minimum_size`（左 190 / 右 300），
+  任何面板显隐都会改画布矩形。改成 overlay 锚定的浮层后，**切模式时画布矩形一个像素都不变** ——
+  这是"不丢视角"最彻底的那道保证（比"resize 时保住 camera"彻底）。
+- **`app_state.gd` 改 typed 信号**：删 `mode_requested(String)` / `request_mode`。
   调用点只有 5 个（`main.gd:108`、`layout_editor.gd:2384/2389/2393`、`trace_viewer.gd:82`），
   一批内改完，不留字符串适配层。
-- 左/右栏浮层化；TopBar 按模式重建；`_process` 首行加 `if not _edit_active(): return`；
-  `on_leave()` 里 `set_process_unhandled_input(false)` + 清进行中的手势
-  （`_drag_node/_drag_press/_marqueeing/_g_drag`）+ 收起左面板时清 `_template_drag`。
-- **真 `_dirty`**：`layout_editor.gd:21` 那个 `_dirty` 是**死字段**（声明了从未读写，
-  名字却在承诺"有未保存改动"）。把所有改 `_layout` 的路径收口到一个 `_touch_layout()`，
-  供 `can_leave()` 判断。
+- 改 `project.godot:14`，主场景指向新工作台；删 `main.gd` 的
+  `_show_scene`/`_content`/`_show_menu`（届时 `tests/test_modeswitch.gd` 整个重写）。
+- ~~**取消主菜单**~~ —— **已挪到第 4 批**（用户 2026-09-18 定，见 §2 第 1 条）。
+  理由：回放此时仍在独立场景里，**主菜单是它唯一的入口**；删早了回放就没路可走。
+  **2b 不碰主菜单**，`main.gd` / `app_state.gd` 的改动也跟着挪到第 4 批。
 - `SettingsDialog`（模态）：KeyStore 的 `unconfigured_reason()` / `load_warnings` /
   `legacy_anthropic` / `adopt_legacy()` 现成可用。
   `load_warnings` 是 `PackedStringArray`（跟 `GenerateSession.warnings` 的
@@ -315,10 +387,11 @@ done
   **别据以推断的**：`config/my_yard/` 是个**空目录**（9 月 8 日建的），
   所以不能说"默认布局已经被存过盘"。机制是在的（`name` → `scenario_name` → 落盘路径），
   但**没有证据**，别把它当既成事实写。
-- **测试**：重写 `test_modeswitch.gd`（旧三条断言编码的是**与新需求相反**的行为 ——
-  新断言：工作台恒为 1 个、**模式往返后 `_camera.position/zoom` 逐位相等**、重复请求不新增实例）；
-  新增 `tests/test_workbench_freeze.gd`（模式二注入画布事件后 `_layout.stations` 数量与坐标不变、
-  滚轮仍改 zoom、属性面板不可见、Delete 不删站点、顶栏改布局的按钮不可达）。
+- **`test_modeswitch.gd` 跟着改**：它现在断言"`request_mode("layout")` 后恰有 1 个 `LayoutEditor`
+  节点、回主菜单后 0 个" —— 那三条编码的是**与新需求相反**的行为（新需求是**画布永不销毁**）。
+  新断言应当是：**模式往返后 `_camera.position/zoom` 逐位相等**、重复请求不新增实例。
+  **它挪到本批改**（2a 里菜单还在，所以那三条在 2a 仍成立、不用动；
+  一删菜单它们就全失效）。
 
 ### 第 3 批 · AI 模式 + 布局快照
 
@@ -425,7 +498,8 @@ done
 |---|---|
 | 0 | 27 全绿；`test_station_pos` 在 raceway_demo / fixtures / 默认布局上都过 |
 | 1 | 27 全绿已过；**网格已目视确认**。⏳ 框选矩形 / 铺轨预览的遮挡关系（`z_index`）还没单独看过 —— 下次进界面顺手看一眼 |
-| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色；**启动不再静默造场地**（默认是空场地），空场地进模式二会给出拒绝理由并指向模式一 |
+| 2a | ✅ 全做完了：模式往返后相机 `position/zoom` 逐位相等（`test_modeswitch`）；模式二注入拖拽事件布局不变、滚轮仍改 zoom、Delete 不删站点、顶栏改布局的控件不可达（`test_workbench_freeze`）；**提示条真的在屏幕上**（`test_toast_visible`，先红后绿）；进不去的模式按钮置灰且悬停说明原因 |
+| 2b | 模式一↔二往返后**画布矩形逐像素相同**（浮层化的验收）；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色；**启动不再静默造场地**（默认是空场地），空场地进模式二会给出拒绝理由并指向模式一 |
 | 3 | `m3_chat.gd` 非交互跑 `:brief → :try → :save` 仍通；落盘的 layout.json == 试运行那一份 |
 | 4 | `test_viewer` 14 组断言全过；同一布局内切 trace 视角不动；换布局才 fit |
 | 5 | 模式一与模式三的轨道**画法一致**（颜色/徽标不再漂移） |
