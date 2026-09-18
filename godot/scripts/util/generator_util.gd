@@ -116,6 +116,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 	# 台车轨道带 role（前进/返回）→ 跑道型闭环组装（N 前进 + 共享返回）
 	if has_raceway_roles(layout):
 		_build_raceway(layout)
+		_write_back_rail_station_pos(layout)   # 后置条件，见该函数的注释
 		return
 	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs"]
 	layout.tracks.clear()
@@ -201,6 +202,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		layout.mover_pools.erase("pallet")
 	else:
 		layout.mover_pools["pallet"] = pallets
+	_write_back_rail_station_pos(layout)       # 后置条件，见该函数的注释
 
 
 ## v3.1：台车轨道为"跑道型闭环"——N 条前进线 + 1 条共享返回线，
@@ -372,9 +374,13 @@ static func _edge_len_m(layout: YardLayout, rp: RailPath, a: String, b: String, 
 
 
 ## 站点在龙门吊轨坐标系里的位置：x = 沿轨里程(px)，y = **带符号**横向(px)；pos = 它的世界像素位置。
-## 位置一律取 `RailPath.station_pos`（挂轨站按 rail + offset_m 现算；自由站用自己的 pos_px），
-## **不取 sd.pos_px** —— 挂在返回线上的站（如 raceway_gantry 的 rtc）pos_px 从来没被派生过、恒为 (0,0)，
-## 会被投影到轨头第 0 米处。
+## 位置一律取 `RailPath.station_pos`：挂轨站按 `rail + offset_m` 现算，自由站用它自己的 `pos_px`
+## —— **一个函数覆盖两种站**，不用在这里分情况。
+##
+## 从前这里的原因是别的：挂在返回线上的站（如 `raceway_gantry` 的 `rtc`）`pos_px`
+## 从来没被派生过、恒为 `(0,0)`，读它会被投影到轨头第 0 米处。
+## **那个洞已经堵上了**（`_write_back_rail_station_pos()`，由 `tests/test_station_pos.gd` 钉着），
+## 所以这里保留 `RailPath.station_pos` 是因为它本来就同时管两种站，**不是**因为 `pos_px` 不可信。
 ## **不做 clamp**：轨外工位就是轨外，夹回轨端等于把真实距离丢掉（后端按真实距离计费）。
 static func _rail_frame(sd: StationDef, layout: YardLayout, p0: Vector2, dir: Vector2) -> Dictionary:
 	var pos := RailPath.station_pos(sd, layout)
@@ -548,6 +554,49 @@ static func _rail_stations_by_offset(layout: YardLayout, rid: String) -> Array:
 			out.append(sd)
 		out.sort_custom(func(a, b): return (a as StationDef).offset_m < (b as StationDef).offset_m)
 	return out
+
+
+## **后置条件**：所有挂轨站点的 `pos_px` 都由它自己的轨算出来。
+##
+## 为什么要有这一步：挂轨站点的 `pos_px` **不在布局文件里**（`StationDef.to_dict()` 对它们抹掉了，
+## 位置由 `offset` 派生），读回来是 `(0,0)`，全靠在派生时算一遍。
+## 而前面那两条路各自只覆盖自己认识的那些轨 —— 实测：
+## **跑道型布局里挂在返回轨（`role=return`）上的站，两条路都没写**
+## （`raceway_gantry` 的 `rtt`/`rtg`/`rtc` 一直留 `(0,0)`），
+## 而通用分支给 `kind=pallet` 的**所有**轨（含返回轨）都写 ——
+## 所以这是 `_build_raceway` 漏了一格，**不是**"返回轨上的站没有位置"这种设计。
+##
+## 漏了不会报错，只会**让两处各错各的**：
+##   · 回放取 `RailPath.station_pos()` —— 画对了；
+##   · 编辑器读 `pos_px`（`StationNode.setup()` 里 `position = def.pos_px`）—— 把它们画在画布原点。
+##
+## 收在这一处，是为了不再有"哪条路负责哪个轨"这种要背下来的知识。
+## `tests/test_station_pos.gd` 钉着它。
+##
+## **改这里不会动数字**：`_write_back_rail_station_pos()` 加了之后，
+## 拿 5 个夹具（含三个有返回轨站的）跑 `gen_fallback` 生成的 **15 份 TOML 逐字节全同**，
+## warnings 也全同 —— 它只影响内存里的 `pos_px`，不影响任何算出来的边长。
+static func _write_back_rail_station_pos(layout: YardLayout) -> void:
+	# 公式与 `RailPath.station_pos()` **逐字一致**（含那个 `maxf(scale, 1e-3)`）——
+	# 这条不变式要的是逐位相等，差在浮点上也算漂开。
+	var ends_by_id := {}
+	for r in layout.rails:
+		var rd := r as Dictionary
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		ends_by_id[str(rd.get("id", ""))] = [
+			Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1])),
+			Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1])),
+		]
+	var ppm := maxf(layout.scale_m_per_px, 1e-3)
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.rail == "" or not ends_by_id.has(sd.rail):
+			continue        # 自由布置的站：`pos_px` 是它自己的权威，不动它
+		var e: Array = ends_by_id[sd.rail]
+		var a: Vector2 = e[0]
+		sd.pos_px = a + ((e[1] as Vector2) - a).normalized() * (sd.offset_m / ppm)
 
 
 static func _station_pos(layout: YardLayout, id: String) -> Vector2:
