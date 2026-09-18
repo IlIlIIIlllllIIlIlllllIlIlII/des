@@ -1,6 +1,15 @@
 [gd_scene load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://scenes/editor/layout_editor.gd" id="1_layout"]
+; ⚠ **兼容壳**。真正的场景是 `res://scenes/workbench/Workbench.tscn`。
+;
+; 这一个留着，是为了让按老路径加载它的那些测试**一个字都不用改**
+; （`test_scenes` / `test_overlap` / `test_dragselect` / `test_rails_drag` / …）。
+; **根节点名仍然是 `LayoutEditor`** —— `tests/test_modeswitch.gd` 是按**节点名**计数的。
+;
+; 脚本已指向 `workbench.gd`（原 `layout_editor.gd` 改名 + 搬目录，见 `PLAN_ui.md` 第 2a 批）。
+; 要删它的话，先把那几个测试的路径换掉 —— 别只删这一处。
+
+[ext_resource type="Script" path="res://scenes/workbench/workbench.gd" id="1_layout"]
 
 [node name="LayoutEditor" type="Control"]
 layout_mode = 3

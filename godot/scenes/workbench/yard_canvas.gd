@@ -40,6 +40,22 @@ var overlay: Control
 var grid_layer: Node2D
 var track_layer: Node2D
 
+## 画布这一刻接受什么输入。**在唯一的鼠标入口一刀切**（`PLAN_ui.md` §4 D3）——
+## 不是给十几个"改画布"的分支各加一个 `if`，那样早晚漏一个。
+## `PAN_ZOOM` = 只能滚轮缩放 + 中/右键平移（"冻结/只读"就是这个）；
+## `EDIT` = 再放行编辑手势（拾取 / 拖拽 / 框选 / 铺轨 / 矩阵）。
+enum Interaction { PAN_ZOOM, EDIT }
+
+var interaction: int = Interaction.EDIT
+
+
+func set_interaction(i: int) -> void:
+	interaction = i
+
+
+func is_editable() -> bool:
+	return interaction == Interaction.EDIT
+
 
 func _init() -> void:
 	# 本节点**就是**从前那个 `CanvasWrap`（包住视口 + 覆盖层的 Control）

@@ -18,11 +18,44 @@ const TEMPLATES := [
 ]
 
 var _layout: YardLayout = null
-var _dirty := false
+
+# ------------------------------------------------------------------ 模式
+#
+# **画布是宿主的**，模式只是视图（`PLAN_ui.md` §4 D1）。所以模式状态存在这里，
+# 而模式**拿不到画布本体** —— 它只拿到 `WorkbenchMode.CanvasSession`，
+# 那个窄接口里没有任何能 free / reparent 画布的句柄。
+
+## 当前模式（`WorkbenchMode.M`）。
+var _mode: int = WorkbenchMode.M.EDIT
+## 交给模式的那点画布能力（见 `WorkbenchMode.CanvasSession` 的注释）。
+var _session: WorkbenchMode.CanvasSession = null
+## 只在编辑态可见的控件（顶栏那一排改布局的按钮）。**非编辑态整排收起** ——
+## `_on_gen_ring` / `_on_auto_xfer` 点一下就能把硬约束改掉，
+## 而它们**不是画布输入**，画布那道门闸拦不住（`PLAN_ui.md` §7 第 4 条）。
+var _edit_only: Array[Control] = []
+## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉（第 3 批做真内容，现在只是占位面板）。
+var _right_tabs: TabContainer = null
+var _ai_panel: Control = null
+## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
+var _mode_btns: Dictionary = {}
+
+signal mode_changed(mode: int)
+
+## 上次存盘/载入时的布局指纹（`JSON.stringify(layout.to_dict())`）。
+##
+## **用它判"有没有未保存改动"，而不是在每个改 `_layout` 的地方喊一声。**
+## 那样做的话，漏掉任何一处 = 静默丢改动，而"漏掉一处"是迟早的事
+## （拖动收尾、矩阵布置、铺轨、属性面板、删除、需求行、工艺说明……十几处）。
+## 指纹是**算出来的**，不是**记出来的** —— 没有地方可以忘。
+## 口径与 `PLAN_ui.md` §7 第 10 条一致：`to_dict()` 主动丢弃派生量（tracks/movers/pools），
+## 所以那份指纹只认 rails + stations + demand + brief，正是"用户改了什么"的定义。
+var _saved_fingerprint := ""
 
 # 画布
 ## 画布本体搬去 `YardCanvas` 了（`PLAN_ui.md` 第 1 批）。
 var _canvas: YardCanvas
+## **画布唯一的家**。切模式**不许碰它的子节点** —— `_assert_canvas_intact()` 按它验。
+var _canvas_host: Control = null
 ## 以下**全是画布成员的别名引用**，在 `_build_ui()` 里赋一次。
 ## 之所以要别名：本文件有两千行在用它（拖动 / 命中 / 吸附 / 属性面板 / 铺轨 / 矩阵），
 ## 改名字等于全文件重写一遍，而这一步要的是**行为零变化**。
@@ -106,12 +139,162 @@ func _ready() -> void:
 	# 根 Control 放行：让画布区域的鼠标事件落到 _unhandled_input（否则被根 STOP 吞掉）
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	_build_ui()
+	_session = WorkbenchMode.CanvasSession.new(_canvas)
 	if AppState.current_layout != null:
 		_layout = AppState.current_layout
 	else:
 		_layout = _make_default_layout()
 	_refresh_from_layout()
 	_fit_view()   # 首屏也要看得见全部（AppState 里带着的布局可能是几百米的场地）
+	# 基线指纹：这一刻的布局算"已存盘/已载入"。
+	# **放在 `_refresh_from_layout()` 之后** —— 它里面会重建轨道，那不改用户数据，
+	# 但基线必须在布局就位之后再取。
+	_saved_fingerprint = _fingerprint()
+	_apply_mode()
+
+
+# ==================================================================
+# 顶层模式机
+# ==================================================================
+#
+# 三条不变量（`PLAN_ui.md` §4）：
+#   ① **画布绝不重建** —— 切模式只改可见性与交互开关，不碰 `CanvasHost` 的子节点；
+#   ② **判断只在这里** —— 模式能不能进/出由本文件回答，按钮只负责显示；
+#   ③ **守卫形状统一** —— `{ok, reason}`，跟 `GenerateSession.can_*()` 同一套协议。
+
+## 切换模式。返回是否切成功。
+##
+## 顺序是**先问能不能走、再问能不能进**，两个都过了才真的切 ——
+## 半切（已经离开旧的、却进不了新的）是最难查的状态。
+func set_mode(want: int) -> bool:
+	if want == _mode:
+		return true
+	var le := can_leave_mode(_mode)
+	if not bool(le["ok"]):
+		_show_toast(str(le["reason"]))
+		return false
+	var en := can_enter_mode(want)
+	if not bool(en["ok"]):
+		_show_toast(str(en["reason"]))
+		return false
+	_mode = want
+	_apply_mode()
+	# **把"画布没被销毁"写成代码而不是注释**（见 §4 D1 的第 3 条）。
+	# 切模式路径根本不碰画布，所以这里失败 = 有人改了不该改的东西，要立刻叫。
+	_assert_canvas_intact()
+	mode_changed.emit(want)
+	return true
+
+
+## 模式能不能进。**判断在这里**，按钮只负责显示。
+func can_enter_mode(want: int) -> Dictionary:
+	match want:
+		WorkbenchMode.M.EDIT, WorkbenchMode.M.AI:
+			return {"ok": true, "reason": ""}
+		WorkbenchMode.M.REPLAY:
+			# 回放还没并进工作台（第 4 批）。**如实说，别假装能进** ——
+			# 现在它还在独立的场景里，主菜单那个入口是通的。
+			return {"ok": false, "reason":
+				"施工回放还没并进工作台（`PLAN_ui.md` 第 4 批）。现在请从主菜单进「施工流程回放」。"}
+		_:
+			return {"ok": false, "reason": "不认识的模式：%d" % want}
+
+
+## 模式能不能走。
+##
+## **切模式本身不会丢东西**（布局在内存里，画布也不重建），所以"有未保存改动"
+## **不拦**模式切换 —— 拦了反而是拿一个不存在的风险去烦人。
+## 未保存改动要拦的是**离开工作台**（回主菜单会销毁这个节点），那在 `_on_main_menu` 里。
+func can_leave_mode(from: int) -> Dictionary:
+	if from == _mode:
+		return {"ok": true, "reason": ""}
+	return {"ok": true, "reason": ""}
+
+
+## 把一个模式"装上去"：可见性 + 交互开关 + 输入处理开关。**唯一的施加点。**
+func _apply_mode() -> void:
+	var editing := _mode == WorkbenchMode.M.EDIT
+	for c in _edit_only:
+		c.visible = editing
+	if _right_tabs != null:
+		_right_tabs.visible = _mode != WorkbenchMode.M.AI
+	if _ai_panel != null:
+		_ai_panel.visible = _mode == WorkbenchMode.M.AI
+	_apply_mode_buttons()
+	# 交互开关：非编辑态只放行滚轮缩放 + 中/右键平移
+	_canvas.set_interaction(YardCanvas.Interaction.EDIT if editing
+		else YardCanvas.Interaction.PAN_ZOOM)
+	# **`visible = false` 停不了 `_unhandled_input`** —— 不显式关，
+	# 模式二里按 Delete 照样会删掉画布上的站点（`PLAN_ui.md` §7 第 5 条）。
+	set_process_unhandled_input(editing)
+	if not editing:
+		_clear_inflight_gestures()
+	# 非编辑态收起左面板时要清掉模板拖拽，否则松手还会落一个资源到画布上
+	if not editing:
+		_template_drag = {}
+
+
+## 把"进行中的手势"清干净。切模式时不清，回来那句 `_drag_exceeded()` 会对着过期节点跑。
+func _clear_inflight_gestures() -> void:
+	_drag_node = null
+	_drag_press = Vector2.ZERO
+	_drag_origin = []
+	_marqueeing = false
+	if _marquee_rect != null:
+		_marquee_rect.visible = false
+	_g_drag = false
+	_g_defs = []
+	_g_rails = []
+	_panning = false
+	_rail_drawing = false
+	if _rail_preview != null:
+		_rail_preview.visible = false
+	_matrix_arm = false
+
+
+## 按当前状态同步三个模式按钮：按下态 + **进不去的置灰、并把原因挂到悬停上**。
+##
+## 判断仍然**只在 `can_enter_mode()` 里** —— 灰态和悬停文案都是它的**结果**，
+## 不在这里另写一份条件（`PLAN_m3.md` §15.4：界面不许做判断）。
+##
+## **为什么不是"点了再弹一句"**：拒绝要**看得见、常驻**。一闪而过的提示说完就没了，
+## 用户只会觉得"点了没反应" —— 那正是本轮修的那个 bug 的教训
+## （跟 `GenerateSession` 那套 `{ok, refused, reason}` 是同一条道理：
+## 前置条件不满足**不该是一次错误**，该是一个看得见的状态）。
+func _apply_mode_buttons() -> void:
+	for m in _mode_btns:
+		var k := int(m)
+		var b := _mode_btns[m] as Button
+		var en := can_enter_mode(k)
+		var ok := bool(en["ok"])
+		b.disabled = not ok
+		var why := str(en["reason"])
+		b.tooltip_text = ("切到「%s」" % WorkbenchMode.name_of(k)) if why == "" \
+			else "现在进不去「%s」——\n%s" % [WorkbenchMode.name_of(k), why]
+		b.set_pressed_no_signal(k == _mode)
+
+
+## **不变量**：画布必须是当初那一个、还挂在原来的宿主下面、还在树里。
+## 失败就重报 —— 不静默修（静默重建 = 视角/图层全丢，而且没人知道发生过）。
+func _assert_canvas_intact() -> void:
+	var ok := _canvas != null and is_instance_valid(_canvas) \
+		and _canvas.get_parent() == _canvas_host and _canvas.is_inside_tree()
+	if not ok:
+		push_error("工作台：画布不在原位了 —— 切模式不该碰它。"
+			+ "（`PLAN_ui.md` §4 D1 的不变量被破坏；视角与图层已经丢了。）")
+
+
+func _fingerprint() -> String:
+	if _layout == null:
+		return ""
+	return JSON.stringify(_layout.to_dict())
+
+
+## 有没有未保存的改动。**算出来的**，不是记出来的 —— 见 `_saved_fingerprint` 的注释。
+func is_dirty() -> bool:
+	if _layout == null:
+		return false
+	return _fingerprint() != _saved_fingerprint
 
 
 func _make_default_layout() -> YardLayout:
@@ -296,9 +479,28 @@ func _build_ui() -> void:
 	_scenario_label = Label.new()
 	_scenario_label.text = "方案：—"
 	toolbar.add_child(_scenario_label)
+
+	# 模式切换。**这三个按钮只负责显示，判断全在 `set_mode()` / `can_enter_mode()`** ——
+	# 按钮自己去 `if 能不能进` 就是 §15.4 说的"判断散进控件"。
+	var modes := HBoxContainer.new()
+	modes.add_theme_constant_override("separation", 2)
+	toolbar.add_child(modes)
+	for m in [WorkbenchMode.M.EDIT, WorkbenchMode.M.AI, WorkbenchMode.M.REPLAY]:
+		var mb := Button.new()
+		mb.text = WorkbenchMode.name_of(int(m))
+		mb.toggle_mode = true
+		mb.focus_mode = Control.FOCUS_NONE
+		# 灰态与悬停文案由 `_apply_mode_buttons()` 按 `can_enter_mode()` 统一给，这里不写死
+		mb.pressed.connect(_on_mode_button.bind(int(m)))
+		modes.add_child(mb)
+		_mode_btns[int(m)] = mb
+
 	# 比例尺已写死成 12 px/米（`YardLayout.SCALE_M_PER_PX`），原来的「像素/米」可写框去掉 ——
 	# 它就是当年演示布局被改成 2 px/米、以及"同一个场地两种比例"的来源。
-	toolbar.add_child(_make_button("生成环线", _on_gen_ring))
+	#
+	# **从这里到「载入布局」全是编辑态专属**：它们直接改 `_layout`，
+	# 而**不是画布输入**，所以画布那道门闸拦不住 —— 只能整排收起。
+	_add_edit_only(toolbar, _make_button("生成环线", _on_gen_ring))
 	_rail_kind_opt = OptionButton.new()
 	_rail_kind_opt.add_item("台车线（普通）")
 	_rail_kind_opt.add_item("台车前进线")
@@ -307,32 +509,32 @@ func _build_ui() -> void:
 	_rail_kind_opt.add_item("龙门吊轨")
 	_rail_kind_opt.selected = 0
 	_rail_kind_opt.item_selected.connect(_on_rail_kind_changed)
-	toolbar.add_child(_rail_kind_opt)
+	_add_edit_only(toolbar, _rail_kind_opt)
 	_rail_draw_btn = _make_button("铺轨", Callable())
 	_rail_draw_btn.toggle_mode = true
 	_rail_draw_btn.toggled.connect(_on_rail_draw_toggled)
-	toolbar.add_child(_rail_draw_btn)
+	_add_edit_only(toolbar, _rail_draw_btn)
 	var ml := Label.new()
 	ml.text = "存梁矩阵"
-	toolbar.add_child(ml)
+	_add_edit_only(toolbar, ml)
 	_matrix_rows = _make_spin(1, 20)
-	toolbar.add_child(_matrix_rows)
+	_add_edit_only(toolbar, _matrix_rows)
 	var mx := Label.new()
 	mx.text = "×"
-	toolbar.add_child(mx)
+	_add_edit_only(toolbar, mx)
 	_matrix_cols = _make_spin(1, 40)
-	toolbar.add_child(_matrix_cols)
+	_add_edit_only(toolbar, _matrix_cols)
 	_matrix_btn = _make_button("布置", Callable())
 	_matrix_btn.toggle_mode = true
 	_matrix_btn.toggled.connect(_on_matrix_toggled)
-	toolbar.add_child(_matrix_btn)
-	toolbar.add_child(_make_button("自动横移成环", _on_auto_xfer))
+	_add_edit_only(toolbar, _matrix_btn)
+	_add_edit_only(toolbar, _make_button("自动横移成环", _on_auto_xfer))
 	_mode_lbl = Label.new()
 	_mode_lbl.add_theme_font_size_override("font_size", 13)
-	toolbar.add_child(_mode_lbl)
-	toolbar.add_child(_make_button("保存布局", _on_save))
-	toolbar.add_child(_make_button("载入布局", _on_load))
-	toolbar.add_child(_make_button("AI 对话生成配置 ▶", _on_generate))
+	_add_edit_only(toolbar, _mode_lbl)
+	_add_edit_only(toolbar, _make_button("保存布局", _on_save))
+	_add_edit_only(toolbar, _make_button("载入布局", _on_load))
+	# 「AI 对话生成配置 ▶」那个按钮去掉了 —— 模式切换里已经有「工艺配置」。
 	toolbar.add_child(_make_button("设置", _on_settings))
 
 	# 中段：左模板 + 画布 + 右属性
@@ -366,6 +568,7 @@ func _build_ui() -> void:
 	# 这里只做三件事：挂上去、取别名、把编辑器自己的图层与装饰补上。
 	_canvas = YardCanvas.new()
 	mid.add_child(_canvas)
+	_canvas_host = mid   # 画布唯一的家；切模式只改可见性，绝不碰这里
 	_canvas_rect = _canvas.canvas_rect
 	_vp = _canvas.viewport
 	_world = _canvas.world
@@ -395,9 +598,14 @@ func _build_ui() -> void:
 	_world.add_child(_rail_preview)
 
 	# 右侧属性/需求（Tab）
-	var right_tabs := TabContainer.new()
-	right_tabs.custom_minimum_size = Vector2(300, 0)
-	mid.add_child(right_tabs)
+	#
+	# **第 2a 批这里还是"两块面板互相显隐"** —— 切模式会改画布矩形。
+	# 浮层化（切模式时画布矩形一个像素都不变）是第 2b 批的事（`PLAN_ui.md` §4 D2）。
+	_right_tabs = TabContainer.new()
+	_right_tabs.custom_minimum_size = Vector2(300, 0)
+	mid.add_child(_right_tabs)
+	_right_tabs.name = "RightTabs"
+	var right_tabs := _right_tabs
 	# 属性页
 	var prop_page := VBoxContainer.new()
 	prop_page.name = "属性"
@@ -431,6 +639,48 @@ func _build_ui() -> void:
 	_brief_edit.custom_minimum_size = Vector2(0, 140)
 	_brief_edit.text_changed.connect(_on_brief_changed)
 	demand_page.add_child(_brief_edit)
+
+	# 模式二的右栏。**第 2a 批只是占位** —— 它存在的理由是让"画布冻结"有一个
+	# **真能进**的模式可以验。真内容第 3 批做，要用的接口 `TODO.md` §24 已经留好了。
+	_ai_panel = _make_ai_placeholder()
+	mid.add_child(_ai_panel)
+
+
+## 模式二的右栏占位。**别在这里写业务判断** —— 第 3 批的真内容要调 `GenerateSession`，
+## 而它的 `can_*()` / `said` / `refused` / `needs` 已经把结论都给出来了。
+func _make_ai_placeholder() -> Control:
+	var p := PanelContainer.new()
+	p.name = "AiPanel"
+	p.custom_minimum_size = Vector2(300, 0)
+	p.visible = false
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	p.add_child(v)
+	var t := Label.new()
+	t.text = "AI 工艺配置"
+	v.add_child(t)
+	var h := Label.new()
+	h.text = "这一块是**占位**（第 2a 批）。真内容 —— 工艺说明 / 工序清单 / ⚠ 提醒 / " \
+		+ "报错原文 / 试运行结果 —— 按 `PLAN_ui.md` 第 3 批做。\n\n" \
+		+ "此刻画布已经**冻结**：不能拖、不能选、Delete 无效，" \
+		+ "但滚轮缩放和中/右键拖动平移仍然可用。"
+	h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	h.add_theme_font_size_override("font_size", 12)
+	h.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
+	v.add_child(h)
+	return p
+
+
+func _on_mode_button(m: int) -> void:
+	if not set_mode(m):
+		# 没切成（守卫拒绝）—— 按钮得弹回去，否则它显示成"已经在那个模式了"
+		_apply_mode_buttons()
+
+
+## 加一个**只在编辑态可见**的顶栏控件。
+func _add_edit_only(toolbar: HFlowContainer, c: Control) -> void:
+	toolbar.add_child(c)
+	_edit_only.append(c)
 
 
 func _make_button(text: String, cb: Callable) -> Button:
@@ -1291,6 +1541,10 @@ func _delete_station_def(sd: StationDef) -> void:
 # ---------------------------------------------------------------------------
 
 func _process(_delta: float) -> void:
+	# **冻结时只留平移轮询** —— 拖拽/幽灵/框选在非编辑态本来就不可达
+	# （输入入口已经拦掉了），但显式写在这里，是为了不依赖"上面已经拦住了"这件事。
+	if not _canvas.is_editable() and not _panning:
+		return
 	# 拖拽/幽灵用每帧轮询驱动（不依赖 motion 事件，SubViewport 内更稳）
 	if _drag_node != null or _g_drag or _marqueeing or not _template_drag.is_empty() or _panning:
 		_mouse_world = _screen_to_world(get_global_mouse_position())
@@ -1361,6 +1615,12 @@ func _delete_selection() -> void:
 
 
 func _on_canvas_input(event: InputEvent) -> void:
+	# **唯一的鼠标入口，冻结只在这一处切**（`PLAN_ui.md` §4 D3）——
+	# 不在下面十几个分支各加一个 `if`：那样早晚漏一个，而漏掉的后果是
+	# "以为冻住了，其实还能改硬约束"。挡在这里，那些分支**结构性不可达**。
+	if not _canvas.is_editable():
+		_canvas_only_input(event)
+		return
 	if event is InputEventMouseMotion:
 		_mouse_world = _world.get_canvas_transform().affine_inverse() * event.position
 		if _rail_drawing and _rail_preview != null:
@@ -1422,6 +1682,25 @@ func _on_canvas_input(event: InputEvent) -> void:
 			_begin_pick(world, mb.shift_pressed)        # Shift+点 = 加选/减选
 		else:
 			_finish_click()
+
+
+## 冻结态（非编辑）唯一放行的输入：**滚轮缩放 + 中/右键拖动平移**。
+##
+## 其余一律吞掉 —— 注意是"**根本到不了**那些编辑分支"，不是"到了再忽略"，
+## 所以铺轨 / 存梁矩阵 / 拾取 / 框选 / 模板拖放那些路径**结构性不可达**。
+func _canvas_only_input(event: InputEvent) -> void:
+	if not (event is InputEventMouseButton):
+		return
+	var mb := event as InputEventMouseButton
+	if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+		_zoom(1.12)
+	elif mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		_zoom(0.88)
+	elif mb.button_index == MOUSE_BUTTON_MIDDLE or mb.button_index == MOUSE_BUTTON_RIGHT:
+		# 平移的每帧推进仍然走 `_process`（那边只看 `_panning`，不区分模式）
+		_panning = mb.pressed
+		if mb.pressed:
+			_pan_last = get_global_mouse_position()
 
 
 func _begin_pick(world_pos: Vector2, additive := false) -> void:
@@ -1607,6 +1886,8 @@ func _do_save(path: String) -> void:
 	var err := LayoutIO.save(path, _layout)
 	if err == OK:
 		AppState.set_layout(_layout, path)
+		# 存盘成功 = 这一刻起"没有未保存改动"（指纹基线跟着往前走）
+		_saved_fingerprint = _fingerprint()
 		_show_toast("已保存布局 → " + path)
 	else:
 		_show_toast("保存失败：%d" % err)
@@ -1632,6 +1913,9 @@ func _do_load(path: String) -> void:
 	AppState.set_layout(_layout, path)
 	_refresh_from_layout()
 	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
+	# 载入 = 新基线（刚载入的这份算"没有未保存改动"）。
+	# **放在 `_rebuild_tracks()` 之后** —— 派生量不进指纹，但顺序上先让布局稳定再取。
+	_saved_fingerprint = _fingerprint()
 	# 老文件带来的口径告警要**看得见**（如"一个站带 6 个容量被按 1 个处理"= 资源少 6 倍）。
 	# 只 push_warning 是没用的：那只进 Godot 控制台，跑起来的用户永远看不到。
 	if not _layout.load_warnings.is_empty():
@@ -2326,14 +2610,32 @@ func _on_brief_changed() -> void:
 # 导航
 # ---------------------------------------------------------------------------
 
+## 回主菜单。**这是唯一会销毁本节点、因而真的会丢改动的出口** ——
+## 切模式不会（布局在内存里，画布也不重建），所以"未保存改动"拦在这里、不拦模式切换。
+## 拿一个不存在的风险去烦人，跟静默丢改动一样坏。
 func _on_main_menu() -> void:
+	if not is_dirty():
+		_leave_to_menu()
+		return
+	# 有未保存改动：**问一句再丢，不静默丢**（本仓库的老规矩在界面上的落地）。
+	#
+	# 用回调而不是 `await d.confirmed` —— 后者**是错的**：`confirmed` 不带参数，
+	# `await` 会得到 null（而且 `:=` 还推不出类型，直接解析失败）。
+	# 仓库里 `_on_load()` 用 `FileDialog` 也是这个回调式写法，跟着它。
+	var d := ConfirmationDialog.new()
+	d.title = "有未保存的布局改动"
+	d.dialog_text = "回主菜单会丢掉它们。\n（想留的话先点顶部的「保存布局」。）"
+	d.ok_button_text = "丢掉，回主菜单"
+	d.cancel_button_text = "留下"
+	add_child(d)
+	d.confirmed.connect(_leave_to_menu)
+	d.canceled.connect(d.queue_free)
+	d.popup_centered()
+
+
+func _leave_to_menu() -> void:
 	AppState.set_layout(_layout, AppState.layout_path)
 	AppState.request_mode("main")
-
-
-func _on_generate() -> void:
-	AppState.set_layout(_layout, AppState.layout_path)
-	AppState.request_mode("generate")
 
 
 func _on_settings() -> void:
@@ -2341,17 +2643,38 @@ func _on_settings() -> void:
 
 
 var _toast: Label = null
+## 提示条离视口底边留多少像素。**别小看这两个数** —— 见 `_show_toast()` 的注释：
+## 从前它俩写着 `offset_bottom = -8`，那条提示就一直在屏幕外，而没人发现。
+const TOAST_MARGIN_BOTTOM := 28.0
+const TOAST_FADE_IN_HOLD := 2.4   # 先停这么久让人读（提示里常有整句话）
+const TOAST_FADE_OUT := 2.2
 
+
+## **先量文字、再定尺寸、最后摆位。**
+##
+## 别用 `set_anchors_preset(PRESET_CENTER_BOTTOM)` + `offset_bottom` ——
+## 那一套的语义是"**尺寸由两个 offset 之差决定**"，而设锚点的那一刻 Label 尺寸是 0、
+## 且还不在树里（父尺寸也是 0），于是四个 offset 全算成 0；
+## `anchor_bottom = 1.0` 又把它的**上沿**摆在视口底边上 —— **整条画在屏幕外**。
+##
+## 实测（`tests/test_toast_visible.gd`，那条测试一开始是红的）：
+## 矩形落在 y = 1600..1622，而视口高 1600 —— 差一点点，正好全在画面外，
+## 所以点了按钮看起来像"没反应"。注意 `visible` 一直是 true、尺寸也是对的，
+## **光看这两个字段查不出来**。
 func _show_toast(msg: String) -> void:
 	if _toast == null:
 		_toast = Label.new()
-		_toast.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-		_toast.offset_bottom = -8
+		_toast.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		add_child(_toast)
 	_toast.text = msg
 	_toast.modulate.a = 1.0
+	var vs := get_viewport_rect().size
+	var ms := _toast.get_minimum_size()
+	_toast.size = ms
+	_toast.position = Vector2(roundf((vs.x - ms.x) * 0.5),
+		roundf(vs.y - ms.y - TOAST_MARGIN_BOTTOM))
 	var tw := create_tween()
-	tw.tween_property(_toast, "modulate:a", 0.0, 1.6).set_delay(1.0)
+	tw.tween_property(_toast, "modulate:a", 0.0, TOAST_FADE_OUT).set_delay(TOAST_FADE_IN_HOLD)
 
 
 # ---------------------------------------------------------------------------

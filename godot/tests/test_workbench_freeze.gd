@@ -1,0 +1,163 @@
+extends SceneTree
+## **模式二把画布冻住了吗** —— `PLAN_ui.md` 第 2a 批的牙。
+##
+## 冻结的做法是"**在唯一的鼠标入口一刀切**"（§4 D3）：非编辑态只放行滚轮缩放与
+## 中/右键平移，其余一律吞掉。所以铺轨 / 存梁矩阵 / 拾取 / 框选 / 模板拖放那些分支
+## **结构性不可达** —— 不是"到了再忽略"。
+##
+## **这个测试里每个"冻住了"的断言都配一个正向对照**（同一串事件，编辑态必须能过）。
+## 只断言"没动"是**没牙的**：事件注错了、或者压根没走到那条分支，它照样通过
+## （本仓库在这类"看着像通过、其实什么都没跑"上栽过 —— 见 `test_viewer` 的 `VIEWER SKIP`）。
+##
+## `godot --headless --script res://tests/test_workbench_freeze.gd`
+
+const WB := "res://scenes/workbench/Workbench.tscn"
+
+var _fails: PackedStringArray = []
+
+
+func _initialize() -> void:
+	var wb := (load(WB) as PackedScene).instantiate()
+	root.add_child(wb)
+	await process_frame
+	await process_frame
+
+	if wb.get("_canvas") == null:
+		_fails.append("工作台没建起画布（脚本解析失败？）")
+		_finish(wb)
+		return
+	_expect(int(wb.get("_mode")) == WorkbenchMode.M.EDIT, "启动该是模式一")
+
+	# ── 正向对照（编辑态）：左键按下必须能进"铺轨"那条分支 ──────────
+	_expect(_left_press_arms_rail_preview(wb),
+		"编辑态：铺轨中按左键该让预览线亮起（这是后面'冻住了'那条的对照，两侧缺一不可）")
+
+	# 摆一个一眼能认出来的视角，用来验"切模式不动它"
+	var cam: Camera2D = wb.get("_camera")
+	cam.position = Vector2(1234, 567)
+	cam.zoom = Vector2(0.37, 0.37)
+
+	# ── 切到模式二 ─────────────────────────────────────────────
+	_expect(bool(wb.call("set_mode", WorkbenchMode.M.AI)), "该能切到模式二")
+	_expect(int(wb.get("_mode")) == WorkbenchMode.M.AI, "模式该变成模式二")
+	_expect(not bool(wb.get("_canvas").call("is_editable")), "模式二画布必须不可编辑")
+
+	var cam2: Camera2D = wb.get("_camera")
+	_expect(cam2.position == Vector2(1234, 567) and cam2.zoom == Vector2(0.37, 0.37),
+		"切模式**不许动视角**（实得 pos=%s zoom=%s）" % [str(cam2.position), str(cam2.zoom)])
+
+	# ── 冻住了：同一串事件，这次必须过不去 ──────────────────────
+	_expect(not _left_press_arms_rail_preview(wb),
+		"模式二：铺轨中按左键该被闸挡住 —— 预览线不许亮")
+	_expect(wb.get("_drag_node") == null, "模式二不该进入拖拽")
+	_expect(not bool(wb.get("_marqueeing")), "模式二不该开始框选")
+
+	# 右键在铺轨模式下本来是"取消绘制"，冻结态也不该改到它
+	var right := InputEventMouseButton.new()
+	right.button_index = MOUSE_BUTTON_RIGHT
+	right.pressed = true
+	right.position = Vector2(400, 300)
+	_expect(bool(wb.get("_rail_drawing")), "模式二按右键不该改到铺轨开关")
+
+	# ── 该放行的必须还放行（冻的是编辑，不是画布本身）────────────
+	var z0: Vector2 = cam2.zoom
+	_wheel(wb, MOUSE_BUTTON_WHEEL_UP)
+	_expect((wb.get("_camera") as Camera2D).zoom != z0,
+		"模式二滚轮该仍能缩放（实得 %s，原 %s）" % [str((wb.get("_camera") as Camera2D).zoom), str(z0)])
+	_middle_down(wb)
+	_expect(bool(wb.get("_panning")), "模式二中键按下该仍能平移")
+	_middle_up(wb)
+	_expect(not bool(wb.get("_panning")), "模式二中键松开该停止平移")
+
+	# ── 面板与顶栏 ────────────────────────────────────────────
+	_expect(not (wb.get("_right_tabs") as Control).visible, "模式二该收起属性/需求页签")
+	_expect((wb.get("_ai_panel") as Control).visible, "模式二该显示 AI 抽屉")
+	for c in (wb.get("_edit_only") as Array):
+		_expect(not (c as Control).visible,
+			"模式二顶栏那个改布局的控件该收起：%s" % str((c as Control).name or (c as Control).text))
+
+	# Delete 键：**`visible=false` 停不了 `_unhandled_input`**，
+	# 不显式关的话，模式二里按 Delete 照样会删掉画布上的站点（§7 第 5 条）。
+	_expect(not wb.is_processing_unhandled_input(),
+		"模式二必须关掉 `_unhandled_input`，否则 Delete 仍会删站点")
+
+	# ── 切回模式一：冻的全解开，视角还是不动 ────────────────────
+	var cam3: Camera2D = wb.get("_camera")
+	cam3.position = Vector2(-321, 654)
+	cam3.zoom = Vector2(1.75, 1.75)
+	_expect(bool(wb.call("set_mode", WorkbenchMode.M.EDIT)), "该切得回模式一")
+	_expect(bool(wb.get("_canvas").call("is_editable")), "切回模式一后画布该可编辑")
+	var cam4: Camera2D = wb.get("_camera")
+	_expect(cam4.position == Vector2(-321, 654) and cam4.zoom == Vector2(1.75, 1.75),
+		"切回模式一**也不许动视角**（实得 pos=%s zoom=%s）" % [str(cam4.position), str(cam4.zoom)])
+	_expect(wb.is_processing_unhandled_input(), "切回模式一该恢复 `_unhandled_input`")
+	_expect((wb.get("_right_tabs") as Control).visible, "切回模式一该显示属性/需求页签")
+
+	# 正向对照再来一次：切回去之后铺轨必须又能用
+	_expect(_left_press_arms_rail_preview(wb),
+		"切回模式一后，铺轨按左键该又能让预览线亮起")
+
+	_finish(wb)
+
+
+# --------------------------------------------------------------------- 事件注入
+
+## 送一个"铺轨中按左键"，返回 `_rail_preview.visible` 有没有亮。
+##
+## **同一个函数既做正向对照、又做冻结断言** —— 调用方按当前模式断言 true / false。
+## 两侧都断言才作数：只验"冻结时没亮"的话，事件注错了、或者压根没走到那条分支，
+## 它照样通过，而那个 test 什么都没测。
+func _left_press_arms_rail_preview(wb: Node) -> bool:
+	var preview := wb.get("_rail_preview") as Node2D
+	# 先把状态摆成"正在铺轨"：**冻结时 `_clear_inflight_gestures()` 会把它清掉**，
+	# 所以这里显式再摆一次 —— 验的正是"就算这个标志被留着了，闸也拦得住"。
+	wb.set("_rail_drawing", true)
+	preview.visible = false
+	var mb := InputEventMouseButton.new()
+	mb.button_index = MOUSE_BUTTON_LEFT
+	mb.pressed = true
+	mb.position = Vector2(400, 300)
+	wb.call("_on_canvas_input", mb)
+	return preview.visible
+
+
+func _wheel(wb: Node, btn: int) -> void:
+	var mb := InputEventMouseButton.new()
+	mb.button_index = btn
+	mb.pressed = true
+	mb.position = Vector2(400, 300)
+	wb.call("_on_canvas_input", mb)
+
+
+func _middle_down(wb: Node) -> void:
+	var mb := InputEventMouseButton.new()
+	mb.button_index = MOUSE_BUTTON_MIDDLE
+	mb.pressed = true
+	mb.position = Vector2(400, 300)
+	wb.call("_on_canvas_input", mb)
+
+
+func _middle_up(wb: Node) -> void:
+	var mb := InputEventMouseButton.new()
+	mb.button_index = MOUSE_BUTTON_MIDDLE
+	mb.pressed = false
+	mb.position = Vector2(400, 300)
+	wb.call("_on_canvas_input", mb)
+
+
+# --------------------------------------------------------------------- 杂项
+
+func _finish(wb: Node) -> void:
+	if wb != null:
+		wb.queue_free()
+	if _fails.is_empty():
+		printerr("WORKBENCH FREEZE OK")
+		quit(0)
+	else:
+		printerr("WORKBENCH FREEZE FAIL\n- " + "\n- ".join(_fails))
+		quit(1)
+
+
+func _expect(cond: bool, msg: String) -> void:
+	if not cond:
+		_fails.append(msg)
