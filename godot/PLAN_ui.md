@@ -227,6 +227,17 @@ done
   供 `can_leave()` 判断。
 - `SettingsDialog`（模态）：KeyStore 的 `unconfigured_reason()` / `load_warnings` /
   `legacy_anthropic` / `adopt_legacy()` 现成可用。
+  `load_warnings` 是 `PackedStringArray`（跟 `GenerateSession.warnings` 的
+  `[{kind,text}]` 不是一种东西）—— **界面侧各适配一次即可，不要回头去统一逻辑核的形状**，
+  单画布之后不再有"四块各发明一种"的风险。
+- **四态样式落到全局主题**（这是 `TODO.md` §23.3 第 4 条剩下的那一半）。
+  `resources/themes/app_theme.tres` **已经挂在全局**（`project.godot:33`），
+  但里面**只有一行字体**。本批把错误/警告/成功/次要 四态做成 **Theme type variation**，
+  然后清掉散落各处、**会原样带进工作台**的字面样式：实测 **17 处 `add_theme_color_override`
+  + 12 处 `add_theme_font_size_override`**（`layout_editor.gd` 12 处、`trace_viewer.gd` 2 处、
+  `main.gd` 3 处随后者删除）。"次要灰"这一个角色现在就有**四个不同的值**
+  （`0.6,0.6,0.65` / `0.62,0.65,0.72` / `0.55,0.55,0.6` / `0.7,0.72,0.78`）。
+  **动态色例外**：`_mode_lbl` 按工具变色那一处是语义动态的，保留，但要从同一张色表取。
 - **测试**：重写 `test_modeswitch.gd`（旧三条断言编码的是**与新需求相反**的行为 ——
   新断言：工作台恒为 1 个、**模式往返后 `_camera.position/zoom` 逐位相等**、重复请求不新增实例）；
   新增 `tests/test_workbench_freeze.gd`（模式二注入画布事件后 `_layout.stations` 数量与坐标不变、
@@ -337,7 +348,7 @@ done
 |---|---|
 | 0 | 27 全绿；`test_station_pos` 在 raceway_demo / fixtures / 默认布局上都过 |
 | 1 | **手工点一遍**：铺轨、框选、矩阵、吸附、中键平移、滚轮缩放 —— 行为与改造前一致 |
-| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达 |
+| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色 |
 | 3 | `m3_chat.gd` 非交互跑 `:brief → :try → :save` 仍通；落盘的 layout.json == 试运行那一份 |
 | 4 | `test_viewer` 14 组断言全过；同一布局内切 trace 视角不动；换布局才 fit |
 | 5 | 模式一与模式三的轨道**画法一致**（颜色/徽标不再漂移） |
