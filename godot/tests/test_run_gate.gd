@@ -40,7 +40,7 @@ func _initialize() -> void:
 	_test_trace_version()
 	_test_check_trial()
 	_clean()
-	_start_parse()
+	_start_encoding()
 
 
 func _process(_d: float) -> bool:
@@ -73,8 +73,9 @@ func _finish() -> void:
 	_phase += 1
 	_waited = 0
 	match _phase:
-		1: _start_trial()
-		2:
+		1: _start_parse()
+		2: _start_trial()
+		3:
 			_clean()
 			_done()
 
@@ -108,14 +109,44 @@ func _py() -> PackedStringArray:
 	return ParseGate.python_argv("")
 
 
-func _start_parse() -> void:
+## 先验**中文能不能原样过来**。这条是这次踩出来的：
+## Godot 的 `OS.execute` 按**系统码页**（GBK）解码子进程输出，而 `beamyard/main.py`
+## 把 stdout 改成了 utf-8 —— 两头对不上，中文烂成 `杩愯鏂规`。
+##
+## **它只在出错时才露脸**（那份文字正是 `:fix` 要喂回模型的报错原文），平时看不见。
+## 所以必须拿一条测试钉住 —— 不然哪天有人"顺手"改回直接读 `OS.execute`，会**静默再烂一次**。
+func _start_encoding() -> void:
 	_phase = 0
+	# 刻意复现后端那一步：先 reconfigure 成 utf-8，再打中文
+	var code := ParseGate._with_capture("import sys\n"
+		+ "sys.stdout.reconfigure(encoding='utf-8')\n"
+		+ "print('运行方案：raceway_demo')\n")
+	_job = RunJob.new(PackedStringArray(["python", "-c", code]), "编码验证", 60.0)
+	_job.start()
+
+
+func _check_encoding(res: Dictionary) -> void:
+	var text := str(res.get("out", ""))
+	if int(res.get("code", -1)) != 0 \
+			and ParseGate._looks_like_no_python(text, int(res.get("code", -1))):
+		_skips.append("中文编码验证（PATH 上没有 python）")
+		return
+	_expect(int(res.get("code", -1)) == 0, "编码验证那段脚本该正常退出，实得 %d" % int(res.get("code", -1)))
+	_expect(text.contains("运行方案"),
+		"中文该原样过来，实得：%s" % text.strip_edges())
+	_expect(not text.contains("杩愯"),
+		"出现了「按 GBK 解 UTF-8」的乱码：%s" % text.strip_edges())
+
+
+func _start_parse() -> void:
+	_phase = 1
 	_job = RunJob.new(ParseGate.parse_argv(_py(), _repo(),
 		_abs("scenario.toml"), _abs("process.toml"), _abs("demand.toml")), "解析闸", 120.0)
 	_job.start()
 
 
 func _start_trial() -> void:
+	_phase = 2
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(OUT))
 	_job = RunJob.new(ParseGate.trial_argv(_py(), _repo(),
 		_abs("scenario.toml"), _abs("process.toml"), _abs("demand.toml"),
@@ -130,6 +161,8 @@ func _abs(name: String) -> String:
 func _step(res: Dictionary) -> void:
 	var r := {}
 	if _phase == 0:
+		_check_encoding(res)
+	elif _phase == 1:
 		r = ParseGate.interpret_parse(res)
 		if not r["ok"]:
 			var raw := str(r["raw"])

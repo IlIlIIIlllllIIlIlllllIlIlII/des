@@ -21,6 +21,24 @@ extends RefCounted
 const _BOOT := "import os,sys,runpy\n"
 
 
+## 把子进程的**文字输出**引到文件（UTF-8）。
+##
+## **为什么**：Godot 的 `OS.execute` 按系统码页解码子进程输出，而 `beamyard/main.py`
+## 把 stdout 改成了 utf-8 —— 中文会变乱码（实测 `运行方案` → `杩愯鏂规`）。
+## 而那份输出正是 `:fix` 要喂回模型的**报错原文**，乱码等于喂了半截废话。
+## 让文字走文件、我们用 `FileAccess` 读，两侧都不猜码页。详见 `RunJob.DEFAULT_CAPTURE`。
+##
+## **整段只能用单引号**（Windows 命令行会吃掉双引号 —— 见 `_DIGEST_PY` 那条注释）。
+static func _with_capture(code: String) -> String:
+	return ("import sys as _sys, atexit as _atexit\n"
+		+ "_cap = open(%s, 'w', encoding='utf-8', buffering=1)\n" % _py_str(
+			ProjectSettings.globalize_path(RunJob.DEFAULT_CAPTURE))
+		+ "_sys.stdout = _cap\n"
+		+ "_sys.stderr = _cap\n"
+		+ "_atexit.register(_cap.close)\n"
+		+ code)
+
+
 ## `python` 可执行文件。**空 = 用 PATH 上的 `python`**；
 ## 设置页填了就用用户填的（Windows 上常见的是 `py` 或某个绝对路径）。
 static func python_argv(configured_path: String) -> PackedStringArray:
@@ -33,11 +51,11 @@ static func python_argv(configured_path: String) -> PackedStringArray:
 ## 闸一：把三条路径交给后端的解析器。过了会打印 `PARSE_OK`。
 static func parse_argv(py: PackedStringArray, repo_root: String,
 		scenario: String, process: String, demand: String) -> PackedStringArray:
-	var code := _boot(repo_root) \
+	var code := _with_capture(_boot(repo_root) \
 		+ "from beamyard.config import RunConfig\n" \
 		+ "RunConfig.from_toml_split(scenario_path=%s, process_path=%s, demand_path=%s)\n" % [
 			_py_str(scenario), _py_str(process), _py_str(demand)] \
-		+ "print('PARSE_OK')\n"
+		+ "print('PARSE_OK')\n")
 	var out := PackedStringArray(py)
 	out.append("-c")
 	out.append(code)
@@ -48,8 +66,8 @@ static func parse_argv(py: PackedStringArray, repo_root: String,
 static func trial_argv(py: PackedStringArray, repo_root: String,
 		scenario: String, process: String, demand: String,
 		out_dir: String, trace_path: String, reps: int = 1) -> PackedStringArray:
-	var code := _boot(repo_root) \
-		+ "runpy.run_module('beamyard.main', run_name='__main__', alter_sys=True)\n"
+	var code := _with_capture(_boot(repo_root) \
+		+ "runpy.run_module('beamyard.main', run_name='__main__', alter_sys=True)\n")
 	var out := PackedStringArray(py)
 	out.append("-c")
 	out.append(code)
@@ -73,10 +91,10 @@ static func trial_argv(py: PackedStringArray, repo_root: String,
 ## 用的是和解析闸同一套 `-c` 引导（`_boot()`），**不动 `beamyard/*.py` 一行**。
 static func digest_argv(py: PackedStringArray, repo_root: String,
 		scenario: String, process: String, demand: String) -> PackedStringArray:
-	var code := _boot(repo_root) + "import json\n" + _DIGEST_PY \
+	var code := _with_capture(_boot(repo_root) + "import json\n" + _DIGEST_PY \
 		.replace("__SCENARIO__", _py_str(scenario)) \
 		.replace("__PROCESS__", _py_str(process)) \
-		.replace("__DEMAND__", _py_str(demand))
+		.replace("__DEMAND__", _py_str(demand)))
 	var out := PackedStringArray(py)
 	out.append("-c")
 	out.append(code)

@@ -150,6 +150,17 @@ static func _resource_tip(key: String, is_site: bool) -> String:
 	if key.begins_with("xfer_car_"):
 		return "端头换向设备（台车换线时占用）：**链里必须有步骤占用它**，否则它全程闲着"
 	match key:
+		"bed":
+			# **这条是补的，而且是被真模型踩出来的**：`bed` 原先只有数量没有用途，
+			# 于是模型两轮都在这儿错 —— 一版写了 `release bed` 却没任何一步 `acquire bed`
+			# （后端直接拒：`release bed 但并未持有`），另一版把 `acquire` 挂到了卸梁那步
+			# （语法合法，但台座全程不占、形状上没起作用）。
+			# 根因和当初的 `xfer_car_head` **一模一样**：给数量不给用途 = 等于没给。
+			# 而它比别的键更需要说明 —— 它叫"移动台座"，和台车池是**同一批东西的两套记法**，
+			# 光看名字猜不出"要不要单独占、什么时候占"。
+			return ("台座槽位（在台车流水线里就是「这条线被占着」）："
+				+ "**登车那一步 `acquire` 并 `hold`，卸梁那一步才 `release`** —— "
+				+ "要么从头占到尾，要么一句都别写；**只写 release 没写 acquire，后端会直接报错**")
 		"rebar_crew":
 			return "钢筋班组（是人，不在画布上）：绑扎时占用"
 		"jig":

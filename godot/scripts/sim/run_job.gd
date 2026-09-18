@@ -14,9 +14,24 @@ extends RefCounted
 
 const DEFAULT_TIMEOUT_S := 600.0
 
+## 子进程的**文字输出**落在这个文件里（UTF-8），退出码仍走进程。
+##
+## **为什么不能直接读 `OS.execute` 的输出**：Godot 按**系统码页**（这台机器是 GBK）
+## 解码子进程输出，而 `beamyard/main.py` 开头有一句 `sys.stdout.reconfigure(encoding="utf-8")`
+## （那是为"直接开控制台跑"写的）—— 两头对不上，中文就变乱码。
+## 实测复现过：`运行方案：raceway_demo` → `杩愯鏂规锛歳aceway_demo`。
+##
+## **这很要命**，因为那份输出正是 `:fix` 要喂回模型的**报错原文** ——
+## 后端的中文错误信息（`release bed 但并未持有`）会变成乱码，一键修复等于喂了半截废话。
+##
+## 所以改成：**文字走文件**（我们自己 `open(..., encoding='utf-8')` 写的，读得一定对），
+## **退出码走进程**（那个不受编码影响）。两侧都不猜码页。
+const DEFAULT_CAPTURE := "user://runjob_out.txt"
+
 var _argv: PackedStringArray
 var _open_console: bool
 var _timeout_ms: int
+var _capture := DEFAULT_CAPTURE
 
 var _thread: Thread = null
 var _mutex: Mutex = Mutex.new()
@@ -29,17 +44,24 @@ var _label := ""
 
 
 func _init(argv: PackedStringArray, label: String = "", timeout_s: float = DEFAULT_TIMEOUT_S,
-		open_console: bool = false) -> void:
+		open_console: bool = false, capture: String = DEFAULT_CAPTURE) -> void:
 	_argv = argv
 	_label = label
 	_timeout_ms = int(maxf(timeout_s, 1.0) * 1000.0)
 	_open_console = open_console
+	_capture = capture
 
 
 func start() -> void:
 	if _thread != null:
 		push_error("RunJob.start: 已经在跑了")
 		return
+	# **先删掉上一次的捕获文件**：进程起不来时它不会被重写，
+	# 留着上一轮的文字会被当成本轮输出（比乱码更坏 —— 那是"看着对但其实不是这次的"）。
+	if _capture != "":
+		var p := ProjectSettings.globalize_path(_capture)
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
 	_started_ms = Time.get_ticks_msec()
 	_thread = Thread.new()
 	_thread.start(_run)
@@ -114,9 +136,19 @@ func _run() -> void:
 	# `OS.execute(read_stderr=true)` 把 stderr **并进同一个数组**（以行为单位），
 	# 所以这里拆不出"哪句是 stderr"。**不假装能拆**：合并成一份原文，
 	# 而判据本来就不看它 —— 看的是退出码 + 产物文件 + trace 版本。
+	#
+	# 这份 `text` **只在捕获文件拿不到时兜底**：进程根本没起来（找不到 python）时
+	# 它还是有用的 —— 那时平台自己吐的那句话是 ASCII，不怕码页。见 `DEFAULT_CAPTURE`。
 	var text := ""
 	for line in out:
 		text += str(line)
+	if _capture != "":
+		var p := ProjectSettings.globalize_path(_capture)
+		if FileAccess.file_exists(p):
+			var f := FileAccess.open(p, FileAccess.READ)
+			if f != null:
+				text = f.get_as_text()
+				f.close()
 	_mutex.lock()
 	_result = {"code": code, "out": text, "err": text, "timeout": false}
 	_finished = true
