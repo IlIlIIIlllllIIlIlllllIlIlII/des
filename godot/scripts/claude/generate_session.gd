@@ -447,6 +447,41 @@ func _invalidate_trial() -> void:
 	trial["reason"] = ""
 
 
+## 换一份布局（模式一改了场布 → 会话要用**新快照**）。
+##
+## **和换链、改方案参数同性质：它让"当前这一版"变了**，所以必须一起作废试运行 ——
+## 不作废的话 `save_to()` 会放行一份 `tested: true`、makespan 却来自**另一份布局**的配置。
+## 跟 §19 修掉的"新链配旧 makespan"是**同一个形状**。
+##
+## 会话默认拿的是**快照**（不是模式一那个活动对象），所以这条路径必然可见 ——
+## 见 `layout_fingerprint()`。
+func set_layout(l: YardLayout) -> void:
+	if l == null:
+		return
+	# **内容没变就当没这回事** —— 界面每次进模式二都会塞一份新快照进来，
+	# 不比指纹的话每次进来都会白作废一次试运行成绩。
+	if JSON.stringify(l.to_dict()) == layout_fingerprint():
+		return
+	layout = l
+	_invalidate_trial()
+	if state == S_PASSED or state == S_SAVED:
+		state = S_READY
+	stage = "布局换了 —— 试运行结果已作废，请重跑一次再落盘"
+	_touch()
+
+
+## 当前这份布局的指纹。界面拿它判断"模式一那一边改过没有"。
+##
+## 口径与 `PLAN_ui.md` §7 第 10 条一致：`to_dict()` **主动丢弃派生量**
+## （`tracks`/`movers`/`mover_pools`），所以两份布局只要 rails+stations+demand+brief
+## 相同就同指纹 —— 那正是"用户改了什么"的定义。
+## 用别的口径（比如遍历时带上 tracks）会得到"改了个无关字段就作废试运行"的假阳性。
+func layout_fingerprint() -> String:
+	if layout == null:
+		return ""
+	return JSON.stringify(layout.to_dict())
+
+
 ## 改方案级参数（`completion_event` / `dispatch` / `reliability`）。
 ##
 ## **它和换链同性质：让"当前这一版"变了**，所以必须一起作废试运行 ——
@@ -647,11 +682,23 @@ func _on_trial(res: Dictionary) -> void:
 # ------------------------------------------------------------------ staging / 落盘
 
 ## staging 里的三份 —— **试运行与落盘都以它为准**，不是以模型的回复为准。
+## staging 里的**四**份 —— 试运行与落盘都以它为准，不是以模型的回复为准。
+##
+## `layout.json` 是后补的（`PLAN_ui.md` §7 第 2 条）。那段"staging 是共同输入"的注释
+## 早就写在 `_write_staging()` 里了，可**它当时少一份**：在"试运行已通过、还没落盘"
+## 的那段时间里，**那份布局在磁盘上根本不存在** —— 只活在内存和
+## `scenario.toml` 内联的 `[tracks]`/`[[demand]]` 里。
+## 回放模式要认的就是它：不补的话，用户在模式一拖一下台座，
+## 回放就会在**旧轨道上跑新位置的车**，而且**不报任何错**。
+##
+## 顺带它也修掉 `save_to()` 从前拷的是 `cfg.layout_path` 那个毛病 ——
+## 那是个外部传进来的路径，**可能是另一个文件**。
 func _staged_paths() -> Dictionary:
 	var d := str(cfg.get("staging_dir", ""))
 	return {"scenario": d.path_join("scenario.toml"),
 		"process": d.path_join("process.toml"),
-		"demand": d.path_join("demand.toml")}
+		"demand": d.path_join("demand.toml"),
+		"layout": d.path_join("layout.json")}
 
 
 func _write_staging() -> Dictionary:
@@ -674,10 +721,16 @@ func _write_staging() -> Dictionary:
 		bad = _write(p["process"], str(asm["process"]))
 	if bad == "":
 		bad = _write(p["demand"], str(built["demand"]))
+	if bad == "":
+		# **布局也进 staging** —— 它就是"这次试运行用的那一版场地"的唯一权威
+		var le := LayoutIO.save(str(p["layout"]), layout)
+		if le != OK:
+			bad = "写不了 %s（错误码 %d）" % [str(p["layout"]), le]
 	if bad != "":
 		return {"ok": false, "kind": "staging", "reason": bad}
 	return {"ok": true, "kind": "", "reason": "",
-		"scenario": p["scenario"], "process": p["process"], "demand": p["demand"]}
+		"scenario": p["scenario"], "process": p["process"], "demand": p["demand"],
+		"layout": p["layout"]}
 
 
 ## 落盘。`allow_untested` / `allow_overwrite` **必须由用户显式点**才为 true ——
@@ -723,10 +776,16 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 		if bad != "":
 			return {"ok": false, "refused": false, "needs": "", "reason": bad, "backups": backed}
 		written.append(target.path_join(str(pair[0])))
-	# 布局副本：以后要复现这份配置，得知道它是按哪个场布生成的
-	var lp := str(cfg.get("layout_path", ""))
-	if lp != "" and FileAccess.file_exists(lp):
-		DirAccess.copy_absolute(lp, target.path_join("layout.json"))
+	# 布局副本：以后要复现这份配置，得知道它是按哪个场布生成的。
+	# **从 staging 拷**（那是这次试运行真正用的那一版），不是从 `cfg.layout_path` ——
+	# 后者是外部传进来的路径，可能是另一个文件、也可能早被模式一改过。
+	var staged_layout := str(paths.get("layout", ""))
+	if staged_layout != "" and FileAccess.file_exists(staged_layout):
+		DirAccess.copy_absolute(staged_layout, target.path_join("layout.json"))
+	else:
+		# 没有 staging（理论上不该发生，`_write_staging()` 在上面已经成功）——
+		# **说出来**，别让一份没有 layout.json 的配置悄悄落盘
+		push_warning("GenerateSession.save_to：staging 里没有 layout.json，落盘会少一份布局副本")
 	# 溯源。**绝不写 key** —— 只记厂商/模型/轮数/试运行结果。
 	var gen := provenance.duplicate(true)
 	gen["rounds"] = round_no

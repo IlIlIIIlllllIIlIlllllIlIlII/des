@@ -46,7 +46,11 @@ var _settings: SettingsDialog = null
 ## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉（第 3 批做真内容，现在只是占位面板）。
 ## **两块都是浮层** —— 换来换去画布矩形纹丝不动。
 var _right_tabs: TabContainer = null
-var _ai_panel: Control = null
+var _ai_panel: AiPanel = null
+## **生成会话挂在工作台上，不挂在面板上**（`PLAN_ui.md` §4 D4）。
+## 抽屜只是视图；"闭环回退"（模式三 → 模式二继续微调）要求会话**跨模式活着** ——
+## 挂在面板上的话，一切模式就跟着面板一起被丢掉了。
+var _gen: GenerateSession = null
 ## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
 var _mode_btns: Dictionary = {}
 
@@ -227,7 +231,21 @@ func set_mode(want: int) -> bool:
 ## 模式能不能进。**判断在这里**，按钮只负责显示。
 func can_enter_mode(want: int) -> Dictionary:
 	match want:
-		WorkbenchMode.M.EDIT, WorkbenchMode.M.AI:
+		WorkbenchMode.M.EDIT:
+			return {"ok": true, "reason": ""}
+		WorkbenchMode.M.AI:
+			# **空场地进不去** —— 逻辑核本来也会拒（`PromptBuilder.blocking_reason`
+			# 在 `GenerateSession._init` 里给 `S_NO_LAYOUT`），但那是进去之后才知道。
+			# 在这里先拦，是为了**按钮直接是灰的**（拒绝要看得见、常驻），
+			# 而不是"点一下、弹一句、再退回来"。
+			var why := PromptBuilder.blocking_reason(PromptBuilder.layout_constraints(_layout))
+			if why != "":
+				return {"ok": false, "reason": why + "\n（先在「布局编辑」态摆几个资源）"}
+			# **"Key 没配好"不拦在这里。** 它跟"场地是空的"是两类问题：
+			# 场地空 = 这一栏**没有意义**（进去也没东西可谈）；没 Key = 进得去、
+			# 只是发不出去 —— 那由面板自己说清（它拿得到 `KeyStore.unconfigured_reason()`），
+			# 而且顶栏的「设置」就在旁边。拦在这里的话，用户会看到一个灰按钮却
+			# 只能靠悬停才知道为什么，而且**测试也会跟着依赖机器上的 settings.cfg**。
 			return {"ok": true, "reason": ""}
 		WorkbenchMode.M.REPLAY:
 			# 回放还没并进工作台（第 4 批）。**如实说，别假装能进** ——
@@ -244,9 +262,75 @@ func can_enter_mode(want: int) -> Dictionary:
 ## **不拦**模式切换 —— 拦了反而是拿一个不存在的风险去烦人。
 ## 未保存改动要拦的是**离开工作台**（回主菜单会销毁这个节点），那在 `_on_main_menu` 里。
 func can_leave_mode(from: int) -> Dictionary:
-	if from == _mode:
-		return {"ok": true, "reason": ""}
+	# 唯一的例外：**模式二正在等模型 / 出清单 / 跑试运行时不走**。
+	# 不是在跑就无所谓 —— 会话在内存里，回来还在。
+	if from == WorkbenchMode.M.AI and _gen != null and _gen_busy():
+		return {"ok": false, "reason": "正在忙（%s）—— 等这一步完了再走。" % _gen.stage}
 	return {"ok": true, "reason": ""}
+
+
+func _gen_busy() -> bool:
+	var s := _gen.state
+	return s == GenerateSession.S_REQUESTING or s == GenerateSession.S_DIGESTING \
+		or s == GenerateSession.S_TRIAL_RUNNING
+
+
+# ------------------------------------------------------------------ 模式二的会话
+
+## 进模式二：确保会话拿的是**当前这一版布局的快照**，然后交给面板。
+##
+## 会话挂在工作台上、不挂在面板上（§4 D4）—— 抽屉开关不能重置它。
+## 但**布局那一头是活的**：模式一改了 `_layout`，会话手里的就跟着变，
+## 而它的 `trial` 还标着"跑通过"。所以这里塞一份**快照**进去；
+## `set_layout()` 自己按指纹判断"真变了没有"，没变就不作废试运行。
+func _enter_ai() -> void:
+	var s := _ensure_session()
+	if s == null:
+		_ai_panel.bind(null)
+		return
+	s.set_layout(snapshot_layout(_layout))
+	_ai_panel.bind(s)
+
+
+## 布局的**快照**（不是那个活动对象）。
+##
+## 会话必须拿快照：模式一那个 `_layout` 是活的，用户在模式一拖一下台座，
+## 会话手里的布局就跟着变了。快照把"**这次生成依据的是哪一版场地**"钉死。
+## `to_dict()` 会主动丢弃派生量（tracks/movers/pools），所以要补跑一次生成器。
+static func snapshot_layout(src: YardLayout) -> YardLayout:
+	if src == null:
+		return null
+	var l := YardLayout.from_dict(src.to_dict())
+	GeneratorUtil.ensure_derived(l)
+	return l
+
+
+## 建会话。**懒建一次，之后跨模式活着**。
+## 拿不到客户端时返回 null —— 界面据此显示"为什么不能发"（原因由 `KeyStore` 给）。
+func _ensure_session() -> GenerateSession:
+	if _gen != null:
+		return _gen
+	if _layout == null or KeyStore.unconfigured_reason() != "":
+		return null
+	var client := ChatClient.create(KeyStore.provider, KeyStore.profile())
+	if client == null:
+		return null
+	var nm := _layout.name if _layout.name != "" else "workbench"
+	_gen = GenerateSession.new(_layout, PromptBuilder.layout_constraints(_layout), client, {
+		"python_path": KeyStore.python_path,
+		"repo_root": Paths.repo_root(),
+		"staging_dir": Paths.staging_dir(nm),
+		"out_dir": Paths.results_dir(nm),
+		"layout_path": "",
+		"scenario_name": nm,
+		"max_tokens": KeyStore.effective_max_tokens(),
+		"effort": KeyStore.effort,
+		"thinking": client.supports_thinking(),
+		"timeout_s": KeyStore.request_timeout_s,
+		"trial_timeout_s": 300.0,
+		"proxy": KeyStore.proxy,
+	})
+	return _gen
 
 
 ## 把一个模式"装上去"：可见性 + 交互开关 + 输入处理开关。**唯一的施加点。**
@@ -258,6 +342,8 @@ func _apply_mode() -> void:
 		_right_tabs.visible = _mode != WorkbenchMode.M.AI
 	if _ai_panel != null:
 		_ai_panel.visible = _mode == WorkbenchMode.M.AI
+	if _mode == WorkbenchMode.M.AI:
+		_enter_ai()
 	_apply_mode_buttons()
 	# 交互开关：非编辑态只放行滚轮缩放 + 中/右键平移
 	_canvas.set_interaction(YardCanvas.Interaction.EDIT if editing
@@ -715,9 +801,10 @@ func _build_ui() -> void:
 
 	# 模式二的右栏。**第 2a 批只是占位** —— 它存在的理由是让"画布冻结"有一个
 	# **真能进**的模式可以验。真内容第 3 批做，要用的接口 `TODO.md` §24 已经留好了。
-	_ai_panel = _make_ai_placeholder()
+	_ai_panel = AiPanel.new()
 	stage.add_child(_ai_panel)
-	_anchor_rect(_ai_panel, Control.PRESET_RIGHT_WIDE, -300.0, 0, 0, 0)
+	_anchor_rect(_ai_panel, Control.PRESET_RIGHT_WIDE, -420.0, 0, 0, 0)
+	_ai_panel.visible = false
 
 	# **空态提示**：画布上一句话都不说的时候，得有人告诉用户下一步做什么。
 	# 从前这里永远被那份"默认场地"盖着，所以从来没做过空态 ——
@@ -752,31 +839,6 @@ func _sync_panel_tops() -> void:
 	for p in [_left_panel, _right_tabs, _ai_panel]:
 		if p != null:
 			(p as Control).offset_top = h
-
-
-## 模式二的右栏占位。**别在这里写业务判断** —— 第 3 批的真内容要调 `GenerateSession`，
-## 而它的 `can_*()` / `said` / `refused` / `needs` 已经把结论都给出来了。
-func _make_ai_placeholder() -> Control:
-	var p := PanelContainer.new()
-	p.name = "AiPanel"
-	p.custom_minimum_size = Vector2(300, 0)
-	p.visible = false
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
-	p.add_child(v)
-	var t := Label.new()
-	t.text = "AI 工艺配置"
-	v.add_child(t)
-	var h := Label.new()
-	h.text = "这一块是**占位**（第 2a 批）。真内容 —— 工艺说明 / 工序清单 / ⚠ 提醒 / " \
-		+ "报错原文 / 试运行结果 —— 按 `PLAN_ui.md` 第 3 批做。\n\n" \
-		+ "此刻画布已经**冻结**：不能拖、不能选、Delete 无效，" \
-		+ "但滚轮缩放和中/右键拖动平移仍然可用。"
-	h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	h.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
-	h.add_theme_color_override("font_color", UiStyle.HINT)
-	v.add_child(h)
-	return p
 
 
 func _on_mode_button(m: int) -> void:
@@ -1056,6 +1118,9 @@ func _refresh_from_layout() -> void:
 	_rebuild_demand_ui()
 	_brief_edit.text = _layout.process_brief
 	_update_empty_hint()
+	# **模式按钮的可用性依赖布局**（空场地进不了模式二），所以布局一变就得重算按钮。
+	# 不挂在这里的话：新建/载入之后按钮还是老样子 —— 该亮的灰着、该灰的亮着。
+	_apply_mode_buttons()
 	_ui_building = false
 
 
@@ -1650,6 +1715,11 @@ func _delete_station_def(sd: StationDef) -> void:
 # ---------------------------------------------------------------------------
 
 func _process(_delta: float) -> void:
+	# 会话的推进**只在主循环里**：它不挂 `Jobs` autoload（那样 `--script` 的 headless
+	# 测试就驱动不了它），而是由调用方每帧 `tick()` —— 见 `generate_session.gd` 的头注释。
+	# **与模式无关**：正在飞的请求不该因为用户切回布局态就停住。
+	if _gen != null:
+		_gen.tick()
 	# **冻结时只留平移轮询** —— 拖拽/幽灵/框选在非编辑态本来就不可达
 	# （输入入口已经拦掉了），但显式写在这里，是为了不依赖"上面已经拦住了"这件事。
 	if not _canvas.is_editable() and not _panning:

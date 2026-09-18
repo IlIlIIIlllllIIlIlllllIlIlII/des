@@ -55,7 +55,11 @@ static func blocking_message(reason: String) -> String:
 		BLOCK_NO_SCHEMA:
 			return "找不到 schema 文件：%s（安装不完整）" % SCHEMA_PATH
 		BLOCK_NO_LAYOUT:
-			return "还没有打开布局方案，出不了提示词 —— 请先在布局编辑器里保存一个方案。"
+			# 这一条覆盖**两种**情况，它们的对策是同一个（去摆场地）：
+			#   · 压根没有布局；
+			#   · 布局在，但**一个资源都没有**（见 `layout_constraints()` 里那段注释）。
+			return "这个方案里一个资源都没有（或者还没打开方案），出不了提示词 —— " \
+				+ "请先在「布局编辑」态摆几个资源。"
 		_:
 			return ""
 
@@ -77,6 +81,19 @@ static func layout_constraints(layout: YardLayout) -> String:
 	if layout == null:
 		return ""
 	GeneratorUtil.ensure_derived(layout)
+	# **一个站都没有的场地 = 给不出约束**，返回空串让 `blocking_reason()` 判 `BLOCK_NO_LAYOUT`。
+	#
+	# 不这么做的话：空场地照样发得出提示词（只剩几行标题 + 一张空资源表），
+	# 模型会**对着一份不存在的场地编一条链**，而后端建引擎时才发现节点一个都不认识。
+	#
+	# 实测：`blocking_reason()` 从前只认 `layout == null`（也就是 constraints 为空串），
+	# **认不出"布局在、但是空的"** —— 而"启动给空场地"这一批刚把它变成了常规状态。
+	if layout.stations.is_empty():
+		return ""
+	return _constraints_text(layout)
+
+
+static func _constraints_text(layout: YardLayout) -> String:
 	var lines := PackedStringArray()
 	lines.append("## 布局硬约束（禁止改动）")
 	lines.append("## 工序可用的资源键（数量照抄；**列出顺序 = 全局锁序**，acquire 按此递增）")

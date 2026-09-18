@@ -32,14 +32,9 @@ func _initialize() -> void:
 	# 那就得确认它真的被撑开了：尺寸一旦不对，SubViewport 会停在 16×16，
 	# **画布上什么都看不见**（网格、场地、资源全没有），而且不报错。
 	var cv := wb.get("_canvas") as Control
-	var chain := ""
-	var n: Node = cv
-	while n != null:
-		chain += "%s%s=%s " % [n.name, str(n.get_class()), str((n as Control).size) if n is Control else "-"]
-		n = n.get_parent()
 	_expect(cv != null and cv.size.x > 100.0 and cv.size.y > 100.0,
-		"画布该被撑开（实得 %s）—— 0 或很小的话 SubViewport 只有 16×16，画布上什么都看不见。链：%s"
-		% [(str(cv.size) if cv != null else "null"), chain])
+		"画布该被撑开（实得 %s）—— 0 或很小的话 SubViewport 只有 16×16，画布上什么都看不见。"
+		% (str(cv.size) if cv != null else "null"))
 	var vp_size: Vector2i = (cv.get("viewport") as SubViewport).size
 	_expect(vp_size.x > 100 and vp_size.y > 100,
 		"SubViewport 该跟着画布大小（实得 %s）—— 它太小的话画布是空的" % str(vp_size))
@@ -53,6 +48,23 @@ func _initialize() -> void:
 		_expect(hint.size.x > 600.0 and hint.size.y > 200.0,
 			"空态提示该占满一大片（实得 %s）—— 太窄会把长句折成一列、贴在左边"
 			% str(hint.size))
+
+	# ── 空场地：**模式二进不去**，按钮该是灰的且说清为什么 ──────────────
+	# （逻辑核那边刚补的：`blocking_reason()` 从前只认 `layout == null`，
+	#  认不出"布局在、但是空的" —— 而"启动给空场地"这批把它变成了常规状态。）
+	var btns: Dictionary = wb.get("_mode_btns")
+	var b_ai := btns.get(WorkbenchMode.M.AI) as Button
+	var b_rep := btns.get(WorkbenchMode.M.REPLAY) as Button
+	_expect(b_ai != null and b_ai.disabled, "空场地时「工艺配置」该是灰的")
+	_expect(not bool(wb.call("set_mode", WorkbenchMode.M.AI)), "空场地**不该**切得进模式二")
+	_expect(int(wb.get("_mode")) == WorkbenchMode.M.EDIT, "被拒之后模式该没变")
+	if b_rep != null:
+		_expect(b_rep.disabled, "「施工回放」也还进不去（第 4 批），该是灰的")
+
+	# ── 载入夹具：后面的冻结检查要一份真场地 ────────────────────────
+	wb.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
+	await process_frame
+	_expect(not b_ai.disabled, "有场地之后「工艺配置」该能进了")
 
 	# ── 正向对照（编辑态）：左键按下必须能进"铺轨"那条分支 ──────────
 	_expect(_left_press_arms_rail_preview(wb),

@@ -59,7 +59,9 @@ func _test_blocking() -> void:
 		"没有布局约束时该判 no_layout")
 	_expect(PromptBuilder.blocking_reason("   ") == PromptBuilder.BLOCK_NO_LAYOUT,
 		"只有空白也算没有布局")
-	_expect(PromptBuilder.blocking_message(PromptBuilder.BLOCK_NO_LAYOUT).contains("布局编辑器"),
+	# 这条消息现在覆盖**两种**情况：压根没布局 / 布局在但一个资源都没有。
+	# 两种的对策是同一个 —— 去摆场地，所以文案里要指向那儿。
+	_expect(PromptBuilder.blocking_message(PromptBuilder.BLOCK_NO_LAYOUT).contains("布局编辑"),
 		"拒绝的话要说清「去哪儿解决」，实得「%s」"
 		% PromptBuilder.blocking_message(PromptBuilder.BLOCK_NO_LAYOUT))
 	_expect(PromptBuilder.blocking_reason(_fake_constraints()) == PromptBuilder.BLOCK_NONE,

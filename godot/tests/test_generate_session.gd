@@ -160,6 +160,12 @@ func _check_chat() -> void:
 	var full := _read(staged)
 	_expect(full.contains("[tracks."), "staging 的 process.toml 要含程序补的轨道")
 	_expect(full.contains("[[routes."), "staging 的 process.toml 要含 AI 的链")
+	# **staging 里必须有 layout.json**（`PLAN_ui.md` §7 第 2 条）。
+	# 没有它的话，"试运行已通过、还没落盘"那段时间里那份布局**在磁盘上根本不存在**，
+	# 回放模式就只能去认内存里那个活动对象 —— 用户在模式一拖一下台座，
+	# 回放会在旧轨道上跑新位置的车，**不报任何错**。
+	_expect(FileAccess.file_exists(staged.get_base_dir().path_join("layout.json")),
+		"staging 里该有 layout.json —— 那是「这次试运行用的是哪一版场地」的唯一权威")
 
 
 func _start_trial() -> void:
@@ -339,6 +345,25 @@ func _test_pure() -> void:
 		"要说清是「没验过」并给出路，实得「%s」" % str(r["reason"]))
 	_expect(str(r.get("needs", "")) == "untested",
 		"要说清缺的是「没验过」这个确认，实得「%s」" % str(r.get("needs", "")))
+
+	# ── 换布局：跟换链同性质，试运行成绩必须一起作废（§7 第 1 条）────────
+	# 不作废的话 `save_to()` 会放行一份 `tested: true`、makespan 却来自**另一份布局**
+	# 的配置 —— 跟 §19 修掉的"新链配旧 makespan"是同一个形状。
+	s.trial["ran"] = true
+	s.trial["ok"] = true
+	s.trial["makespan"] = 480.48
+	s.state = GenerateSession.S_PASSED
+	var fp0 := s.layout_fingerprint()
+	var other := _layout()                       # 另造一份**不同**的布局
+	other.name = "another_yard"
+	s.set_layout(other)
+	_expect(not bool(s.trial["ok"]) and not bool(s.trial["ran"]),
+		"**换了布局，试运行成绩必须作废** —— 不然会写出一份 tested:true、makespan 却来自另一份布局的配置")
+	_expect(s.state == GenerateSession.S_READY,
+		"作废后该退回「有链没验」，实得 %s" % s.state)
+	_expect(s.layout_fingerprint() != fp0, "换了布局，指纹该跟着变")
+	var r2 := s.save_to(ProjectSettings.globalize_path(WORK.path_join("after_relayout")))
+	_expect(not bool(r2["ok"]), "换了布局又没重跑，**不许落盘**：%s" % str(r2["reason"]))
 
 
 # --------------------------------------------------------------------- 杂项

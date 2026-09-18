@@ -53,7 +53,15 @@ func _initialize() -> void:
 	if b_edit != null:
 		_expect(not b_edit.disabled, "「布局编辑」进得去，按钮不该是灰的")
 	if b_ai != null:
-		_expect(not b_ai.disabled, "「工艺配置」进得去，按钮不该是灰的")
+		# **空场地进不了模式二**（第 3 批补的规则：`blocking_reason()` 从前只认
+		# `layout == null`，认不出"布局在、但是空的"）。所以这里该是灰的。
+		_expect(b_ai.disabled, "启动是空场地，「工艺配置」该是灰的")
+
+	# 下面的切换检查要一份**真场地** —— 空场地进不了模式二（见上）。
+	# 载夹具而不是靠"启动给什么都行"：测试不该依赖一个没写明的默认值。
+	wb.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
+	await process_frame
+	_expect(not b_ai.disabled, "载入场地之后「工艺配置」该能进了")
 
 	# 再次请求同一模式：守卫应阻止重复实例化
 	app.call("request_mode", "layout")
