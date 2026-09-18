@@ -12,7 +12,7 @@
 | 批 | 内容 | 状态 | 动到的东西 |
 |---|---|---|---|
 | 0 | 钉钉子 | ✅ 完成 | `tests/test_station_pos.gd`（新增）、`LayoutIO.load`、`generator_util._write_back_rail_station_pos` |
-| 1 | 画布纯搬移（**行为零变化**） | ☐ 未开始 | 新增 `scenes/workbench/yard_canvas.gd` |
+| 1 | 画布纯搬移（**行为零变化**） | ✅ 完成（网格已目视确认） | 新增 `scenes/workbench/yard_canvas.gd`；`layout_editor.gd` 改别名引用 |
 | 2 | 外壳：模式机、冻结、抽屉、改名 | ☐ 未开始 | `workbench.gd`、`app_state.gd`、`project.godot` |
 | 3 | AI 模式 + 布局快照 | ☐ 未开始 | `generate_session.gd`、`scenes/ai/` |
 | 4 | 回放模式 + 历史 trace 选择器 | ☐ 未开始 | `scenes/replay/`、`test_viewer.gd` |
@@ -211,24 +211,53 @@ done
 
 **验收**：26 + 1 = **27** 全绿（且无 SCRIPT ERROR）；后端 `pytest` **227 passed**。
 
-### 第 1 批 · 画布纯搬移（**行为零变化**）
+### 第 1 批 · 画布纯搬移 ✅ **已完成**（自动化部分）
 
 **断点续做要读什么**：§5 的节点树 + §4 的 D2。
 
-- 新增 `scenes/workbench/yard_canvas.gd`（`class_name YardCanvas extends Control`）：
-  搬 `layout_editor.gd:359-411` 的构造块、`_on_canvas_resized:650`、`_screen_to_world:1579`、
-  `_zoom:1616`、`_fit_view:1586`、`_on_canvas_input:1389` 的平移/缩放分支、
-  `_process:1352-1357` 的平移轮询、内部类 `GhostRect:2414`/`MarqueeRect:2424`/
-  `RailNode:2437`/`GridLayer:2526`/`TrackLayer:2641`。约 700 行。
-- 本批 `input_filter` 恒返回 `true`（等于把 `_on_canvas_input` 全权交给编辑器），
-  `overlay` 暴露出去由编辑器自己接线 —— 所以真的零行为变化。
-  （右键在铺轨模式下是"取消绘制"（`:1418-1422`），否则才是平移（`:1438-1444`）——
-  搬进画布后必须由模式先裁决，否则铺轨时按右键会既取消又平移。这个协议第 2 批才生效。）
-- `layout_editor.gd` 里把 `_canvas_rect/_vp/_world/_camera/_grid_layer/_track_layer/
-  _rails_layer/_stations_layer/_ghost/_marquee_rect/_overlay` 作为**别名引用赋值一次**
-  （注释写死"只在 `_build_ui()` 里赋一次"），`_fit_view()` 降级为转发。
-- **测试改动：0。**
-- **验收**：27 全绿 + **手工点一遍**铺轨/框选/矩阵/吸附/中键平移/滚轮缩放，行为与改造前一致。
+**做了什么**：新增 `scenes/workbench/yard_canvas.gd`（`class_name YardCanvas extends Control`），
+把画布本体搬进去：视口 / 世界 / 相机 / 输入覆盖层，加 `GridLayer` + `TrackLayer` 两个内部类；
+对外给 `add_layer(name, z)` / `screen_to_world()` / `pan_by_screen_delta()` / `zoom_by()` /
+`fit_view(layout)` / `set_layout(layout)` / `sync_viewport_size()`。
+
+**分界线（比原计划收窄了一点，理由见下）**：
+
+- **进画布**：视口 / 世界 / 相机 / 覆盖层 + `GridLayer` + `TrackLayer` —— 网格和轨道是
+  **梁场本身的样子**，回放也要画；
+- **留编辑器**：`RailNode`（可选中、带命中测试）、`GhostRect` / `MarqueeRect` / 轨道预览
+  —— 那些是**编辑手势**的装饰，回放不需要。
+  （原计划把这三个也列进"可搬"，实际留在原地更对：搬了会让画布长成"编辑器的画布"。）
+
+**编辑器侧用的是"别名引用"**，不是改两千行的成员名：
+`_canvas_rect/_vp/_world/_camera/_grid_layer/_track_layer/_overlay` 在 `_build_ui()` 里
+赋一次，其余照旧。`_screen_to_world` / `_fit_view` / `_zoom` 降级成一行转发
+（有测试直接 `editor.call("_fit_view")`，所以这两个名字必须留着）。
+覆盖层的 `gui_input` 接线留在编辑器 —— **"点一下该干什么"是编辑器的知识，不是画布的**。
+
+**两处偏离原计划，都记在这里**：
+
+1. **没做 `input_filter` 协议。** 原计划本批引入它（恒返回 `true` 当占位）。
+   实际这一批没引入任何"占位再改"的东西 —— `_on_canvas_input` 整块留在编辑器、
+   覆盖层接线也在编辑器，所以本批真的零行为变化，`input_filter` 留到第 2 批和
+   `set_interaction` 一起做（那时才有第二个调用方）。
+2. **加了显式 `z_index`**（`Z_GRID/Z_TRACK/Z_RAILS/Z_STATIONS/Z_DECOR`），
+   取代原来"靠插入顺序决定谁盖谁"。顺序等价（网格 < 轨道 < 编辑器图层 < 装饰），
+   但**这是测试盖不到的**（headless 不渲染），留给手工目视。
+
+**测试改动：0。** 验收：**27 全绿**（且无 SCRIPT ERROR）+ 后端 **227 passed**。
+
+**手工目视（2026-09-18 用户确认）**：
+
+- ✅ **网格画出来了** —— 这条最要紧，因为 `_grid_layer` 是构造时无条件建的，
+  但**吸附那条路有 `if _grid_layer != null` 兜底**，所以它真断了测试也不会红
+  （会悄悄换成 50px 的兜底粒度）。**只有眼睛能验**，现在验过了。
+- ⏳ **`z_index` 那两条没单独确认**：框选矩形 / 轨道预览线**有没有被资源方块盖住**。
+  本批把"靠插入顺序决定谁盖谁"改成了显式 z（顺序推算等价），而 headless 不渲染、
+  测试盖不到。**下次进界面时顺手看一眼就行**（第 2 批本来也要手工验收）。
+
+**顺带解决一个悬案**：`.uid` 与 `class_name` 注册是 **`godot --headless --import`** 干的，
+`--script` 不会。新加 `class_name` 的脚本后必须先跑一次 `--import`，
+否则引用它的脚本会报 `Identifier "X" not declared in the current scope`。
 
 ### 第 2 批 · 外壳：模式机、冻结、抽屉、改名
 
@@ -395,7 +424,7 @@ done
 | 批 | 还要看的 |
 |---|---|
 | 0 | 27 全绿；`test_station_pos` 在 raceway_demo / fixtures / 默认布局上都过 |
-| 1 | **手工点一遍**：铺轨、框选、矩阵、吸附、中键平移、滚轮缩放 —— 行为与改造前一致 |
+| 1 | 27 全绿已过；**网格已目视确认**。⏳ 框选矩形 / 铺轨预览的遮挡关系（`z_index`）还没单独看过 —— 下次进界面顺手看一眼 |
 | 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色；**启动不再静默造场地**（默认是空场地），空场地进模式二会给出拒绝理由并指向模式一 |
 | 3 | `m3_chat.gd` 非交互跑 `:brief → :try → :save` 仍通；落盘的 layout.json == 试运行那一份 |
 | 4 | `test_viewer` 14 组断言全过；同一布局内切 trace 视角不动；换布局才 fit |

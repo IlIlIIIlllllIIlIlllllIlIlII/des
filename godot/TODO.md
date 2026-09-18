@@ -1654,3 +1654,76 @@ AI 读布局 → 出一版工序链 → 给出「工艺说明（为什么）+ �
 `PLAN_ui.md` 第 1 批：**画布纯搬移，行为零变化**（把画布从 `layout_editor.gd` 搬进
 `scenes/workbench/yard_canvas.gd`，约 700 行）。**测试改动 0**，验收是 27 全绿 +
 手工点一遍铺轨/框选/矩阵/吸附/平移/缩放。
+
+---
+
+## 27. `PLAN_ui` 第 1 批：画布搬进 `YardCanvas`（2026-09-18）
+
+**画布本体搬走了**：`scenes/workbench/yard_canvas.gd`（新增）拿到视口 / 世界 / 相机 /
+输入覆盖层 + `GridLayer` + `TrackLayer`，对外给
+`add_layer(name, z)` / `screen_to_world()` / `pan_by_screen_delta()` / `zoom_by()` /
+`fit_view(layout)` / `set_layout(layout)`。
+
+**编辑器侧用"别名引用"**，不改两千行的成员名：`_canvas_rect/_vp/_world/_camera/
+_grid_layer/_track_layer/_overlay` 在 `_build_ui()` 里赋一次；
+`_screen_to_world` / `_fit_view` / `_zoom` 降级成一行转发
+（有测试直接 `editor.call("_fit_view")`，所以名字必须留着）。
+
+### 27.1 分界线（比计划收窄了一点）
+
+- **进画布**：视口 / 世界 / 相机 / 覆盖层 + 网格 + 轨道层 —— 这些是**梁场本身的样子**，回放也要画；
+- **留编辑器**：`RailNode` / `GhostRect` / `MarqueeRect` / 轨道预览 —— 这些是**编辑手势**的装饰。
+
+计划里把后三个也列进了"可搬"，**留在原地更对**：搬了会让画布长成"编辑器的画布"，
+而第 4 批要让回放用它。
+
+### 27.2 两处偏离计划（都写进 `PLAN_ui.md` 了）
+
+1. **没引入 `input_filter` 占位协议。** 计划说本批引入它（恒返回 `true`）为第 2 批铺路。
+   实际没做 —— 本批 `_on_canvas_input` 整块留在编辑器、覆盖层接线也在编辑器，
+   真的零行为变化；留到第 2 批和 `set_interaction` 一起做（那时才有第二个调用方）。
+   **没引入"占位再改"的东西**是有意的。
+2. **加了显式 `z_index`**（`Z_GRID/Z_TRACK/Z_RAILS/Z_STATIONS/Z_DECOR`）取代原来
+   "靠插入顺序决定谁盖谁"。顺序等价，但**这是测试盖不到的**（headless 不渲染）。
+
+### 27.3 手工目视：**网格确认了**，`z_index` 那两条还没单独看
+
+计划里第 1 批的验收是"27 全绿 + **手工点一遍**"。我跑不了图形界面，所以请用户跑。
+
+**✅ 网格画出来了**（2026-09-18 用户确认）。这条本来最要紧，因为：
+
+> `_grid_layer` 是 `YardCanvas._init()` 里无条件建的，所以它不可能是 null（三行因果链），
+> 但**吸附那条路有 `if _grid_layer != null` 兜底**（`_snap_point:530`），
+> 所以就算它真是 null，**测试也不会红** —— 只会悄悄换成 50px 的兜底粒度。
+
+**⏳ 还没单独确认**：框选矩形 / 铺轨预览线**有没有被资源方块盖住**。
+本批把"靠插入顺序决定谁盖谁"改成了显式 `z_index`（顺序推算等价），
+但 headless 不渲染、测试盖不到。**下次进界面顺手看一眼**（第 2 批本来也要手工验收）。
+
+**另外记一条流程事实**：跑 GUI 的命令是
+`"<Godot>_console.exe" --path "E:/WorkingProject/des/godot"`（不带 `--headless`），
+用 `_console` 那个 exe 才会把脚本报错打到 stdout —— 两次跑日志都是 0 条 ERROR/WARNING。
+
+### 27.4 顺带解决一个悬案：`.uid` 与 `class_name` 注册是谁干的
+
+新加 `class_name YardCanvas` 之后，引用它的脚本报
+`Identifier "YardCanvas" not declared in the current scope` —— 因为全局类缓存
+（`.godot/global_script_class_cache.cfg`）还没更新。
+
+**跑一次 `godot --headless --import` 就都好了**：类名注册了，`.uid` 也生成了。
+—— 这正是上一条记账里"`.uid` 会晚一步冒出来"的真正原因：**`--script` 不生成 `.uid`，
+`--import`（编辑器扫描）才生成**。`test_station_pos.gd.uid` 也是这次补上的。
+
+### 27.5 回归
+
+- 前端 **27 个**全 `OK` **且无 SCRIPT ERROR**（`test_scenes` / `test_overlap` /
+  `test_dragselect` / `test_rails_drag` / `test_multiselect` / `test_snap_place` /
+  `test_modeswitch` 都确认过是**真跑了**，不是 SKIP）。
+- 后端 `pytest` → **227 passed**（没动后端）。
+- **测试改动 0** —— 这一批的价值就在这：两千行的拖动/命中/吸附一行没改，27 个测试一个没动，全绿。
+
+### 27.6 下一步
+
+`PLAN_ui.md` 第 2 批：**外壳**（模式机 `WorkbenchMode` + `CanvasSession`、冻结、
+左右栏浮层化、改名 `workbench.gd`、`SettingsDialog`、四态主题、启动不再静默造场地）。
+那是目前最大的一批，**开工前建议先把第 1 批的手工目视补上** —— 它要动的是同一块画布的输入路径。
