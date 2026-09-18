@@ -1,0 +1,348 @@
+# PLAN_ui —— 单画布工作台（把四个割裂入口并成一块画布）
+
+> **这份文件是给"重开一个对话继续做"用的。** 新对话没有上下文，所以它要能自己站住：
+> **该读什么 / 已定什么 / 做到哪了 / 有什么坑**。
+>
+> **怎么用它恢复进度**：先看下面这张进度表 → 找到第一个 ☐ → 读那一批的"断点续做要读什么"
+> → 按那一批的验收命令跑一遍确认起点是绿的 → 开工。
+> 每完成一批，把表里的 ☐ 改成 ✅ 并在 `TODO.md` 记一笔（沿用本仓库的记账习惯）。
+
+## 进度表
+
+| 批 | 内容 | 状态 | 动到的东西 |
+|---|---|---|---|
+| 0 | 钉钉子（只加测试，不改生产代码） | ☐ 未开始 | `tests/test_station_pos.gd`、`LayoutIO.load` |
+| 1 | 画布纯搬移（**行为零变化**） | ☐ 未开始 | 新增 `scenes/workbench/yard_canvas.gd` |
+| 2 | 外壳：模式机、冻结、抽屉、改名 | ☐ 未开始 | `workbench.gd`、`app_state.gd`、`project.godot` |
+| 3 | AI 模式 + 布局快照 | ☐ 未开始 | `generate_session.gd`、`scenes/ai/` |
+| 4 | 回放模式 + 历史 trace 选择器 | ☐ 未开始 | `scenes/replay/`、`test_viewer.gd` |
+| 5 | 收口与视觉去重 | ☐ 未开始 | 删死件、轨道绘制三份合一份 |
+
+**验收基线（开工前先跑一遍确认它是绿的）**：前端 26 个 `--script` 测试全 `OK`
+**且无 SCRIPT ERROR**；后端 `pytest` **227 passed**。跑法见 §6。
+
+---
+
+## 1. 为什么做
+
+现在应用有四个互相跳转的场景：主菜单 → 布局编辑 / 工艺对话 / 流程回放 / 设置。
+每跳一次，`main.gd:_show_scene()`（`main.gd:116-120`）就 `queue_free` 掉当前场景、
+实例化下一个 —— **状态全丢，画布重建，视角归零**。
+
+而布局编辑和施工回放**看的是同一块梁场物理视口**，完全没必要跳出去再进来。
+
+目标：**用户始终停留在同一块画布上**，用模式切换 UI。
+
+| 模式 | 画布 | 左侧 | 右侧 | 底部 |
+|---|---|---|---|---|
+| **一 · 布局编辑**（默认） | 可编辑 | 资源模板栏 | 属性面板 | — |
+| **二 · AI 工艺配置** | **冻结只读** | 收起 | AI 对话抽屉 | — |
+| **三 · 施工回放** | 只平移缩放 | 收起 | 在制梁体监控 | 悬浮时间轴 |
+
+回放条上两个回退出口：【调整工艺参数】→ 模式二、【解冻重新修改布局】→ 模式一。
+
+**硬约束：不要推翻现有功能重写。** 现有的画布、图层、命中检测、拖拽、吸附、
+试运行闭环全部保留，改造是"搬 + 接"，不是"重做"。
+
+## 2. 已拍板的决定（2026-09-18）
+
+1. **取消主菜单，开箱即工作台** —— 启动直接进模式一。原来菜单承载的两件事各自找落点：
+   "开哪个布局" → 顶部工具栏的「打开布局」（已有，`layout_editor.gd:1668`）；
+   "设置" → 顶部齿轮 → **模态对话框**（画布在下面一直活着）。
+   主菜单四个按钮的去向：三个变模式（本来就在工作台里）、设置变对话框，**剩下的功能是零**
+   —— 它只是多一次点击、多一次画布销毁（正是要消灭的那个）。
+2. **模式二冻结 = 只禁改，保留选中/查看与平移缩放。** 点台座仍能看它的属性（只读）。
+   理由：AI 正在按这份布局写链，人得能对着画布看懂它在说什么。
+3. **模式三给一个历史 trace 选择器**（现在 viewer 写死 `results/raceway_demo/`）。
+4. **工作台根节点改名 `workbench`。**
+
+## 3. 已核实的现状（这几条决定了方案形状）
+
+- **两个画布是同一套机制、两套独立实现**：编辑器与回放都是
+  `SubViewportContainer + SubViewport + Node2D + Camera2D`，变量名都一样
+  （`_canvas_rect/_vp/_world/_camera`），世界坐标系一致。**但零共用代码** ——
+  无公共基类、无公共 .tscn。轨道绘制全仓库**三份**，且已漂移
+  （台车线颜色 `0.45,0.85,0.55` vs `0.5,0.85,0.6`，徽标"台车线"vs"台车"）。
+- **编辑器有完整交互**（滚轮缩放 `layout_editor.gd:1616`、中/右键平移 `:1400-1407`、
+  输入覆盖层 `:404-409`）；**回放完全没有**（`mouse_filter=IGNORE`，只有自动
+  `_fit_camera():716`）。所以"不丢视角"对回放是**白捡的新能力**。
+- 两边 .tscn 都只是"一个全屏 Control"空壳，**UI 全在代码里 new**
+  （`layout_editor.gd:_build_ui():276-449`、`trace_viewer.gd:_build_ui():72-183`），
+  左右分栏靠 `HBoxContainer` + `custom_minimum_size`（左 190 / 右 300），不是锚点。
+- `AppState.config_dir` / `last_trace_path` **是死字段**（无写无读），
+  `layout_changed` 是**死信号**（零订阅者）。跟 `KeyStore.proxy` 同一个病。
+- **三处"mode"同名不同义**：`layout_editor.gd` 的 `_mode_lbl/_set_mode`（绘制工具子模式）、
+  `AppState.request_mode`（外壳字符串）、`GeneratorUtil.transfer_end_mode`（领域概念）。
+  改造前必须先理清，否则改到一半就分不清在说哪个。
+- **位置口径一致但靠巧合**：编辑器用 `StationDef.pos_px`，回放用 `RailPath.station_pos()`
+  （`scripts/trace/rail_path.gd:150-162`）。两者公式**相同**
+  （`p0 + dir * (offset_m / scale_m_per_px)`），但 `LayoutIO.load()` **不跑派生**，
+  而 `StationDef.to_dict()` 对挂轨站点**抹掉 `pos_px`** ——
+  只有 `GeneratorUtil.build_tracks_from_rails()` 会写回（`generator_util.gd:141,150,495,547`）。
+  编辑器今天没炸，是因为 `_do_load:1684` 恰好先调了 `_rebuild_tracks()`。
+  **这是个没有任何测试钉住的脆弱不变式。**
+- `Jobs` autoload **是孤儿**（生产代码 `Jobs.submit()` 零命中）；`GenerateSession` 明确不挂它，
+  由调用方每帧 `tick()` 推进。
+- **上一轮（f7dddf9）刚给界面留好接口**，做第 3 批时直接拿来用，别重新发明：
+  `GenerateSession` 的 `can_*()` 返回 `{ok, refused, reason}`、`save_to()` 的 `needs`、
+  只读字段 `said`、`scenario_overrides` + `set_scenario_overrides()`、`warnings` 是列表。
+
+## 4. 关键设计决定
+
+### D1 · 让工作台自己就是画布所有者，不新建一个壳去"装"编辑器
+
+`layout_editor.gd` 的根节点**已经**持有画布。任何"新建 Workbench 场景再把编辑器塞进去"
+的方案都要 reparent `SubViewport` 子树（搬父节点会重跑 `_ready`），而 26 个测试里有 7 个
+直接 `load(LayoutEditor.tscn)` 并反射 `_camera`/`_stations_layer`/`_layout`（约 30 处）。
+
+所以：**三个模式共用一个常驻节点**，`main.gd` 那套换场景整个退役。
+画布被销毁的路径**从结构上被删除**，而不是靠自觉。
+
+### D2 · 左右栏改成 overlay 浮层，画布矩形切模式时一个像素都不变
+
+现在 `mid` 是 `HBoxContainer`，任何面板显隐都会改画布矩形。用户要的
+"左侧收起、右侧抽屉滑出、底部悬浮时间轴"**本身就是浮层语义**。浮层化之后
+"不丢视角"由布局结构保证，比"resize 时保住 camera"彻底。
+
+### D3 · 冻结在**唯一鼠标入口**一刀切，不在 12 个改动点各加一个 `if`
+
+`YardCanvas` 暴露 `set_interaction(PAN_ZOOM | EDIT)`。这一刀之后，冻结点清单里
+**8 个结构性不可达**（`_begin_pick:1453`、`_end_drag:996`、`_begin_group_drag:1049`、
+`_finish_rail:507`、`_place_storage_matrix:593`、`_drag_free_station:951`、
+`_drag_station_on_rail:968`、`_on_template_gui_input:657` —— 它们只能从画布输入或
+被收起的左面板到达）。剩下 3 处见 §5 第 4、5 条。
+
+**不要**给 `station_node.gd:9` 那个死字段 `var draggable := true` 接线 —— 那会造出
+第二套并行的冻结机制，正是"同名不同义"的坑。**删掉它。**
+
+### D4 · `GenerateSession` 的生命周期挂在工作台上，不挂在抽屉 UI 上
+
+"闭环回退"（模式三 → 模式二继续微调）要求**对话会话跨模式存活**。
+抽屉只是视图，session 是模型。抽屉开关不能重置 session。
+
+### D5 · 三处 mode 改名分工
+
+| 名字 | 含义 | 处置 |
+|---|---|---|
+| `WorkbenchMode.M.{EDIT, AI, REPLAY}` | 工作台模式（新） | `class_name`，独立文件 |
+| 编辑器内部绘制工具 | 铺轨 / 存梁矩阵 | 从 `_set_mode` 改名 `_set_tool` |
+| `GeneratorUtil.transfer_end_mode` | 轨道换向机理 | 不动（是真领域概念） |
+
+## 5. 目标形态
+
+```
+Workbench (Control, scenes/workbench/workbench.gd)     ★常驻，即新的主场景
+├── TopBar (HFlowContainer)          方案名 / 打开 / 保存 / [模式一|二|三] / 齿轮
+├── CanvasHost (Control, FULL_RECT)  ★画布唯一居所，切模式不碰它的子节点
+│   └── YardCanvas (scenes/workbench/yard_canvas.gd)
+│       ├── CanvasWrap > SubViewportContainer > SubViewport > World (Node2D)
+│       │     GridLayer(z0) · TrackLayer(z10) · EditDecor(z20) · StationNodes(z30) · MoverLayer(z40)
+│       ├── Camera2D
+│       └── CanvasOverlay (Control, MOUSE_FILTER_STOP)   ← 唯一鼠标入口
+├── LeftSlot (PanelContainer, overlay 锚定)
+├── RightSlot (PanelContainer, overlay 锚定)
+├── OverlayHost (Control, MOUSE_FILTER_IGNORE)   回放时间轴条 / toast / 横幅
+├── AiMode (Node, scenes/ai/ai_mode.gd)          懒建一次，常驻
+├── ReplayMode (Node, scenes/replay/replay_mode.gd)  懒建一次，常驻
+└── SettingsDialog (ConfirmationDialog，模态)
+```
+
+模式节点统一接口：`mode_id() / can_enter() / can_leave() / on_enter(session) / on_leave()`，
+全部返回 `{ok, reason}` 形状 —— **跟 `GenerateSession` 的 `can_*()` 同一套协议**。
+模式拿到的是 `CanvasSession`（`RefCounted`，只有 `camera` / `add_layer()` / `set_interaction()` /
+`fit_view()`），**手里没有能 free 或 reparent 画布的句柄**。
+
+`set_mode()` 在开头和每次 `on_enter/on_leave` 之后调 `_assert_canvas_intact()`
+（`is_instance_valid` + 父节点检查），把不变式写成代码而不是注释。
+
+## 6. 分阶段实施
+
+每批都跑满全量回归（`DEVELOPMENT.md:682-695` 的循环），要求 exit 0 **且无 SCRIPT ERROR**。
+
+```bash
+cd godot
+GODOT="/c/Users/Lenovo/Desktop/Godot_v4.7-stable_win64_console.exe"
+for f in tests/test_*.gd; do
+  timeout 240 "$GODOT" --headless --path "E:/WorkingProject/des/godot" \
+    --script "res://$f" >/tmp/log 2>&1
+  rc=$?; se=$(grep -c "SCRIPT ERROR" /tmp/log)
+  [ $rc -eq 0 ] && [ "$se" -eq 0 ] && echo "OK   $f" || echo "FAIL $f ($rc/$se)"
+done
+```
+
+后端：`cd E:/WorkingProject/des && python -m pytest tests -q` → **227 passed**。
+
+> ⚠ `test_viewer.gd` 读 `results/raceway_demo/trace.json`，**磁盘上没有就打印
+> `VIEWER SKIP` 并以 0 退出**（看着像通过，其实什么都没跑）。跑之前先确认那个文件在。
+
+---
+
+### 第 0 批 · 先钉钉子（只加测试，不改生产代码）
+
+**断点续做要读什么**：§3 最后那条"位置口径一致但靠巧合"。
+
+- 新增 `tests/test_station_pos.gd`：逐站断言 `sd.pos_px == RailPath.station_pos(sd, layout)`，
+  覆盖 `config/raceway_demo/layout.json`、`tests/fixtures/*`、`_make_default_layout()`。
+  **把那个"靠巧合"的口径不变式变成红线** —— 必须在共享画布之前落地。
+- 在 `LayoutIO.load()` 末尾调 `GeneratorUtil.ensure_derived(layout)`（rails 为空时是 no-op）。
+  已核对全仓库调用点均幂等（`tests/runner.gd:200`、`config_fallback.gd:16`、`prompt_builder.gd:79`）。
+- **验收**：26 + 1 = **27** 全绿。
+
+### 第 1 批 · 画布纯搬移（**行为零变化**）
+
+**断点续做要读什么**：§5 的节点树 + §4 的 D2。
+
+- 新增 `scenes/workbench/yard_canvas.gd`（`class_name YardCanvas extends Control`）：
+  搬 `layout_editor.gd:359-411` 的构造块、`_on_canvas_resized:650`、`_screen_to_world:1579`、
+  `_zoom:1616`、`_fit_view:1586`、`_on_canvas_input:1389` 的平移/缩放分支、
+  `_process:1352-1357` 的平移轮询、内部类 `GhostRect:2414`/`MarqueeRect:2424`/
+  `RailNode:2437`/`GridLayer:2526`/`TrackLayer:2641`。约 700 行。
+- 本批 `input_filter` 恒返回 `true`（等于把 `_on_canvas_input` 全权交给编辑器），
+  `overlay` 暴露出去由编辑器自己接线 —— 所以真的零行为变化。
+  （右键在铺轨模式下是"取消绘制"（`:1418-1422`），否则才是平移（`:1438-1444`）——
+  搬进画布后必须由模式先裁决，否则铺轨时按右键会既取消又平移。这个协议第 2 批才生效。）
+- `layout_editor.gd` 里把 `_canvas_rect/_vp/_world/_camera/_grid_layer/_track_layer/
+  _rails_layer/_stations_layer/_ghost/_marquee_rect/_overlay` 作为**别名引用赋值一次**
+  （注释写死"只在 `_build_ui()` 里赋一次"），`_fit_view()` 降级为转发。
+- **测试改动：0。**
+- **验收**：27 全绿 + **手工点一遍**铺轨/框选/矩阵/吸附/中键平移/滚轮缩放，行为与改造前一致。
+
+### 第 2 批 · 外壳：模式机、冻结、抽屉、改名
+
+**断点续做要读什么**：§4 的 D1/D3/D5 + §5 的节点树 + §7 的第 4、5、9 条。
+
+- 新增 `scenes/workbench/workbench_mode.gd`（enum + `CanvasSession`）。
+- `layout_editor.gd` → **`scenes/workbench/workbench.gd`**（改名，职责扩成外壳 + 画布宿主 + 模式一）。
+  `LayoutEditor.tscn` 保留成兼容壳，7 个测试文件的场景路径机械替换。
+- 改 `project.godot:14`，主场景指向新工作台；`main.gd` 的 `_show_scene`/`_content`/`_show_menu`
+  **整体删除**，`main.gd` 退成薄壳或直接退役（届时 `tests/test_modeswitch.gd` 整个重写）。
+- `app_state.gd`：删 `mode_requested(String)` / `request_mode`，改 typed 信号。
+  调用点只有 5 个（`main.gd:108`、`layout_editor.gd:2384/2389/2393`、`trace_viewer.gd:82`），
+  一批内改完，不留字符串适配层。
+- 左/右栏浮层化；TopBar 按模式重建；`_process` 首行加 `if not _edit_active(): return`；
+  `on_leave()` 里 `set_process_unhandled_input(false)` + 清进行中的手势
+  （`_drag_node/_drag_press/_marqueeing/_g_drag`）+ 收起左面板时清 `_template_drag`。
+- **真 `_dirty`**：`layout_editor.gd:21` 那个 `_dirty` 是**死字段**（声明了从未读写，
+  名字却在承诺"有未保存改动"）。把所有改 `_layout` 的路径收口到一个 `_touch_layout()`，
+  供 `can_leave()` 判断。
+- `SettingsDialog`（模态）：KeyStore 的 `unconfigured_reason()` / `load_warnings` /
+  `legacy_anthropic` / `adopt_legacy()` 现成可用。
+- **测试**：重写 `test_modeswitch.gd`（旧三条断言编码的是**与新需求相反**的行为 ——
+  新断言：工作台恒为 1 个、**模式往返后 `_camera.position/zoom` 逐位相等**、重复请求不新增实例）；
+  新增 `tests/test_workbench_freeze.gd`（模式二注入画布事件后 `_layout.stations` 数量与坐标不变、
+  滚轮仍改 zoom、属性面板不可见、Delete 不删站点、顶栏改布局的按钮不可达）。
+
+### 第 3 批 · AI 模式 + 布局快照
+
+**断点续做要读什么**：§7 的第 1、2 条（**先改逻辑核再写界面**）+ `TODO.md` §24（上一轮留的接口）。
+
+- **先改逻辑核**：
+  `_staged_paths()` 加 `"layout"`、`_write_staging()` 写 `staging/layout.json`、
+  `save_to()` 改从 staging 拷（不再用 `cfg.layout_path`）；
+  新增 `set_layout()`（换引用 + `_invalidate_trial()` + `S_PASSED/S_SAVED → S_READY`，
+  与 `set_scenario_overrides()` 同形）。
+- 新增 `scenes/ai/ai_mode.gd`：轮次列表用 `said`、按钮全走 `can_*()`、
+  `save_to` 按 `needs` 弹确认框、`_process` 调 `tick()`。
+  **长文本按 `TODO.md` §24 的三分法**：AI 说明折行（`RichTextLabel` + autowrap）、
+  链/报错原文等宽不折且可复制（`CodeEdit`）、状态单行。
+  颜色与横幅走 `resources/themes/app_theme.tres` 的 type variation，**不要写字面 `Color(...)`**
+  （现在四块里有 17 处字面色值，"次要灰"一个角色就有四个值）。
+- **测试**：新增 2 个；再跑一次 `godot --headless --script res://tests/m3_chat.gd`
+  的非交互管道（`:brief → :try → :save`）确认逻辑核没被改坏 —— 它是这套接口的非 GUI 基准。
+
+### 第 4 批 · 回放模式 + 历史 trace 选择器
+
+**断点续做要读什么**：§7 的第 3、8、9 条。
+
+- 新增 `scenes/replay/replay_mode.gd`：`trace_viewer.gd` 整体搬入，**字段名与函数名全部保留**
+  （`test_viewer.gd` 有 14 组断言反射 `_slot_map`/`_riders`/`_mover_layer.gantry_pos`，
+  其中包含"一片梁只画一份""台车始终在轨上""龙门吊不斜着走"这类**物理正确性**断言）。
+- **必删 `_on_canvas_resized:194-196` 里的 `_fit_camera()`** —— 双场景时代它无害，
+  单画布时代抽屉每开合一次就悄悄重置一次视野，是"视角丢了"最可能的真实原因。
+  降级为"从未适配过时才用"的 `fit_once()`。
+- 历史选择器：扫 `results/*/`。为了让每份 trace **自带它的布局**，
+  `_on_trial` 落 trace 时同时写 `results/<name>/layout.json`（本次试运行用的那份快照）。
+  列表显示方案名 + 时间；**在同一份布局内切 trace 不动视角，换了布局才 `fit_view()`**
+  （这是唯一允许动视角的时刻，写进注释）。
+- 无 trace 时空态（现在是静默空白 + `_status == ""`）。
+- `AppState.last_trace_path`（现死字段）成为落位点；`DEFAULT_TRACE_REL/DEFAULT_LAYOUT_REL:13-14`
+  降级为兜底（`test_viewer.gd` 依赖它）。
+- **测试**：`test_viewer.gd` 换入口 + 加"模式二 → 模式一改布局 → 模式三仍显示快照"；
+  `tests/dump_replay_state.gd` 同步（**它不在 26 个里，最容易漏**）。
+
+### 第 5 批 · 收口与视觉去重
+
+- 删回放的 `RailLayer:732`（改用共享 `TrackLayer`）、`StationLayer:787`
+  （改为 `StationNode` + 占用叠加 `set_slots()`）→ 三份轨道绘制收敛成一份，颜色/徽标漂移消失。
+- 清死件：`InputRegistry` 注册但无人用的 `zoom_in/zoom_out/pan_canvas`、
+  `AppState.config_dir`、零订阅的 `layout_changed`、`yard_layout.gd:240` 引用了**不存在**的
+  `AppState._resource_tip()`。
+- 相机 zoom 钳位二选一（编辑器 `0.2–8` vs 回放 `0.05–8`），见 §7 第 7 条。
+
+## 7. 会静默出错的地方（**这一节是本次改造的主要风险**）
+
+1. **`save_to()` 的 `"tested": true` 对布局变更不设防。** `GenerateSession.layout` 是**活引用**
+   （`_init:110` 直接存参），而 `_invalidate_trial()` 只在换链、落盘后改、改
+   `scenario_overrides` 时被调 —— **布局变了不触发**。工作台里模式一和 AI 模式共用
+   同一个 `YardLayout` 实例，于是"改布局 → 回模式二 → save_to"会写出一份标着
+   `tested: true`、makespan 却来自另一份布局的配置。
+   **这跟 `TODO.md` §19 已修过的"新链配旧 makespan"是同一个形状。**
+   修在逻辑核（`set_layout()` 调 `_invalidate_trial()`），**不要靠界面比指纹绕开**。
+   会话默认拿**快照**、只有模式一改动后才 `set_layout(新快照)`，让这条路径必然可见。
+2. **staging 里没有 layout.json**，而 `generate_session.gd:662-663` 的注释已经宣称
+   "staging 是试运行与落盘**共同**的输入"。补上它同时解决三件事：模式三的布局权威、
+   `save_to` 拷错文件（现在拷的是 `cfg.layout_path`，一个外部传入、**可能是别的文件**的路径）、
+   事后复现。
+3. **模式三该显示哪一份布局** —— 在"试运行已通过但尚未落盘"这段时间里，那份布局
+   在磁盘上**根本不存在**。若模式三渲染 `AppState.current_layout`，用户在模式一拖一下台座，
+   回放就会在旧轨道上跑新位置的车，**不报任何错**。
+   解法：试运行通过那一刻在内存里拍快照（`YardLayout.from_dict(live.to_dict())` +
+   补跑 `build_tracks_from_rails()`）+ 写进 staging；模式三**只认快照**；
+   布局变了则在模式三挂一条**黄色横幅**说明"当前画布是本次试运行所用的布局快照" +
+   一个「重跑试运行」按钮。**不静默、不自动重跑。**
+4. **顶部工具栏能在"冻结"模式下改布局。** 冻结清单如果只列画布输入，会漏掉整个 toolbar：
+   `_on_gen_ring:1627`（生成环线）、`_on_auto_xfer:323`（自动横移成环）、`_on_save:1639`、
+   `_on_load:1668` 都能直接改 `_layout`。模式二/三的顶栏必须只留"方案名 + 模式切换"。
+   **这比画布拖拽更危险：点一下就能把硬约束改掉。**
+5. **`visible = false` 不停止 `_process`，也不停止 `_unhandled_input`。** 两个后果：
+   ① 模式三隐藏后 `ReplayMode._process:407` 里 `_playing` 为真会**继续推进仿真** ——
+   用户在模式二聊天时仿真在后台跑完，不报错、不可见、状态已变（必须 `set_process(false)`）；
+   ② `InputRegistry` 把 `delete_selected` 绑在 `KEY_DELETE`，模式二右侧是聊天 `TextEdit`，
+   在里面按 Delete 可能**删掉画布上的站点**。
+   另外 `_on_open_trace:203` / `_on_open_layout:215` 会往根上 `add_child` 一个 `FileDialog`，
+   模式切换时若对话框开着，它会挂在新界面上 —— `on_leave()` 里清掉。
+6. **`LayoutIO.load()` 不跑派生**，而 `to_dict()` 对挂轨站点抹掉 `pos_px` ——
+   任何新增的"读一下 `pos_px`"的代码（快照、指纹、边界断言）都会静默读到 `(0,0)`。
+   第 0 批的测试 + `LayoutIO.load` 里补 `ensure_derived` 一起钉死。
+7. **相机 zoom 钳位两边不同**（`0.2–8` vs `0.05–8`）。合一台相机必须取一个：取 `0.05–8`
+   （`fit` 需要它，`test_overlap.gd:83` 只断言 `> 0.2` 仍绿）。代价是编辑器缩放下限被放宽 ——
+   **这一行必须在 diff 里显式可见**。顺带暴露一个既有事实：编辑器 0.2 的下限对真实几百米
+   场地可能根本 fit 不进去。
+8. **`_missing_nodes():327`**（trace 引用了布局里没有的节点）现在只写进小字 `_status`。
+   单画布之后它变成"快照与 trace 不匹配"的探测点，应升级成**显式横幅**并阻断"开始播放"，
+   否则用户看的是半真半假的画面。
+9. **`Camera2D` 只能有一台 current。** 必须确保 `ReplayMode` 不再
+   `Camera2D.new() + make_current()`（现在是 `trace_viewer.gd:147-149`），
+   否则最后进树的相机抢走 current，切模式瞬间画面跳一次且不报错。
+10. **指纹要用 `JSON.stringify(layout.to_dict())`**：`to_dict()` 主动丢弃派生量
+    （`tracks/movers/mover_pools`），所以两份布局只要 rails+stations 相同就同指纹 ——
+    这正是要的语义（派生量是它们的函数）。用别的口径会得到
+    "改了个无关字段就作废试运行"的假阳性。
+11. **`dump_default.gd` / `dump_replay_state.gd` 不在 26 个测试里**，但按场景路径加载编辑器/回放，
+    重构里最容易忘掉而悄悄失效。
+
+## 8. 每批的额外验收（除了全量回归）
+
+| 批 | 还要看的 |
+|---|---|
+| 0 | 27 全绿；`test_station_pos` 在 raceway_demo / fixtures / 默认布局上都过 |
+| 1 | **手工点一遍**：铺轨、框选、矩阵、吸附、中键平移、滚轮缩放 —— 行为与改造前一致 |
+| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达 |
+| 3 | `m3_chat.gd` 非交互跑 `:brief → :try → :save` 仍通；落盘的 layout.json == 试运行那一份 |
+| 4 | `test_viewer` 14 组断言全过；同一布局内切 trace 视角不动；换布局才 fit |
+| 5 | 模式一与模式三的轨道**画法一致**（颜色/徽标不再漂移） |
+
+**最后一条端到端手工路径**（全部做完后走一遍）：
+启动即模式一 → 拖两个台座 → 进模式二 → `:brief` 出链 → 试运行跑通 → 进模式三
+→ 台车在画布上动 → 【调整工艺参数】回模式二改一句 → 重跑 → 【解冻重新修改布局】
+回模式一（**布局与视角都在原地**）。
