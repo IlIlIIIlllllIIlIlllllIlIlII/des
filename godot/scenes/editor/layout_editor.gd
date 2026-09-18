@@ -21,6 +21,12 @@ var _layout: YardLayout = null
 var _dirty := false
 
 # 画布
+## 画布本体搬去 `YardCanvas` 了（`PLAN_ui.md` 第 1 批）。
+var _canvas: YardCanvas
+## 以下**全是画布成员的别名引用**，在 `_build_ui()` 里赋一次。
+## 之所以要别名：本文件有两千行在用它（拖动 / 命中 / 吸附 / 属性面板 / 铺轨 / 矩阵），
+## 改名字等于全文件重写一遍，而这一步要的是**行为零变化**。
+## **不许在别处重新赋值** —— 那会让本文件与画布指向两套东西。
 var _canvas_rect: SubViewportContainer
 var _overlay: Control
 var _vp: SubViewport
@@ -356,59 +362,37 @@ func _build_ui() -> void:
 	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
 	pl.add_child(hint)
 
-	# 中央画布：Control 包裹 = 视口（画）+ 透明输入覆盖层（鼠标，STOP 捕获）
-	var canvas_wrap := Control.new()
-	canvas_wrap.name = "CanvasWrap"
-	canvas_wrap.custom_minimum_size = Vector2(500, 0)
-	canvas_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	canvas_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mid.add_child(canvas_wrap)
-	_canvas_rect = SubViewportContainer.new()
-	_canvas_rect.name = "Viewport"
-	_canvas_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_canvas_rect.stretch = false
-	_canvas_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	canvas_wrap.add_child(_canvas_rect)
-	_vp = SubViewport.new()
-	# 不透明视口：网格/线条的半透明像素与不透明深灰底混合，而不是与"透明黑 (0,0,0,0)"
-	# 混合（后者会把 alpha 0.15/0.42 的浅色细线压成黑线，且与白线呈"两套网格"的错觉）
-	_vp.transparent_bg = false
-	_vp.msaa_2d = Viewport.MSAA_4X   # 2D 多采样 → 线条/几何走样消除
-	_canvas_rect.add_child(_vp)
-	_world = Node2D.new()
-	_vp.add_child(_world)
-	_camera = Camera2D.new()
-	_camera.position = Vector2(450, 300)
-	_camera.zoom = Vector2.ONE
-	_world.add_child(_camera)
-	_camera.make_current()
-	_grid_layer = _make_grid()
-	_world.add_child(_grid_layer)
-	_track_layer = TrackLayer.new()
-	_world.add_child(_track_layer)
-	_rails_layer = Node2D.new()
-	_world.add_child(_rails_layer)
-	_stations_layer = Node2D.new()
-	_world.add_child(_stations_layer)
+	# 中央画布：视口 / 世界 / 相机 / 覆盖层**都在 `YardCanvas` 里了**（`PLAN_ui.md` 第 1 批）。
+	# 这里只做三件事：挂上去、取别名、把编辑器自己的图层与装饰补上。
+	_canvas = YardCanvas.new()
+	mid.add_child(_canvas)
+	_canvas_rect = _canvas.canvas_rect
+	_vp = _canvas.viewport
+	_world = _canvas.world
+	_camera = _canvas.camera
+	_grid_layer = _canvas.grid_layer
+	_track_layer = _canvas.track_layer
+	_overlay = _canvas.overlay
+	# 覆盖层的接线**留在本文件** —— "点一下该干什么"是编辑器的知识，不是画布的知识
+	_overlay.gui_input.connect(_on_canvas_input)
+
+	# 编辑器自己的两层 + 三个编辑手势装饰。**它们不进画布**：回放不需要选中/幽灵/框选。
+	_rails_layer = _canvas.add_layer("Rails", YardCanvas.Z_RAILS)
+	_stations_layer = _canvas.add_layer("Stations", YardCanvas.Z_STATIONS)
 	_ghost = GhostRect.new()
+	_ghost.z_index = YardCanvas.Z_DECOR
 	_ghost.visible = false
 	_world.add_child(_ghost)
-	_marquee_rect = MarqueeRect.new()   # 框选矩形（世界坐标，挂在 _world 下）
+	_marquee_rect = MarqueeRect.new()   # 框选矩形（世界坐标，挂在 `_world` 下）
+	_marquee_rect.z_index = YardCanvas.Z_DECOR
 	_marquee_rect.visible = false
 	_world.add_child(_marquee_rect)
 	_rail_preview = Line2D.new()
+	_rail_preview.z_index = YardCanvas.Z_DECOR
 	_rail_preview.width = 3.0
 	_rail_preview.default_color = Color(0.95, 0.9, 0.35, 0.9)
 	_rail_preview.visible = false
 	_world.add_child(_rail_preview)
-	_overlay = Control.new()
-	_overlay.name = "CanvasOverlay"
-	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_overlay.mouse_filter = Control.MOUSE_FILTER_STOP
-	_overlay.gui_input.connect(_on_canvas_input)
-	canvas_wrap.add_child(_overlay)
-	canvas_wrap.resized.connect(_on_canvas_resized)
-	_on_canvas_resized()
 
 	# 右侧属性/需求（Tab）
 	var right_tabs := TabContainer.new()
@@ -643,17 +627,6 @@ func _make_template_button(t: Dictionary) -> Button:
 	return b
 
 
-func _make_grid() -> Node2D:
-	return GridLayer.new()
-
-
-func _on_canvas_resized() -> void:
-	_vp.size = Vector2i(maxi(int(_canvas_rect.size.x), 16), maxi(int(_canvas_rect.size.y), 16))
-	# 窗口拉伸会改变 canvas transform 的缩放，网格档位需重算
-	if _grid_layer != null:
-		_grid_layer.queue_redraw()
-
-
 func _on_template_gui_input(event: InputEvent, type_name: String) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -718,8 +691,8 @@ func _default_plan(type: String) -> Vector2:
 func _refresh_from_layout() -> void:
 	_ui_building = true
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
-	_track_layer.set_layout(_layout)
-	_grid_layer.call("set_scale_m", _layout.scale_m_per_px)
+	# 网格刻度 + 轨道层一起刷（原来分两句，现在由画布统一管 —— 这两件事永远同进同退）
+	_canvas.set_layout(_layout)
 	_rebuild_rail_nodes()
 	_rebuild_station_nodes()
 	_rebuild_demand_ui()
@@ -1351,10 +1324,11 @@ func _process(_delta: float) -> void:
 			_ghost.queue_redraw()
 		if _panning:
 			var ms := get_global_mouse_position()
-			# 平移增量按屏幕像素四舍五入 → 内容不落亚像素、不发糊
+			# 平移增量按屏幕像素四舍五入 → 内容不落亚像素、不发糊。
+			# 折算成世界位移那一步在画布里（`pan_by_screen_delta`），调用方不用管相机缩放。
 			var ds := (ms - _pan_last).round()
 			_pan_last = ms
-			_camera.position -= ds / _camera.zoom
+			_canvas.pan_by_screen_delta(ds)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -1576,48 +1550,21 @@ func _try_pick_rail(world_pos: Vector2, additive := false) -> bool:
 	return false
 
 
+## 下面三个转发到画布。**保留成本文件的方法**，是为了本文件里那几处调用点一个字都不用改
+## （`_screen_to_world` 3 处、`_fit_view` 2 处、`_zoom` 2 处，且有测试直接
+## `editor.call("_fit_view")`）。实现全在 `YardCanvas`。
 func _screen_to_world(screen_pos: Vector2) -> Vector2:
-	var local := screen_pos - _canvas_rect.global_position
-	return _world.get_canvas_transform().affine_inverse() * local
+	return _canvas.screen_to_world(screen_pos)
 
 
-## 把全部站点 + 轨道端点框进视野（载入布局/启动时调一次）。
-## 场地可能是几百米（12px/米下上万像素），不自适应的话打开只看到一小块。
+## 把全部站点 + 轨道端点框进视野（载入布局 / 启动时调一次）。
+## `_layout` 是本文件的，所以由这里传进去。
 func _fit_view() -> void:
-	if _world == null or _camera == null:
-		return
-	var mn := Vector2(INF, INF)
-	var mx := Vector2(-INF, -INF)
-	var any := false
-	for s in _layout.stations:
-		var sd := s as StationDef
-		mn = mn.min(sd.pos_px)
-		mx = mx.max(sd.pos_px)
-		any = true
-	for r in _layout.rails:
-		for e in ((r as Dictionary).get("ends", []) as Array):
-			var p := Vector2(float((e as Array)[0]), float((e as Array)[1]))
-			mn = mn.min(p)
-			mx = mx.max(p)
-			any = true
-	if not any:
-		return
-	var vs := Vector2(_vp.size.x, _vp.size.y)
-	if vs.x < 32.0 or vs.y < 32.0:
-		vs = Vector2(1200, 700)
-	var span := (mx - mn) + Vector2(160, 160)   # 留边，别贴屏幕边
-	_camera.position = (mn + mx) * 0.5
-	var z := minf(vs.x / maxf(span.x, 1.0), vs.y / maxf(span.y, 1.0))
-	_camera.zoom = Vector2.ONE * clampf(z, 0.2, 8.0)
-	if _grid_layer != null:
-		_grid_layer.queue_redraw()
+	_canvas.fit_view(_layout)
 
 
 func _zoom(factor: float) -> void:
-	_camera.zoom = (_camera.zoom * factor).clamp(Vector2(0.2, 0.2), Vector2(8, 8))
-	# 网格步长/线宽依赖屏幕缩放：zoom 变化后必须让 GridLayer 重算重绘
-	if _grid_layer != null:
-		_grid_layer.queue_redraw()
+	_canvas.zoom_by(factor)
 
 
 # ---------------------------------------------------------------------------
@@ -2520,198 +2467,9 @@ class RailNode:
 				draw_line(tip, tip - unit * 3.0 - perp, color, 2.0, false)
 		if selected:
 			draw_circle(p0, 5.0, Color(1, 0.85, 0.3))
-			draw_circle(p1, 5.0, Color(1, 0.85, 0.3))
 
 
-class GridLayer:
-	extends Node2D
-	const STEP := 50.0        # 精细网格屏幕间距下限（px，由 _nice_step 保证）
-	const MAJOR := 100.0      # 主要网格（≈ 细格 ×2，随缩放自适应取档）
-	var _scale := 1.0 / 12.0  # 米/像素（默认 12px/米），刻度用它换算成米
-	var _last_xf := Transform2D()   # 上一帧的 local→屏幕变换，用来发现"视野变了"（见 _process）
-
-	func set_scale_m(v: float) -> void:
-		_scale = v
-		queue_redraw()
-
-	func _zoom_scale() -> float:
-		# 世界→屏幕缩放（含 Camera2D zoom），用于文字保持屏上恒定、不发糊
-		var s := get_canvas_transform().get_scale()
-		return clampf(absf(s.x), 0.05, 50.0)
-
-
-	## 网格线是**按当前视野**算的（见 `_draw`），所以视野一变就必须重算。
-	## 不能指望各处调用方记得 `queue_redraw()`：平移走的是 `_camera.position -= ds/zoom`
-	## 那条路径，它没通知 —— 结果是**平移后网格整片不画、只有缩放才恢复**
-	## （CanvasItem 的绘制命令是缓存的，平移只移动画布、不会重跑 `_draw`）。
-	## 自己盯住 local→屏幕变换：平移 / 缩放 / 改窗口 / `_fit_view` 全覆盖，且不依赖调用方自觉。
-	func _process(_dt: float) -> void:
-		var xf := get_global_transform_with_canvas()
-		if not xf.is_equal_approx(_last_xf):
-			_last_xf = xf
-			queue_redraw()
-
-
-	func _draw() -> void:
-		var font := MsdfFonts.get_font()
-		var k := 1.0 / _zoom_scale()   # 仅线宽/半径的屏上恒定因子（取整）
-		var px_per_m := 1.0 / maxf(_scale, 1e-3)            # 世界像素/米
-		var screen_px_per_m := px_per_m * _zoom_scale()     # 屏幕像素/米（含相机缩放）
-		# **按当前视野画网格线**，不要钉在原点周围固定的一段：
-		# 布局不一定围着原点摆（演示布局在 x≈3000..6000），钉住原点会让网格线只覆盖原点附近、
-		# 场地大半没有网格。按视野画还顺带把线数限制在"视口像素 / 40"条以内
-		# （_nice_step 保证格子屏幕间距 ≥40px 一档）。
-		# 用 **local→屏幕** 的逆变换（含 `_world` 自身的位移/缩放），
-		# 不能用 get_canvas_transform() —— 它只管 CanvasLayer+相机，漏掉父节点变换，
-		# 算出来的视野矩形会整体偏掉（实测刻度画到画面外 500 多像素）。
-		var vt := get_global_transform_with_canvas().affine_inverse()
-		var v0 := vt * Vector2.ZERO
-		var v1 := vt * Vector2(get_viewport_rect().size)
-		var lo := minf(v0.x, v1.x)
-		var hi := maxf(v0.x, v1.x)
-		var top := minf(v0.y, v1.y)
-		var bot := maxf(v0.y, v1.y)
-		# 米格按"屏幕间距"取 1m 阶梯：默认约 5m，放大逐步细化，最密 0.5m
-		var minor := _nice_step(screen_px_per_m, 0.5)
-		var major := _nice_step(screen_px_per_m, minor * 2.0)
-		# 细格（线宽取整、关羽化；坐标四舍五入到整数像素）
-		var c := Color(0.85, 0.88, 1.0, 0.15)
-		var w_fine := maxf(1.0, roundf(1.1 * k))
-		# 竖线与横线**必须各迭代各的区间**：竖线扫 x 的 [lo,hi]、横线扫 y 的 [top,bot]。
-		# 曾经共用「按 x 迭代、两个方向都画」，场地不在原点附近时（演示布局 x≈3000..11000
-		# 而视野 y≈1800..2900）两个区间毫无交集 → 一条横线都画不出来（用户实测"网格显示不全"）。
-		var mx := ceilf(lo * _scale / minor) * minor   # 起点对齐步长整数倍，网格线严格过 0/±5/±10…
-		while mx * px_per_m <= hi:
-			var px := roundf(mx * px_per_m)
-			draw_line(Vector2(px, top), Vector2(px, bot), c, w_fine, false)
-			mx += minor
-		var my := ceilf(top * _scale / minor) * minor
-		while my * px_per_m <= bot:
-			var py := roundf(my * px_per_m)
-			draw_line(Vector2(lo, py), Vector2(hi, py), c, w_fine, false)
-			my += minor
-		# 大格（更亮粗）+ 米制刻度（固定字号 + MSDF，缩放不发糊）
-		var mc := Color(0.9, 0.93, 1.0, 0.42)
-		var tc := Color(0.9, 0.92, 1.0, 0.95)
-		var w_major := maxf(1.0, roundf(1.6 * k))
-		var mx2 := ceilf(lo * _scale / major) * major   # 大格同样对齐，否则刻度/轴线会整体错开数米
-		while mx2 * px_per_m <= hi:
-			var px := roundf(mx2 * px_per_m)
-			draw_line(Vector2(px, top), Vector2(px, bot), mc, w_major, false)
-			var lblx := _m_label(mx2 * px_per_m) + "m"
-			draw_string(font, Vector2(px + 4.0 * k, 14.0 * k), lblx, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
-			mx2 += major
-		var my2 := ceilf(top * _scale / major) * major
-		while my2 * px_per_m <= bot:
-			var py := roundf(my2 * px_per_m)
-			draw_line(Vector2(lo, py), Vector2(hi, py), mc, w_major, false)
-			var lbly := _m_label(my2 * px_per_m) + "m"
-			draw_string(font, Vector2(4.0 * k, py - 5.0 * k), lbly, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
-			my2 += major
-		# 坐标轴（在视野里才画）
-		var axis := Color(0.95, 0.95, 1.0, 0.9)
-		var w_axis := maxf(1.0, roundf(1.8 * k))
-		if top <= 0.0 and bot >= 0.0:
-			draw_line(Vector2(lo, 0), Vector2(hi, 0), axis, w_axis, false)
-		if lo <= 0.0 and hi >= 0.0:
-			draw_line(Vector2(0, top), Vector2(0, bot), axis, w_axis, false)
-		# 原点标识（在视野里才画）
-		if lo <= 0.0 and hi >= 0.0 and top <= 0.0 and bot >= 0.0:
-			draw_circle(Vector2.ZERO, maxf(1.0, roundf(4.0 * k)), Color(0.95, 0.35, 0.35))
-			draw_string(font, Vector2(8.0 * k, 18.0 * k), "0m,0m", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
-
-	## 当前细格的世界像素间距（吸附粒度用它）：按屏幕间距选档，随缩放变细。
-	func minor_px() -> float:
-		var px_per_m := 1.0 / maxf(_scale, 1e-3)            # 世界像素/米
-		var screen_px_per_m := px_per_m * _zoom_scale()     # 屏幕像素/米（含相机缩放）
-		return _nice_step(screen_px_per_m, 0.5) * px_per_m
-
-	## 1m 阶梯取整：保证该格在屏幕 ≥40px（传入的是屏幕像素/米，含缩放；梯子最细 0.5m）
-	func _nice_step(screen_px_per_m: float, base: float) -> float:
-		var ladder := [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0]
-		for s in ladder:
-			if s >= base and s * screen_px_per_m >= 40.0:
-				return s
-		return 1000.0
-
-	func _m_label(px: float) -> String:
-		return str(int(roundf(px * _scale)))
-
-
-class TrackLayer:
-	extends Node2D
-	var _rails: Array = []
-	var _tracks: Array = []
-	var _pos_map: Dictionary = {}
-	var _scale := 1.0 / 12.0   # 米/像素（与全局一致）
-
-	func set_layout(layout: YardLayout) -> void:
-		_rails = layout.rails
-		_tracks = layout.tracks
-		_scale = layout.scale_m_per_px
-		_pos_map.clear()
-		for s in layout.stations:
-			_pos_map[s.id] = s.pos_px
-		queue_redraw()
-
-	func _draw() -> void:
-		if not _rails.is_empty():
-			for r in _rails:
-				_draw_rail(r as Dictionary)
-			return
-		# 兼容无 rails 的 v2 旧布局：那类布局的 tracks 是文件里存的唯一权威（不是现算的），
-		# 只能照着它画。有 rails 的布局走上面的 _draw_rail —— tracks 是推导物，不落盘。
-		_draw_track_polylines()
-
-	func _draw_rail(r: Dictionary) -> void:
-		var ends: Array = r.get("ends", [])
-		if ends.size() != 2:
-			return
-		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
-		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-		var gauge := float(r.get("gauge_m", 1.0))
-		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)
-		var vw := minf(off, 10.0)   # 枕木长度不跟着轨距放大（同 _draw()）
-		var n := (p1 - p0).normalized().orthogonal() * off
-		var v := (p1 - p0).normalized().orthogonal() * vw
-		var color := Color(0.95, 0.6, 0.25, 0.9) if str(r.get("role", "")) == "xfer" \
-			else (Color(0.5, 0.85, 0.6, 0.85) if str(r.get("kind", "")) == "pallet" \
-			else Color(0.55, 0.72, 1.0, 0.85))
-		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, color, 2.0, false)
-		var dir := p1 - p0
-		var segs := int(floor(dir.length() / 40.0))
-		for i in segs + 1:
-			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			for sgn2 in [-1.0, 1.0]:
-				draw_line(px + n * sgn2 - v * 1.6, px + n * sgn2 + v * 1.6,
-					Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
-
-	func _draw_track_polylines() -> void:
-		for t in _tracks:
-			var td := t as Dictionary
-			var order: Array = td.get("order", [])
-			if order.size() < 2:
-				continue
-			var pts := PackedVector2Array()
-			for o in order:
-				var key := str(o)
-				if _pos_map.has(key):
-					pts.append(_pos_map[key])
-			if pts.size() < 2:
-				continue
-			var closed := pts.duplicate()
-			closed.append(pts[0])
-			var is_pallet := str(td.get("id", "")).begins_with("pallet")
-			draw_polyline(closed, Color(0.6, 0.78, 1.0, 0.75) if not is_pallet else Color(0.55, 0.85, 0.6, 0.75), 3.0, false)
-			var edges: Dictionary = td.get("edges", {})
-			for key in edges:
-				var pair := str(key).split("-")
-				if pair.size() != 2:
-					continue
-				var pa: Vector2 = _pos_map.get(pair[0], Vector2.ZERO)
-				var pb: Vector2 = _pos_map.get(pair[1], Vector2.ZERO)
-				var mid: Vector2 = (pa + pb) / 2.0
-				draw_string(MsdfFonts.get_font(), mid + Vector2(0, -5),
-					str(int(float(edges[key]))) + "m", HORIZONTAL_ALIGNMENT_CENTER, -1, 10,
-					Color(0.7, 0.85, 1.0))
+# ⚠ 原来这里还有 `class GridLayer` / `class TrackLayer` 两个内部子类 ——
+#   它们跟着画布搬进 `scenes/workbench/yard_canvas.gd` 了（`PLAN_ui.md` 第 1 批）。
+#   只搬这两个：它们是**梁场本身的样子**（网格 / 轨道），回放也要画；
+#   `RailNode` / `GhostRect` / `MarqueeRect` 留在本文件 —— 那是**编辑手势**的装饰。
