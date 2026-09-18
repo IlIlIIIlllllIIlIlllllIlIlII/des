@@ -11,7 +11,7 @@
 
 | 批 | 内容 | 状态 | 动到的东西 |
 |---|---|---|---|
-| 0 | 钉钉子（只加测试，不改生产代码） | ☐ 未开始 | `tests/test_station_pos.gd`、`LayoutIO.load` |
+| 0 | 钉钉子 | ✅ 完成 | `tests/test_station_pos.gd`（新增）、`LayoutIO.load`、`generator_util._write_back_rail_station_pos` |
 | 1 | 画布纯搬移（**行为零变化**） | ☐ 未开始 | 新增 `scenes/workbench/yard_canvas.gd` |
 | 2 | 外壳：模式机、冻结、抽屉、改名 | ☐ 未开始 | `workbench.gd`、`app_state.gd`、`project.godot` |
 | 3 | AI 模式 + 布局快照 | ☐ 未开始 | `generate_session.gd`、`scenes/ai/` |
@@ -177,16 +177,39 @@ done
 
 ---
 
-### 第 0 批 · 先钉钉子（只加测试，不改生产代码）
+### 第 0 批 · 先钉钉子 ✅ **已完成**
+
+> **原计划是"只加测试、不改生产代码"。实际做下来范围扩了** ——
+> 因为那条不变式**不是"靠巧合成立"，而是已经裂开了**。见下面"实际发现"。
 
 **断点续做要读什么**：§3 最后那条"位置口径一致但靠巧合"。
 
-- 新增 `tests/test_station_pos.gd`：逐站断言 `sd.pos_px == RailPath.station_pos(sd, layout)`，
-  覆盖 `config/raceway_demo/layout.json`、`tests/fixtures/*`、`_make_default_layout()`。
-  **把那个"靠巧合"的口径不变式变成红线** —— 必须在共享画布之前落地。
-- 在 `LayoutIO.load()` 末尾调 `GeneratorUtil.ensure_derived(layout)`（rails 为空时是 no-op）。
-  已核对全仓库调用点均幂等（`tests/runner.gd:200`、`config_fallback.gd:16`、`prompt_builder.gd:79`）。
-- **验收**：26 + 1 = **27** 全绿。
+**原计划**：新增 `tests/test_station_pos.gd`；在 `LayoutIO.load()` 末尾调
+`GeneratorUtil.ensure_derived(layout)`。验收 26 + 1 = 27。
+
+**实际发现（先红后绿跑出来的）**：
+
+1. 测试一写出来就是**红的**，而且红得很响：`LayoutIO.load()` 给回来的布局里，
+   **所有挂轨站点的 `pos_px` 都是 `(0,0)`**。这是预期的（文件里本来就没写，`from_dict` 读成默认），
+   加 `ensure_derived` 之后大部分转绿。
+2. **但没全绿**：**跑道型布局里挂在返回轨（`role=return`）上的站，两条路都没写** ——
+   `_build_raceway` 不管它，通用分支又不执行。`raceway_gantry` 的 `rtt`/`rtg`/`rtc` 一直留 `(0,0)`;
+   `raceway_xfer`/`raceway_2fwd` 各有 3 个和 2 个。
+   而通用分支给 `kind=pallet` 的**所有**轨（含返回轨）都写 —— **所以这是 `_build_raceway` 漏了一格，不是设计**。
+3. 代码里**已经有一处绕法**：`_rail_frame()` 故意不读 `sd.pos_px`、改调 `RailPath.station_pos()`，
+   注释点名了 `raceway_gantry` 的 `rtc`。绕法是对的，但它把"引擎没给的，消费方自己推"固化了下来。
+4. **后果**：回放取 `RailPath.station_pos()` 画对了，编辑器读 `pos_px`
+   （`StationNode.setup()` 里 `position = def.pos_px`）—— **把它们画在画布原点**。
+
+**实际做法**：新增 `GeneratorUtil._write_back_rail_station_pos()`，作为
+`build_tracks_from_rails()` 的**后置条件**（两条出口各调一次）；顺带把 `_rail_frame()` 那段
+已经过期的注释改对（它保留 `RailPath.station_pos` 是因为那函数本来就同时管两种站，
+**不再是因为 `pos_px` 不可信**）。
+
+**"没动数字"是验过的，不是感觉的**：拿 5 个夹具（含三个有返回轨站的）跑 `gen_fallback`，
+改前/改后生成的 **15 份 TOML 逐字节全同**，warnings 也全同。
+
+**验收**：26 + 1 = **27** 全绿（且无 SCRIPT ERROR）；后端 `pytest` **227 passed**。
 
 ### 第 1 批 · 画布纯搬移（**行为零变化**）
 
@@ -238,6 +261,31 @@ done
   `main.gd` 3 处随后者删除）。"次要灰"这一个角色现在就有**四个不同的值**
   （`0.6,0.6,0.65` / `0.62,0.65,0.72` / `0.55,0.55,0.6` / `0.7,0.72,0.78`）。
   **动态色例外**：`_mode_lbl` 按工具变色那一处是语义动态的，保留，但要从同一张色表取。
+- **启动时给什么场地**（用户 2026-09-18 提出）。**这是本批要拍的一个决定，不是顺手改的东西。**
+  现状：`_ready()`（`layout_editor.gd:103-106`）在 `AppState.current_layout == null` 时调
+  `_make_default_layout()`（`:111-139`），它造的是**一个完整指定的场地** ——
+  2 条轨 + 8 个站 + **一行需求（B32 × 3、`install_h=960`）**，`name = "my_yard"`。
+
+  **问题不在"有个例子"，在于它被用了、但从没被选过**：
+  - 它看起来像"你的场地"，其实是一份硬编码的例子；
+  - `name = "my_yard"` 经 `AppState.set_layout()` 变成 `scenario_name` ——
+    **它悄悄决定了配置存到哪个目录**；
+  - 自带一行需求，那是用户没写过的数字，而需求**直接进 `demand.toml`**；
+  - **盖住了空态**：永远看不到"这里什么都没有、从左边拖一个开始"，
+    左模板栏为什么在那儿也就没人讲。
+
+  **要做的是**：启动**不要静默造场地**。顶部工具栏给三个入口 ——
+  「新建空场地」/「打开布局…」/「载入示例场地（明确标成示例）」，默认落到**新建空场地**。
+
+  **连带事实（必须一起做进界面）**：空布局下**模式二会拒绝** ——
+  `PromptBuilder.blocking_reason()` 会给 `S_NO_LAYOUT`（`generate_session.gd:98-102`），
+  那是**已经做好的"明确拒绝"**，不是缺陷。但它意味着首次流程是
+  "先摆两个站，AI 才能干活"，所以空布局进模式二时要**说清楚为什么不能发、并指向模式一**
+  （`can_start()` 已经把理由放在 `{ok:false, reason}` 里 —— 界面直接用，**别自己拼一句**）。
+
+  **别据以推断的**：`config/my_yard/` 是个**空目录**（9 月 8 日建的），
+  所以不能说"默认布局已经被存过盘"。机制是在的（`name` → `scenario_name` → 落盘路径），
+  但**没有证据**，别把它当既成事实写。
 - **测试**：重写 `test_modeswitch.gd`（旧三条断言编码的是**与新需求相反**的行为 ——
   新断言：工作台恒为 1 个、**模式往返后 `_camera.position/zoom` 逐位相等**、重复请求不新增实例）；
   新增 `tests/test_workbench_freeze.gd`（模式二注入画布事件后 `_layout.stations` 数量与坐标不变、
@@ -348,7 +396,7 @@ done
 |---|---|
 | 0 | 27 全绿；`test_station_pos` 在 raceway_demo / fixtures / 默认布局上都过 |
 | 1 | **手工点一遍**：铺轨、框选、矩阵、吸附、中键平移、滚轮缩放 —— 行为与改造前一致 |
-| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色 |
+| 2 | 模式一↔二↔三往返后相机 `position/zoom` 逐位相等；模式二注入拖拽事件布局不变；Delete 不删站点；顶栏在非编辑态不可达；**工作台文件里静态度量的字面 `Color(...)` 应为 0**（动态那一处除外），改主题一处能让四态同时变色；**启动不再静默造场地**（默认是空场地），空场地进模式二会给出拒绝理由并指向模式一 |
 | 3 | `m3_chat.gd` 非交互跑 `:brief → :try → :save` 仍通；落盘的 layout.json == 试运行那一份 |
 | 4 | `test_viewer` 14 组断言全过；同一布局内切 trace 视角不动；换布局才 fit |
 | 5 | 模式一与模式三的轨道**画法一致**（颜色/徽标不再漂移） |
