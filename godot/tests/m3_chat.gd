@@ -18,7 +18,7 @@ extends SceneTree
 ##   :fix          一键修复（把上次报错**原文**喂回去）
 ##   :save         落盘（没试运行过会被拒）
 ##   :save!        强制落盘（知道没验过；会先留 .bak）
-##   :restart <…>  重开一轮
+##   :restart [<…>] 重开一轮（不给描述就用布局里那段工艺说明）
 ##   :why          重印 AI 的工艺说明（围栏之外那段）
 ##   :steps        重印工序清单（后端解析器给的）
 ##   :raw          打印模型这一轮的完整原文（围栏提取失败时手工粘贴用）
@@ -203,10 +203,16 @@ func _command(line: String) -> void:
 		"save!":
 			_save(true, true)
 		"restart":
-			if rest == "":
-				print("用法：:restart <工艺描述>")
+			var text := rest
+			if text == "":
+				# 布局里本来就写着工艺说明 —— 没理由让你再手打一遍
+				text = _brief.strip_edges()
+				if text != "":
+					print("（没给描述，用布局里那段工艺说明重开一轮）")
+			if text == "":
+				print("用法：:restart <工艺描述>（布局里没写工艺说明，所以得给一句）")
 			else:
-				_s.start(rest)
+				_s.start(text)
 		"show":
 			if _s.chain == "":
 				print("（还没有工序链）")
@@ -255,7 +261,7 @@ func _help() -> void:
   :fix          一键修复（把上次报错原文喂回去）
   :save         落盘（没试运行过会被拒）
   :save!        强制落盘（知道没验过；会先留 .bak）
-  :restart <…>  重开一轮
+  :restart [<…>] 重开一轮（不给描述就用布局里那段工艺说明）
   :why          重印 AI 的工艺说明
   :steps        重印工序清单
   :raw          打印模型这一轮的完整原文（含围栏）
