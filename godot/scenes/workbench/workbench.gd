@@ -129,7 +129,8 @@ var _matrix_rows: SpinBox
 var _matrix_cols: SpinBox
 var _rail_draw_btn: Button
 var _matrix_btn: Button
-var _mode_lbl: Label
+## 绘制工具（铺轨 / 存梁矩阵）的提示文字。**不是** `WorkbenchMode`，见 `_set_tool()`。
+var _tool_lbl: Label
 var _template_drag: Dictionary = {}
 var _ghost_snap_active := false
 var _ghost_snap_pos := Vector2.ZERO
@@ -276,6 +277,18 @@ func can_leave_mode(from: int) -> Dictionary:
 	return {"ok": true, "reason": ""}
 
 
+## 共享的轨道层 + 编辑器自己的两层：**只有编辑态和工艺态该开着**。
+## 模式三由回放自己那三层负责画（见 `_apply_mode()` 里的注释）。
+func _shared_layers_visible(on: bool) -> void:
+	if _canvas == null:
+		return
+	_canvas.track_layer.visible = on
+	if _rails_layer != null:
+		_rails_layer.visible = on
+	if _stations_layer != null:
+		_stations_layer.visible = on
+
+
 func _gen_busy() -> bool:
 	var s := _gen.state
 	return s == GenerateSession.S_REQUESTING or s == GenerateSession.S_DIGESTING \
@@ -405,15 +418,24 @@ func _apply_mode() -> void:
 		_ai_panel.visible = _mode == WorkbenchMode.M.AI
 	if _mode == WorkbenchMode.M.AI:
 		_enter_ai()
+	if _mode == WorkbenchMode.M.REPLAY:
+		_enter_replay()
+	elif _replay != null:
+		_replay.unbind()
+	# **模式三要把"背景那两层"收起来**：共享的 `TrackLayer` 和编辑器自己的站点/轨道层，
+	# 跟回放那三层画的是同一批东西 —— 都开着就是**同一根轨、同一个站点画两遍**。
+	# 两边的颜色/徽标口径本来就有细微差别（§3 记过那次漂移），叠在一起看得出来。
+	#
+	# ⚠ **这是权宜之计，不是收口。** 计划里的收口是"两份轨道渲染合成一份"
+	# （`PLAN_ui.md` 第 5 批），那要先让 `StationNode` 支持"占用叠加"——
+	# 回放的 `StationLayer` 多画了"哪个格位停着哪片梁"，而 `StationNode` 没有。
+	# 在补上那个之前，只能靠"只开一套"避免重影。
+	_shared_layers_visible(_mode != WorkbenchMode.M.REPLAY)
 	if _replay != null:
 		_replay.visible = _mode == WorkbenchMode.M.REPLAY
 		# **`visible = false` 停不了 `_process`** —— 不显式关，
 		# 模式一里时间轴会继续推进仿真（§7 第 5 条）
 		_replay.set_active(_mode == WorkbenchMode.M.REPLAY)
-	if _mode == WorkbenchMode.M.REPLAY:
-		_enter_replay()
-	elif _replay != null:
-		_replay.unbind()
 	_apply_mode_buttons()
 	# 交互开关：非编辑态只放行滚轮缩放 + 中/右键平移
 	_canvas.set_interaction(YardCanvas.Interaction.EDIT if editing
@@ -748,9 +770,9 @@ func _build_ui() -> void:
 	_matrix_btn.toggled.connect(_on_matrix_toggled)
 	_add_edit_only(toolbar, _matrix_btn)
 	_add_edit_only(toolbar, _make_button("自动横移成环", _on_auto_xfer))
-	_mode_lbl = Label.new()
-	_mode_lbl.add_theme_font_size_override("font_size", UiStyle.FONT_TOOL)
-	_add_edit_only(toolbar, _mode_lbl)
+	_tool_lbl = Label.new()
+	_tool_lbl.add_theme_font_size_override("font_size", UiStyle.FONT_TOOL)
+	_add_edit_only(toolbar, _tool_lbl)
 	# 「开哪一份场地」的三个入口。**启动不再静默造场地**，所以这三个是必需的
 	# （`PLAN_ui.md` §7「启动时给什么场地」）：
 	# 新建 / 载入文件。"载入示例场地"那个按钮**没有做** —— 用户 2026-09-18 定：不需要。
@@ -962,10 +984,10 @@ func _on_rail_draw_toggled(pressed: bool) -> void:
 		_matrix_arm = false
 		_matrix_btn.set_pressed_no_signal(false)
 		var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
-		_set_mode("铺轨：在画布上按下拖动、松开生成 %s（右键取消）" % names[_rail_kind_idx], Color(1, 0.9, 0.4))
+		_set_tool("铺轨：在画布上按下拖动、松开生成 %s（右键取消）" % names[_rail_kind_idx], Color(1, 0.9, 0.4))
 	else:
 		_rail_preview.visible = false
-		_set_mode()
+		_set_tool()
 
 
 func _on_matrix_toggled(pressed: bool) -> void:
@@ -974,16 +996,21 @@ func _on_matrix_toggled(pressed: bool) -> void:
 		_rail_drawing = false
 		_rail_draw_btn.set_pressed_no_signal(false)
 		_rail_preview.visible = false
-		_set_mode("存梁矩阵：点击画布左上角布置 %d×%d 存梁台座" % [int(_matrix_rows.value), int(_matrix_cols.value)], Color(0.6, 1, 0.7))
+		_set_tool("存梁矩阵：点击画布左上角布置 %d×%d 存梁台座" % [int(_matrix_rows.value), int(_matrix_cols.value)], Color(0.6, 1, 0.7))
 	else:
-		_set_mode()
+		_set_tool()
 
 
-func _set_mode(text: String = "", color := Color.WHITE) -> void:
-	if _mode_lbl != null:
-		_mode_lbl.text = text
-		_mode_lbl.visible = text != ""
-		_mode_lbl.add_theme_color_override("font_color", color)
+## 绘制工具的提示文字 —— **跟"工作台模式"是两回事，所以名字必须分开**（`PLAN_ui.md` §4 D5）。
+##
+## 从前它叫 `_set_mode` / `_mode_lbl`，而同一个文件里还有
+## `WorkbenchMode`（布局编辑 / 工艺配置 / 施工回放）—— 两个"模式"在同一个文件里撞名，
+## 读到 `_set_mode(...)` 根本分不清改的是哪一个。
+func _set_tool(text: String = "", color := Color.WHITE) -> void:
+	if _tool_lbl != null:
+		_tool_lbl.text = text
+		_tool_lbl.visible = text != ""
+		_tool_lbl.add_theme_color_override("font_color", color)
 
 
 func _finish_rail(world: Vector2) -> void:
@@ -1006,7 +1033,7 @@ func _finish_rail(world: Vector2) -> void:
 	_rail_drawing = false
 	_rebuild_tracks()
 	_rail_draw_btn.set_pressed_no_signal(false)
-	_set_mode()
+	_set_tool()
 	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
 	_show_toast("已铺设 %s「%s」" % [names[_rail_kind_idx], id])
 
@@ -1910,7 +1937,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 			_rail_drawing = false
 			_rail_preview.visible = false
 			_rail_draw_btn.set_pressed_no_signal(false)
-			_set_mode()
+			_set_tool()
 		return
 
 	# 存梁矩阵模式：点击画布左上角开始铺矩阵
@@ -1919,7 +1946,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 			_matrix_arm = false
 			_place_storage_matrix(world)
 			_matrix_btn.set_pressed_no_signal(false)
-			_set_mode()
+			_set_tool()
 		return
 
 	if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:

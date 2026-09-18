@@ -237,7 +237,7 @@ func scenario_overrides() -> Dictionary:
 		push_warning("布局里有 %d 种站型没有资源键映射：%s —— 它们不会出现在生成的配置里。"
 			% [names.size(), ", ".join(PackedStringArray(names))]
 			+ "新增站型请同步：① 本函数（yard_layout.gd）② config_fallback.gd 的按位建模白名单"
-			+ " ③ AppState._resource_tip()（用途说明）。见 TODO.md 第 19 条。")
+			+ " ③ PromptBuilder._resource_tip()（用途说明）。见 TODO.md 第 19 条。")
 	if bed > 0: o["beds"] = bed
 	if storage > 0: o["storage_capacity"] = storage
 	if rebar > 0:

@@ -25,10 +25,11 @@ const Z_RAILS := 20
 const Z_STATIONS := 30
 const Z_DECOR := 40        # 幽灵框 / 框选矩形 / 轨道预览（编辑器用）
 
-## 缩放钳位。**注意**：回放那边（`trace_viewer.gd` 的 `_fit_camera`）用的是 `0.05–8`，
-## 这里沿用编辑器的 `0.2–8` —— 合并成一台相机时**必须显式选一个**，
-## 见 `PLAN_ui.md` §7 第 7 条（第 5 批做，那一行要在 diff 里看得见）。
-const ZOOM_MIN := 0.2
+## 缩放钳位。**两台相机合成一台时显式选了这个**（`PLAN_ui.md` §7 第 7 条）：
+## 编辑器从前是 `0.2–8`、回放是 `0.05–8`，取**回放那个下限** ——
+## `fit_view()` 要能把几百米的场地整个框进来，0.2 对真实场地有时不够。
+## 代价是编辑器的缩放下限被**悄悄放宽**了，所以这一行要显式留在这里。
+const ZOOM_MIN := 0.05
 const ZOOM_MAX := 8.0
 
 var canvas_rect: SubViewportContainer

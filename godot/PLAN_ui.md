@@ -14,10 +14,16 @@
 | 0 | 钉钉子 | ✅ 完成 | `tests/test_station_pos.gd`（新增）、`LayoutIO.load`、`generator_util._write_back_rail_station_pos` |
 | 1 | 画布纯搬移（**行为零变化**） | ✅ 完成（网格已目视确认） | 新增 `scenes/workbench/yard_canvas.gd`；`layout_editor.gd` 改别名引用 |
 | 2a | 外壳与模式机（模式机 + 冻结 + 改名） | ✅ 完成 | `workbench_mode.gd`、`workbench.gd`、`Workbench.tscn`、`main.gd` |
-| 2b | 观感与入口（浮层、主题、设置、启动场地） | ☐ 未开始 | `app_theme.tres`、`workbench.gd` |
-| 3 | AI 模式 + 布局快照 | ☐ 未开始 | `generate_session.gd`、`scenes/ai/` |
-| 4 | 回放模式 + 历史 trace 选择器 | ☐ 未开始 | `scenes/replay/`、`test_viewer.gd` |
-| 5 | 收口与视觉去重 | ☐ 未开始 | 删死件、轨道绘制三份合一份 |
+| 2b | 观感与入口（浮层、主题、设置、启动场地） | ✅ 完成 | `workbench.gd`、`ui_style.gd`、`settings_dialog.gd` |
+| 3 | AI 模式 + 布局快照 | ✅ 完成 | `generate_session.gd`、`ai_panel.gd`、`prompt_builder.gd` |
+| 4 | 回放并进工作台 + 取消主菜单 | ✅ 完成 | `replay_panel.gd`（由 `trace_viewer.gd` 搬来）；删 `main.gd`/`Main.tscn` |
+| 5 | 收口与去重 | ⚠ **部分**（见下） | 删死件、缩放钳位统一、绘制工具改名 |
+
+> **第 5 批有一项没做**：把回放的 `RailLayer` / `StationLayer` 与共享的 `TrackLayer` /
+> `StationNode` **合成一份**。那要先让 `StationNode` 支持"占用叠加"——
+> 回放的 `StationLayer` 多画了"哪个格位停着哪片梁"，而 `StationNode` 没有。
+> 暂时用"模式三只开一套图层"绕开重影，**并就地写了注释说明这是权宜之计**。
+> 剩下的那一份合并列在"还没做的"里。
 
 **验收基线（开工前先跑一遍确认它是绿的）**：前端 26 个 `--script` 测试全 `OK`
 **且无 SCRIPT ERROR**；后端 `pytest` **227 passed**。跑法见 §6。
