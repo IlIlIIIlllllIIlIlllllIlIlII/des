@@ -43,6 +43,8 @@ var _empty_hint: Label = null
 var _top_bar: Control = null
 ## 设置对话框。懒建一次、留着复用 —— 它是**模态**的，画布在下面一直活着。
 var _settings: SettingsDialog = null
+## 模式三那块面板。**懒建一次、之后复用** —— 图层是向画布借的，销毁了下次还得重建。
+var _replay: ReplayPanel = null
 ## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉（第 3 批做真内容，现在只是占位面板）。
 ## **两块都是浮层** —— 换来换去画布矩形纹丝不动。
 var _right_tabs: TabContainer = null
@@ -248,10 +250,13 @@ func can_enter_mode(want: int) -> Dictionary:
 			# 只能靠悬停才知道为什么，而且**测试也会跟着依赖机器上的 settings.cfg**。
 			return {"ok": true, "reason": ""}
 		WorkbenchMode.M.REPLAY:
-			# 回放还没并进工作台（第 4 批）。**如实说，别假装能进** ——
-			# 现在它还在独立的场景里，主菜单那个入口是通的。
-			return {"ok": false, "reason":
-				"施工回放还没并进工作台（`PLAN_ui.md` 第 4 批）。现在请从主菜单进「施工流程回放」。"}
+			# **有 trace 才进得去。** 没有的话画面是空的，进去只会让人以为坏了 ——
+			# 灰着 + 说清"先去跑一次试运行"，比进去看一片黑好。
+			if _latest_trace() == "":
+				return {"ok": false, "reason":
+					"还没有可以回放的 trace。
+先在「工艺配置」里跑一次试运行 —— 跑完就有了。"}
+			return {"ok": true, "reason": ""}
 		_:
 			return {"ok": false, "reason": "不认识的模式：%d" % want}
 
@@ -260,7 +265,9 @@ func can_enter_mode(want: int) -> Dictionary:
 ##
 ## **切模式本身不会丢东西**（布局在内存里，画布也不重建），所以"有未保存改动"
 ## **不拦**模式切换 —— 拦了反而是拿一个不存在的风险去烦人。
-## 未保存改动要拦的是**离开工作台**（回主菜单会销毁这个节点），那在 `_on_main_menu` 里。
+## 未保存改动要拦的是**整份换掉布局**那几处（新建 / 载入文件），那在 `_guard_dirty()` 里。
+##
+## 主菜单取消之后（第 4 批），"离开工作台"这件事**没有了** —— 工作台就是主场景。
 func can_leave_mode(from: int) -> Dictionary:
 	# 唯一的例外：**模式二正在等模型 / 出清单 / 跑试运行时不走**。
 	# 不是在跑就无所谓 —— 会话在内存里，回来还在。
@@ -290,6 +297,60 @@ func _enter_ai() -> void:
 		return
 	s.set_layout(snapshot_layout(_layout))
 	_ai_panel.bind(s)
+
+
+## 进模式三：把**最近一次试运行**（或 `results/` 里最新那份）的 trace 交给回放面板。
+##
+## **布局取工作台当前这份的快照**：试运行就是在它上面跑的，而且模式一改过之后
+## `GenerateSession.set_layout()` 已经把试运行作废了 ——
+## 所以"画布与 trace 不一致"这条路上必然可见，不会悄悄画错的画面。
+func _enter_replay() -> void:
+	if _replay == null:
+		return
+	_replay.bind(WorkbenchMode.CanvasSession.new(_canvas), snapshot_layout(_layout), _latest_trace())
+	_replay.set_active(true)
+
+
+## 默认给哪一份 trace —— **按这个顺序，第一条能中就中**：
+##   ① 这次会话刚跑出来的那份（`trial["trace"]`）；
+##   ② **当前方案自己那个目录**（`results/<方案名>/trace.json`）；
+##   ③ 兜底：`results/` 里**不以 `_` 开头**的目录中最新的一份。
+##
+## 第 ③ 条特意跳过 `_` 开头的目录：那些是**测试与调试的暂存**（`_m3e2e` / `_m2tail`…），
+## 它们的 trace 时间戳往往最新 —— 按"最新"选的话，**用户一进回放看到的是测试数据**。
+## （实测就是这么栽的：`results/_m3e2e/trace.json` 把 `raceway_demo` 挤掉了。）
+func _latest_trace() -> String:
+	if _gen != null and bool(_gen.trial["ran"]):
+		var t := str(_gen.trial.get("trace", ""))
+		if t != "" and FileAccess.file_exists(t):
+			return t
+	var nm := _layout.name if _layout != null else ""
+	if nm != "":
+		var own := Paths.results_dir(nm).path_join("trace.json")
+		if FileAccess.file_exists(own):
+			return own
+	return _newest_trace_in_results()
+
+
+static func _newest_trace_in_results() -> String:
+	var root := Paths.results_dir()
+	var d := DirAccess.open(root)
+	if d == null:
+		return ""
+	var best := ""
+	var best_t := 0
+	for sub in d.get_directories():
+		var n := str(sub)
+		if n.begins_with("_"):
+			continue          # 测试/调试的暂存，不是用户的东西
+		var tp := root.path_join(n).path_join("trace.json")
+		if not FileAccess.file_exists(tp):
+			continue
+		var mt := FileAccess.get_modified_time(tp)
+		if mt > best_t:
+			best_t = mt
+			best = tp
+	return best
 
 
 ## 布局的**快照**（不是那个活动对象）。
@@ -344,6 +405,15 @@ func _apply_mode() -> void:
 		_ai_panel.visible = _mode == WorkbenchMode.M.AI
 	if _mode == WorkbenchMode.M.AI:
 		_enter_ai()
+	if _replay != null:
+		_replay.visible = _mode == WorkbenchMode.M.REPLAY
+		# **`visible = false` 停不了 `_process`** —— 不显式关，
+		# 模式一里时间轴会继续推进仿真（§7 第 5 条）
+		_replay.set_active(_mode == WorkbenchMode.M.REPLAY)
+	if _mode == WorkbenchMode.M.REPLAY:
+		_enter_replay()
+	elif _replay != null:
+		_replay.unbind()
 	_apply_mode_buttons()
 	# 交互开关：非编辑态只放行滚轮缩放 + 中/右键平移
 	_canvas.set_interaction(YardCanvas.Interaction.EDIT if editing
@@ -625,7 +695,6 @@ func _build_ui() -> void:
 	toolbar.add_theme_constant_override("v_separation", 6)
 	bar.add_child(toolbar)
 	_top_bar = bar
-	toolbar.add_child(_make_button("◀ 主菜单", _on_main_menu))
 	_scenario_label = Label.new()
 	_scenario_label.text = "方案：—"
 	toolbar.add_child(_scenario_label)
@@ -805,6 +874,15 @@ func _build_ui() -> void:
 	stage.add_child(_ai_panel)
 	_anchor_rect(_ai_panel, Control.PRESET_RIGHT_WIDE, -420.0, 0, 0, 0)
 	_ai_panel.visible = false
+
+	# 模式三：右栏是"在制梁体监控"，**时间轴挂在底部悬浮**（`PLAN_ui.md` §5）。
+	# 两者分开挂：面板管"看什么"，时间轴管"看到哪一刻"，生命周期不一样。
+	_replay = ReplayPanel.new()
+	stage.add_child(_replay)
+	_anchor_rect(_replay, Control.PRESET_RIGHT_WIDE, -420.0, 0, 0, 0)
+	_replay.visible = false
+	stage.add_child(_replay.timeline)
+	_anchor_rect(_replay.timeline, Control.PRESET_BOTTOM_WIDE, 200, -96, -440, -8)
 
 	# **空态提示**：画布上一句话都不说的时候，得有人告诉用户下一步做什么。
 	# 从前这里永远被那份"默认场地"盖着，所以从来没做过空态 ——
@@ -2809,12 +2887,9 @@ func _on_brief_changed() -> void:
 # 导航
 # ---------------------------------------------------------------------------
 
-## 回主菜单。**这是唯一会销毁本节点、因而真的会丢改动的出口** ——
-## 切模式不会（布局在内存里，画布也不重建），所以"未保存改动"拦在这里、不拦模式切换。
-## 拿一个不存在的风险去烦人，跟静默丢改动一样坏。
 ## 有未保存改动时**先问一句再执行** `then_call`。**不静默丢** —— 本仓库的老规矩在界面上的落地。
 ##
-## 三处出口都要走它：**回主菜单 / 新建空场地 / 载入**（含示例与文件）——
+## 两处出口要走它：**新建空场地 / 载入布局文件** ——
 ## 它们都会**整份换掉 `_layout`**，而画布上的改动没有别的去处。
 ##
 ## **切模式不走它**：切模式不丢东西（布局在内存里、画布也不重建），
@@ -2829,7 +2904,8 @@ func _guard_dirty(what: String, then_call: Callable) -> void:
 		return
 	var d := ConfirmationDialog.new()
 	d.title = "有未保存的布局改动"
-	d.dialog_text = "%s会丢掉它们。\n（想留的话先点顶部的「保存布局」。）" % what
+	d.dialog_text = "%s会丢掉它们。
+（想留的话先点顶部的「保存布局」。）" % what
 	d.ok_button_text = "丢掉，%s" % what
 	d.cancel_button_text = "留下"
 	add_child(d)
@@ -2840,17 +2916,8 @@ func _guard_dirty(what: String, then_call: Callable) -> void:
 	d.popup_centered()
 
 
-func _on_main_menu() -> void:
-	_guard_dirty("回主菜单", _leave_to_menu)
-
-
-func _leave_to_menu() -> void:
-	AppState.set_layout(_layout, AppState.layout_path)
-	AppState.request_mode("main")
-
-
 ## 设置是**模态对话框**，不是一个页面 —— 所以画布在下面一直活着
-## （`PLAN_ui.md` §2 第 1 条）。从前那条 `AppState.request_mode("settings")` 不走了：
+## （`PLAN_ui.md` §2 第 1 条）。从前那条 `AppState.request_mode("settings")` 已经删了：
 ## 它会让主菜单把工作台整个 `queue_free` 掉，回来时视角和没保存的改动全没。
 func _on_settings() -> void:
 	if _settings == null or not is_instance_valid(_settings):

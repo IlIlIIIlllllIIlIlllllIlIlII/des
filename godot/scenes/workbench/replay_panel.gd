@@ -1,14 +1,25 @@
-extends Control
-## 施工流程回放（M4）：读 trace.json + layout.json → 2D 俯视回放。
+class_name ReplayPanel
+extends PanelContainer
+## 施工回放的**模式三**（`PLAN_ui.md` 第 4 批）。
 ##
-## 原则：**底图直接用布局** —— 轨道按 `rails[]` 画直线、资源按站点位置与真实平面尺寸画，
-## 与编辑器里看到的一致。trace.json 只提供"动态"部分（占用、工序、移动体在哪一段）。
+## 从 `scenes/viewer/trace_viewer.gd` 整体搬过来，**算法一行没改** ——
+## 槽位 / 载人 / 梁行 / 移动体位置那些全原样保留。换的只是"**它画在哪**"：
+## 从前它自己造了一套 `SubViewport + Camera2D`（全仓库第二块画布），
+## 现在**用工作台那块共享画布** —— 于是你在编辑态摆好的视角，
+## 切过来**还在原地**，切回去也还在。
 ##
-## 移动体的运动定义在 trace 的**折叠环**上（多条前进线被接成一条环），段是两点连线，
-## 直接画会斜穿场地。所以走行位置交给 `RailPath` 沿**物理轨道**算（同轨沿轨走、跨轨经端头横移轨绕）。
+## **画布不归它管**：图层是向 `CanvasSession` **借**的，离场时只隐藏、不销毁。
 ##
-## 站点 id 与工序资源键不是一回事（f1f ↔ form、rtc1 ↔ curing_shed），
-## 靠站点 type 映射；一个资源有多个站点时（storage 4 个台座），占用者按顺序落到各站点的格位上。
+## ## 三处刻意的改动
+##  1. `_fit_camera()` 降级成 **`fit_once()`**：只在"从没适配过"时用一次。
+##     从前它挂在 `resized` 上 —— 双场景时代无害（那画布是它自己的），
+##     单画布时代会变成"抽屉每开合一次就悄悄重置一次视野"，
+##     而那正是"视角丢了"最可能的真实原因（`PLAN_ui.md` §7 第 3 条）。
+##  2. `载入 trace / 载入 layout` 两个按钮换成**历史选择器**：列出 `results/*/`，
+##     每份 trace 自带它当时用的 `layout.json`（试运行时写进 staging、落盘时拷过去）——
+##     所以"回放画的是哪一版场地"不再靠猜。
+##  3. 时间轴**移到工作台底部悬浮**（`PLAN_ui.md` §5）；这块面板只留"在制梁体监控"。
+
 
 const DEFAULT_TRACE_REL := "results/raceway_demo/trace.json"
 const DEFAULT_LAYOUT_REL := "config/raceway_demo/layout.json"
@@ -18,6 +29,18 @@ const BEAM_COLORS := [
 	Color(0.92, 0.45, 0.62), Color(0.72, 0.55, 0.95), Color(0.40, 0.85, 0.85),
 	Color(0.95, 0.82, 0.35), Color(0.65, 0.72, 0.80),
 ]
+
+## ── 画布：**借来的**，由 `bind()` 从 session 拿
+var _world: Node2D = null
+var _camera: Camera2D = null
+var _rail_layer: Node2D = null
+var _station_layer: Node2D = null
+var _mover_layer: Node2D = null
+## 底栏（时间轴）—— 它挂在**工作台**底部，不在这块面板里
+var timeline: Control = null
+## 建图层时要来的那份窄接口 —— 离场时不清，因为「适应视野」按钮还要用它
+var _session: WorkbenchMode.CanvasSession = null
+
 
 var _doc: TraceDoc = null
 var _rc: ReplayController = null
@@ -41,28 +64,16 @@ var _slow_moves := true
 var _beam_rows: Dictionary = {}
 var _beam_colors: Dictionary = {}
 
-var _canvas_rect: SubViewportContainer
-var _vp: SubViewport
-var _world: Node2D
-var _camera: Camera2D
-var _rail_layer: Node2D
-var _station_layer: Node2D
-var _mover_layer: Node2D
 var _slider: HSlider
 var _time_lbl: Label
 var _play_btn: Button
 var _speed_opt: OptionButton
 var _status: Label
 var _beam_box: VBoxContainer
+var _picker: OptionButton
+var _empty: Label
+var _trace_paths: PackedStringArray = PackedStringArray()
 
-
-func _ready() -> void:
-	_build_ui()
-	var trace_path := Paths.repo_root().path_join(DEFAULT_TRACE_REL)
-	var layout_path := Paths.repo_root().path_join(DEFAULT_LAYOUT_REL)
-	if FileAccess.file_exists(trace_path):
-		_load_layout_abs(layout_path if FileAccess.file_exists(layout_path) else "")
-		_load_trace_abs(trace_path)
 
 
 # ---------------------------------------------------------------------------
@@ -71,15 +82,71 @@ func _ready() -> void:
 
 func _build_ui() -> void:
 	var root := VBoxContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.add_theme_constant_override("separation", 6)
 	add_child(root)
 
+	# 空态 / 横幅（"还没选 trace"、"这份 trace 跟画布对不上"）
+	_empty = Label.new()
+	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty.add_theme_color_override("font_color", UiStyle.WARN)
+	_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	_empty.visible = false
+	root.add_child(_empty)
+
+	# 历史选择器：**每份 trace 自带它当时用的 layout**
+	var pick_row := HBoxContainer.new()
+	pick_row.add_theme_constant_override("separation", 6)
+	root.add_child(pick_row)
+	var pl := Label.new()
+	pl.text = "回放哪一次"
+	pick_row.add_child(pl)
+	_picker = OptionButton.new()
+	_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_picker.item_selected.connect(_on_pick)
+	pick_row.add_child(_picker)
+
+	root.add_child(HSeparator.new())
+
+	var t := Label.new()
+	t.text = "梁 / 当前工序"
+	t.add_theme_color_override("font_color", UiStyle.ACCENT)
+	root.add_child(t)
+	_beam_box = VBoxContainer.new()
+	_beam_box.add_theme_constant_override("separation", 2)
+	# ScrollContainer 默认只把子节点撑到**最小宽度**，不撑满可视宽度 ——
+	# 那样每行会被压成"进度条 80px + 工序文字剩 4px"，文字全被 clip_text 裁掉
+	# （用户看到的就是每行只有一个色块加一个小点）。关掉横向滚动即可让它撑满。
+	_beam_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.add_child(_beam_box)
+	root.add_child(scroll)
+
+	_status = Label.new()
+	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status.add_theme_color_override("font_color", UiStyle.MUTED)
+	_status.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	root.add_child(_status)
+
+	_build_timeline()
+
+
+## 时间轴 —— **挂在工作台底部悬浮**（`PLAN_ui.md` §5），不在这块面板里。
+## 做成一棵独立的控件树、由工作台锚到 `stage` 底部：面板管"看什么"，
+## 时间轴管"看到哪一刻"，两者的生命周期不一样。
+func _build_timeline() -> void:
+	timeline = PanelContainer.new()
+	timeline.name = "ReplayTimeline"
+	timeline.visible = false
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 2)
+	timeline.add_child(v)
+
 	var bar := HFlowContainer.new()
 	bar.add_theme_constant_override("h_separation", 8)
-	bar.add_theme_constant_override("v_separation", 6)
-	root.add_child(bar)
-	bar.add_child(_make_button("◀ 主菜单", func(): AppState.request_mode("main")))
+	bar.add_theme_constant_override("v_separation", 4)
+	v.add_child(bar)
 	_play_btn = _make_button("▶ 播放", _on_play_toggle)
 	bar.add_child(_play_btn)
 	var sp_lbl := Label.new()
@@ -95,6 +162,10 @@ func _build_ui() -> void:
 	_speed_opt.item_selected.connect(func(i: int): _speed = SPEEDS[i])
 	bar.add_child(_speed_opt)
 	bar.add_child(_make_button("回到起点", func(): _seek(0.0)))
+	# **适应视野由用户主动点** —— 切模式不自动动相机（见 `bind()` 里的注释）
+	var fit_btn := _make_button("适应视野", func(): fit_once(_session))
+	fit_btn.tooltip_text = "把整个场地框进视野。**切模式不会自动做这件事** —— 那会把你摆好的视角冲掉"
+	bar.add_child(fit_btn)
 	bar.add_child(_make_button("⏭ 下一个动作", _on_jump_next))
 	var slow := CheckBox.new()
 	slow.text = "动作慢放"
@@ -102,8 +173,6 @@ func _build_ui() -> void:
 	slow.tooltip_text = "有移动体在走时把播放速度压到 0.05×（否则一次走行只占几分钟，看着像瞬移）"
 	slow.toggled.connect(func(on: bool): _slow_moves = on)
 	bar.add_child(slow)
-	bar.add_child(_make_button("载入 trace", _on_open_trace))
-	bar.add_child(_make_button("载入 layout", _on_open_layout))
 	_time_lbl = Label.new()
 	_time_lbl.text = "—"
 	bar.add_child(_time_lbl)
@@ -121,66 +190,7 @@ func _build_ui() -> void:
 		if _playing:
 			_playing = false
 			_play_btn.text = "▶ 播放")
-	root.add_child(_slider)
-
-	var mid := HBoxContainer.new()
-	mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mid.add_theme_constant_override("separation", 6)
-	root.add_child(mid)
-
-	var canvas_wrap := Control.new()
-	canvas_wrap.custom_minimum_size = Vector2(400, 0)
-	canvas_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	canvas_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mid.add_child(canvas_wrap)
-	_canvas_rect = SubViewportContainer.new()
-	_canvas_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_canvas_rect.stretch = false
-	_canvas_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	canvas_wrap.add_child(_canvas_rect)
-	_vp = SubViewport.new()
-	_vp.transparent_bg = false
-	_vp.msaa_2d = Viewport.MSAA_4X
-	_canvas_rect.add_child(_vp)
-	_world = Node2D.new()
-	_vp.add_child(_world)
-	_camera = Camera2D.new()
-	_world.add_child(_camera)
-	_camera.make_current()
-	_rail_layer = RailLayer.new()
-	_world.add_child(_rail_layer)
-	_station_layer = StationLayer.new()
-	_world.add_child(_station_layer)
-	_mover_layer = MoverLayer.new()
-	_world.add_child(_mover_layer)
-	canvas_wrap.resized.connect(_on_canvas_resized)
-	_on_canvas_resized()
-
-	var side := PanelContainer.new()
-	side.custom_minimum_size = Vector2(300, 0)
-	mid.add_child(side)
-	var sv := VBoxContainer.new()
-	sv.add_theme_constant_override("separation", 4)
-	side.add_child(sv)
-	var t := Label.new()
-	t.text = "梁 / 当前工序"
-	sv.add_child(t)
-	_beam_box = VBoxContainer.new()
-	_beam_box.add_theme_constant_override("separation", 2)
-	# ScrollContainer 默认只把子节点撑到**最小宽度**，不撑满可视宽度 ——
-	# 那样每行会被压成"进度条 80px + 工序文字剩 4px"，文字全被 clip_text 裁掉
-	# （用户看到的就是每行只有一个色块加一个小点）。关掉横向滚动即可让它撑满。
-	_beam_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.add_child(_beam_box)
-	sv.add_child(scroll)
-
-	_status = Label.new()
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_color_override("font_color", UiStyle.MUTED)
-	root.add_child(_status)
+	v.add_child(_slider)
 
 
 func _make_button(text: String, cb: Callable) -> Button:
@@ -191,48 +201,147 @@ func _make_button(text: String, cb: Callable) -> Button:
 	return b
 
 
-func _on_canvas_resized() -> void:
-	_vp.size = Vector2i(maxi(int(_canvas_rect.size.x), 16), maxi(int(_canvas_rect.size.y), 16))
-	_fit_camera()
+func _ready() -> void:
+	_build_ui()
+	# **`visible = false` 停不了 `_process`** —— 不显式关的话，
+	# 模式一里这块面板还会继续推进仿真（`PLAN_ui.md` §7 第 5 条）。
+	set_process(false)
+
+
+## 装上一份 trace（模式三进入时调）。
+##
+## `session` 是工作台给的**窄接口**：拿图层、拿相机、适配视野 ——
+## 但它**没有**任何能 free / reparent 画布的句柄。
+func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: String) -> void:
+	set_process(false)
+	_playing = false
+	if _play_btn != null:
+		_play_btn.text = "▶ 播放"
+	_layout = layout
+	_rp = RailPath.build(_layout) if _layout != null else null
+	_ensure_layers(session)
+	_build_res_groups()
+	_refresh_picker()
+	if trace_path == "" or not FileAccess.file_exists(trace_path):
+		_doc = null
+		_rc = null
+		_show_empty("还没有可以回放的 trace。
+先在「工艺配置」里跑一次试运行 —— 跑完就有了。")
+		return
+	_load_trace_abs(trace_path)
+	# **不自动适配视野。** 用户的承诺是"切模式不丢视角"，而自动适配**就是**在动它 ——
+	# 从编辑态摆好的视野切过来，画面会跳一下，那就违背了单画布的初衷。
+	# 想要"框住整个场地"的话，时间轴上有一个「适应视野」按钮（用户主动点）。
+
+
+## 图层是**借**的：第一次进来时向画布要，之后一直复用。
+## **离场不销毁** —— 销毁了下次进来又得重建，而且会打乱这一层的 z 序。
+func _ensure_layers(session: WorkbenchMode.CanvasSession) -> void:
+	if _rail_layer != null:
+		return
+	_session = session
+	_world = session.world()
+	_camera = session.camera()
+	# **必须用 `add_layer_node`** —— 这三个是带类型的自绘层，
+	# 走 `add_layer()`（造普通 Node2D）的话 `as RailLayer` 会得到 null
+	_rail_layer = session.add_layer_node(RailLayer.new(), YardCanvas.Z_RAILS)
+	_station_layer = session.add_layer_node(StationLayer.new(), YardCanvas.Z_STATIONS)
+	_mover_layer = session.add_layer_node(MoverLayer.new(), YardCanvas.Z_STATIONS + 10)
+
+
+## 离场：图层藏起来、仿真停下。**不销毁。**
+func unbind() -> void:
+	set_process(false)
+	_playing = false
+
+
+## 进出模式时由工作台调。**`visible` 管不了 `_process`，必须显式开合。**
+func set_active(on: bool) -> void:
+	set_process(on)
+	for n in [_rail_layer, _station_layer, _mover_layer]:
+		if n != null:
+			(n as Node2D).visible = on
+	if timeline != null:
+		timeline.visible = on
+	if on:
+		_refresh()
+
+
+## 只在"从没适配过"时用一次。**切模式不许再调它** —— 那会把视角重置掉。
+func fit_once(session: WorkbenchMode.CanvasSession) -> void:
+	if _layout == null:
+		return
+	var b := _content_bounds()
+	var span := b.size + Vector2(200, 220)
+	var vs := session.viewport_size()
+	if vs.x < 32.0 or vs.y < 32.0:
+		vs = Vector2(1200, 700)
+	var z := minf(vs.x / maxf(span.x, 1.0), vs.y / maxf(span.y, 1.0))
+	session.set_camera(b.position + b.size * 0.5, Vector2.ONE * clampf(z, 0.05, 8.0))
 
 
 # ---------------------------------------------------------------------------
-# 载入
+# 历史选择器
 # ---------------------------------------------------------------------------
 
-func _on_open_trace() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.add_filter("*.json", "trace.json")
-	d.size = Vector2i(900, 600)
-	d.file_selected.connect(func(p: String): _load_trace_abs(p); d.queue_free())
-	d.canceled.connect(func(): d.queue_free())
-	add_child(d)
-	d.popup_centered()
+## 扫 `results/*/`：每份 trace 自带它当时用的 `layout.json`。
+##
+## **这是"回放画的是哪一版场地"的唯一答案** —— 认内存里那个活动布局的话，
+## 用户在模式一拖一下台座，回放就会在旧轨道上跑新位置的车，**不报任何错**。
+func _refresh_picker() -> void:
+	if _picker == null:
+		return
+	_picker.clear()
+	_trace_paths = PackedStringArray()
+	var root := Paths.results_dir()
+	var d := DirAccess.open(root)
+	if d == null:
+		return
+	var names: Array = []
+	for sub in d.get_directories():
+		var n := str(sub)
+		if n.begins_with("_"):
+			continue          # 测试/调试的暂存，不进用户的列表
+		var tp := root.path_join(n).path_join("trace.json")
+		if FileAccess.file_exists(tp):
+			names.append(n)
+	names.sort()
+	for n0 in names:
+		var n := str(n0)
+		_picker.add_item(n)
+		_trace_paths.append(root.path_join(n).path_join("trace.json"))
 
 
-func _on_open_layout() -> void:
-	var d := FileDialog.new()
-	d.file_mode = FileDialog.FILE_MODE_OPEN_FILE
-	d.access = FileDialog.ACCESS_FILESYSTEM
-	d.add_filter("*.json", "layout.json")
-	d.size = Vector2i(900, 600)
-	d.file_selected.connect(func(p: String):
-		_load_layout_abs(p)
-		_rebuild_static()
-		_fit_camera()
-		d.queue_free())
-	d.canceled.connect(func(): d.queue_free())
-	add_child(d)
-	d.popup_centered()
+## 选一份历史 trace：把它**配套的那份 layout** 一起换掉。
+func _on_pick(idx: int) -> void:
+	if idx < 0 or idx >= _trace_paths.size():
+		return
+	var tp := _trace_paths[idx]
+	_load_trace_abs(tp)
 
 
 func _load_trace_abs(path: String) -> void:
 	var doc := TraceDoc.load_file(path)
 	if doc == null:
-		_push_status("trace 读取失败：%s" % path)
+		_show_empty("trace 读不出来：%s" % path)
 		return
+	# **布局跟着 trace 走**：优先用它旁边那份副本（试运行写进 staging、落盘拷过去的），
+	# 没有才退回当前这份。两者不一致时以副本为准 —— 那才是跑出这份 trace 的场地。
+	# **配对规则**（`PLAN_ui.md` §7 第 3 条）：
+	#   ① 先看 trace **旁边**那份（试运行跑完会写一份 `results/<name>/layout.json`）；
+	#   ② 没有就退回**同名落盘配置** `config/<name>/layout.json` ——
+	#      目录名就是方案名，两边同名。
+	#   都没有才用调用方塞进来的那份（那时"_missing_nodes()"会把它报出来）。
+	var beside := path.get_base_dir().path_join("layout.json")
+	if not FileAccess.file_exists(beside):
+		var alt := Paths.config_dir(path.get_base_dir().get_file()).path_join("layout.json")
+		if FileAccess.file_exists(alt):
+			beside = alt
+	var l := LayoutIO.load(beside) if FileAccess.file_exists(beside) else null
+	if l != null:
+		_layout = l
+		_rp = RailPath.build(_layout)
+		_build_res_groups()
 	_doc = doc
 	_rc = ReplayController.new(doc)
 	_rebuild_beam_colors()
@@ -246,25 +355,21 @@ func _load_trace_abs(path: String) -> void:
 	_build_beam_rows()
 	_seek(0.0)
 	var missing := _missing_nodes()
-	var extra := "" if missing.is_empty() else "　⚠ 布局里没有这些节点：%s" % ", ".join(missing)
-	_push_status("trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）%s" % [
-		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0, extra])
+	# **不匹配要看得见、要显眼** —— 那是"画过来的场地跟跑的那份对不上"的唯一线索
+	_show_empty("" if missing.is_empty() else
+		"⚠ 这份 trace 引用了当前画布上没有的节点：%s —— 画面会是半真半假的" % ", ".join(missing))
+	_push_status("trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）" % [
+		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0])
 
 
-func _load_layout_abs(path: String) -> void:
-	if path == "":
+## 空态/横幅：一句话说明"现在为什么没东西可看"。空串 = 藏起来。
+func _show_empty(msg: String) -> void:
+	if _empty == null:
 		return
-	var l := LayoutIO.load(path)
-	if l == null:
-		_push_status("layout 读取失败：%s" % path)
-		return
-	_layout = l
-	_rp = RailPath.build(l)
-	_build_res_groups()
+	_empty.text = msg
+	_empty.visible = msg != ""
 
 
-## 工序资源 → 布局里的站点（按声明顺序）。一个资源有多个站点时（storage→4 个台座），
-## 占用者按顺序落到各站点的格位上。移动体（龙门吊/移动台座）不在这里画，由 MoverLayer 画。
 func _build_res_groups() -> void:
 	_res_groups.clear()
 	_band_res.clear()
@@ -428,8 +533,6 @@ func _refresh() -> void:
 	for n in [_rail_layer, _station_layer, _mover_layer]:
 		(n as Node2D).queue_redraw()
 	_update_beam_rows()
-
-
 ## 占用格：**每个站点的格位数 = 它自己的容量**（一个实体站就是一格，如每个存梁台座 1 格），
 ## 再把资源占用者按顺序灌进"映射到该资源的各站点"的格位里。
 ## 这样 `storage`（容量 4）↔ 4 个存梁台座时，是**前 N 个台座各点亮 1 格**，
@@ -644,12 +747,6 @@ func _rebuild_beam_colors() -> void:
 func _push_status(msg: String) -> void:
 	if _status != null:
 		_status.text = msg
-
-
-# ---------------------------------------------------------------------------
-# 静态层重建 + 相机自适应
-# ---------------------------------------------------------------------------
-
 func _rebuild_static() -> void:
 	if _layout == null:
 		return
@@ -712,22 +809,6 @@ func _content_bounds() -> Rect2:
 		return Rect2(Vector2.ZERO, Vector2(100, 100))
 	return Rect2(mn, mx - mn)
 
-
-func _fit_camera() -> void:
-	var b := _content_bounds()
-	var center := b.position + b.size * 0.5
-	var span := b.size + Vector2(200, 220)
-	var vs := Vector2(_vp.size.x, _vp.size.y)
-	if vs.x < 32.0 or vs.y < 32.0:
-		vs = Vector2(1200, 700)
-	_camera.position = center
-	var z := minf(vs.x / maxf(span.x, 1.0), vs.y / maxf(span.y, 1.0))
-	_camera.zoom = Vector2.ONE * clampf(z, 0.05, 8.0)
-
-
-# ---------------------------------------------------------------------------
-# 绘制层
-# ---------------------------------------------------------------------------
 
 class RailLayer:
 	extends Node2D

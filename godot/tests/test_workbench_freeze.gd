@@ -58,8 +58,12 @@ func _initialize() -> void:
 	_expect(b_ai != null and b_ai.disabled, "空场地时「工艺配置」该是灰的")
 	_expect(not bool(wb.call("set_mode", WorkbenchMode.M.AI)), "空场地**不该**切得进模式二")
 	_expect(int(wb.get("_mode")) == WorkbenchMode.M.EDIT, "被拒之后模式该没变")
+	# 「施工回放」的灰态**取决于机器上有没有 trace** —— 那是环境，不是这条测试要验的。
+	# 这里只确认按钮在、且它的状态由 `can_enter_mode()` 说了算（不在这里另写条件）。
 	if b_rep != null:
-		_expect(b_rep.disabled, "「施工回放」也还进不去（第 4 批），该是灰的")
+		var can: Dictionary = wb.call("can_enter_mode", WorkbenchMode.M.REPLAY)
+		_expect(b_rep.disabled == not bool(can["ok"]),
+			"回放按钮的灰态该跟 `can_enter_mode()` 一致")
 
 	# ── 载入夹具：后面的冻结检查要一份真场地 ────────────────────────
 	wb.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")

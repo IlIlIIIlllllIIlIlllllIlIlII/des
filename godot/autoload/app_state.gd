@@ -7,7 +7,6 @@ extends Node
 ##  - 工艺流程/工艺参数由 AI 多轮对话确定（GenerateDialog），试运行后确认才落盘；
 ##  - 施工过程由 TraceViewer 读取 trace.json(+layout.json) 回放。
 
-signal mode_requested(mode: String)   # "layout" | "generate" | "viewer" | "settings"
 signal layout_changed
 
 var current_layout: YardLayout = null
@@ -28,10 +27,6 @@ func set_layout(layout: YardLayout, layout_path_: String = "") -> void:
 	if layout != null and layout.name != "":
 		scenario_name = layout.name
 	layout_changed.emit()
-
-
-func request_mode(mode: String) -> void:
-	mode_requested.emit(mode)
 
 
 ## 布局派生硬约束的文本摘要（提示词的第 1 段）。

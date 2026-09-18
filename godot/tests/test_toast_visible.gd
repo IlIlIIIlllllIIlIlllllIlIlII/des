@@ -24,14 +24,14 @@ extends SceneTree
 ## `godot --headless --script res://tests/test_toast_visible.gd`
 
 const WB := "res://scenes/workbench/Workbench.tscn"
-const MAIN := "res://scenes/main/Main.tscn"
 const MSG := "施工回放还没并进工作台（第 4 批）。现在请从主菜单进「施工流程回放」。"
 
 var _fails: PackedStringArray = []
 
 
 func _initialize() -> void:
-	# 两块地方各有一个同名的 `_show_toast`，写法一样、病也一样
+	# 工作台与（已取消的）主菜单从前各有一个同名的 `_show_toast`，写法一样、病也一样。
+	# 主菜单第 4 批取消了，所以这里只验工作台这一个。
 	var wb := (load(WB) as PackedScene).instantiate()
 	root.add_child(wb)
 	await process_frame
@@ -40,16 +40,6 @@ func _initialize() -> void:
 	await process_frame
 	_check(wb, "工作台")
 	wb.queue_free()
-	await process_frame
-
-	var main := (load(MAIN) as PackedScene).instantiate()
-	root.add_child(main)
-	await process_frame
-	await process_frame
-	main.call("_show_toast", "设置（API Key / 模型 / Python）——里程碑 M3 提供")
-	await process_frame
-	_check(main, "主菜单")
-	main.queue_free()
 	await process_frame
 
 	if _fails.is_empty():

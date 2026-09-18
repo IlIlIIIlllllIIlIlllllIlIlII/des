@@ -17,8 +17,8 @@ const FILES := [
 	"res://scenes/workbench/workbench.gd",
 	"res://scenes/workbench/yard_canvas.gd",
 	"res://scenes/workbench/settings_dialog.gd",
-	"res://scenes/main/main.gd",
-	"res://scenes/viewer/trace_viewer.gd",
+	"res://scenes/workbench/ai_panel.gd",
+	"res://scenes/workbench/replay_panel.gd",
 ]
 
 ## 允许写字面色文件（逐个有理由）：

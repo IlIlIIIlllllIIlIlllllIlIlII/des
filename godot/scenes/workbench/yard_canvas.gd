@@ -112,7 +112,20 @@ func _ready() -> void:
 
 # ------------------------------------------------------------------ 图层
 
-## 加一层世界图层。`z` 用本文件顶上的 `Z_*` 常量 —— 传字面数字等于把"谁盖谁"藏起来。
+## 把一个**调用方自己造好的**图层挂上去。
+##
+## 为什么要有这个（而不是都走 `add_layer()`）：`add_layer()` 造的是普通 `Node2D`，
+## 而有些图层是**带类型的自绘节点**（回放的 `RailLayer` / `StationLayer` / `MoverLayer`）——
+## 拿普通 Node2D 去 `as RailLayer` 会得到 null，然后 `set_data()` 报
+## "Nonexistent function in base Nil"，而那句话完全看不出真正的原因。
+## **画布不需要知道那些类型**：谁造的谁知道，画布只负责"挂上去、给个 z"。
+func add_layer_node(n: Node2D, z: int) -> Node2D:
+	n.z_index = z
+	world.add_child(n)
+	return n
+
+
+## 加一层世界图层（画布负责造）。`z` 用本文件顶上的 `Z_*` 常量 —— 字面数字等于把"谁盖谁"藏起来。
 func add_layer(layer_name: String, z: int) -> Node2D:
 	var n := Node2D.new()
 	n.name = layer_name

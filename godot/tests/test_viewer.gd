@@ -1,33 +1,46 @@
 extends SceneTree
-## 回放场景冒烟：实例化 TraceViewer → 自动载入样例 trace/layout → 能 seek/播放不崩，
+## 回放冒烟：**从工作台进模式三** → 载入样例 trace/layout → 能 seek/播放不崩，
 ## 数据齐（轨道图、资源分组、占用格、移动体沿轨定位）。
+##
+## ⚠ 入口变了（`PLAN_ui.md` 第 4 批）：回放不再是独立场景，
+## 而是工作台的**模式三** —— 所以这里实例化工作台、切进去、再拿它那块面板。
+## **下面那些断言一条没动** —— 它们验的是算法（一片梁只画一份、台车始终在轨上、
+## 龙门吊不斜着走），跟面板挂在哪儿无关。
 
-const TRACE := "res://../results/raceway_demo/trace.json"
+const WB := "res://scenes/workbench/Workbench.tscn"
+## 用**方案自己的那份**布局 —— 这样"默认选哪份 trace"会命中 `results/raceway_demo/`，
+## 而不是靠运气去撞某个最新的暂存目录
+const FIXTURE := "res://../config/raceway_demo/layout.json"
 
 var _fails: PackedStringArray = []
 
 
 func _initialize() -> void:
-	if not FileAccess.file_exists(TRACE):
-		printerr("（没有 results/raceway_demo/trace.json，跳过；先跑一次样例）")
-		printerr("VIEWER SKIP")
-		quit(0)
-		return
-	var ps: PackedScene = load("res://scenes/viewer/TraceViewer.tscn") as PackedScene
-	if ps == null:
-		printerr("VIEWER FAIL: TraceViewer.tscn 加载失败")
-		quit(1)
-		return
-	var v := ps.instantiate() as Node
-	if v.get_script() == null:
-		printerr("VIEWER FAIL: trace_viewer.gd 未挂载（解析错误）")
-		quit(1)
-		return
-	root.add_child(v)
-	for i in 4:
+	var wb := (load(WB) as PackedScene).instantiate()
+	root.add_child(wb)
+	for i in 3:
 		await process_frame
+	# 模式三要"**有 trace 才进得去**"。这条负例没法在这里验 ——
+	# 那要求机器上一份 `results/*/trace.json` 都没有，而本仓库的样例就在那儿。
+	# 所以只验正面：有 trace 时它得能进（下面那串断言全建立在这之上）。
+	var can: Dictionary = wb.call("can_enter_mode", WorkbenchMode.M.REPLAY)
+	if not bool(can["ok"]):
+		printerr("VIEWER FAIL
+- 有 results/ 里的 trace，模式三却没进去：%s" % str(can["reason"]))
+		quit(1)
+		return
+	# 拿一份场地 + 让它去找 results/ 里最新那份 trace
+	wb.call("_apply_layout", LayoutIO.load(FIXTURE), "")
+	await process_frame
+	wb.call("set_mode", WorkbenchMode.M.REPLAY)
+	await process_frame
+	var v: Node = wb.get("_replay")
+	if v == null:
+		printerr("VIEWER FAIL: 拿不到回放面板")
+		quit(1)
+		return
 
-	_expect(v.get("_doc") != null, "自动载入 trace")
+	_expect(v.get("_doc") != null, "从 results/ 里捡到一份 trace")
 	_expect(v.get("_rc") != null, "回放控制器已建")
 	_expect(v.get("_layout") != null, "自动载入 layout")
 	var rp: RailPath = v.get("_rp")
@@ -295,7 +308,8 @@ func _initialize() -> void:
 	await process_frame
 	_expect(rc.at_end(), "seek 到末尾 at_end()")
 
-	v.queue_free()
+	# 面板是工作台的子节点，别单独 free（那会留下野引用）
+	wb.queue_free()
 	await process_frame
 	if _fails.is_empty():
 		printerr("VIEWER OK")

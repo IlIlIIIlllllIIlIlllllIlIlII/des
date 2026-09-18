@@ -660,6 +660,13 @@ func _on_parse(res: Dictionary) -> void:
 func _on_trial(res: Dictionary) -> void:
 	var out_dir := _out_dir()
 	var trace_path := out_dir.path_join("trace.json")
+	# **把这次用的布局拷到 trace 旁边** —— 让每份 trace **自带它那一版场地**。
+	# 回放要靠它回答"我现在画的是哪一版"；没有它就只能去猜
+	# （猜内存里那个活动对象的话，用户在模式一拖一下台座，
+	#  回放会在**旧轨道上跑新位置的车**，而且不报任何错）。
+	var staged_layout := str(_staged_paths().get("layout", ""))
+	if staged_layout != "" and FileAccess.file_exists(staged_layout):
+		DirAccess.copy_absolute(staged_layout, out_dir.path_join("layout.json"))
 	var r := ParseGate.check_trial(res, out_dir, trace_path)
 	trial["ok"] = bool(r["ok"])
 	trial["makespan"] = float(r["makespan"])          # **小时**（报告里写的是天，已换算）
