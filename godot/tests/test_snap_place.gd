@@ -9,9 +9,15 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# 这份测试要的是**示例场地**（有 `pallet_line` 那条轨、上面还预先摆了几个资源）。
+	# 从前它靠"启动会自动造一份默认场地" —— 那个默认值已经去掉了
+	# （`PLAN_ui.md` §7「启动时给什么场地」，启动给的是**空场地**），所以这里**显式**载入。
+	# 顺带这也是更好的写法：测试不该依赖一个没写明的默认值。
+	editor.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
+	await process_frame
 	var layout: YardLayout = editor.get("_layout")
 
-	# 注意：默认布局上 form@0m / pallet1@15m / cure@30m 已各有 1 个，
+	# 注意：示例场地上 form@0m / pallet1@15m / cure@30m 已各有 1 个，
 	# 且资源之间不允许重叠（移动台座×模板/养护棚例外），所以落点要挑空位。
 	# 1) 模板放在 pallet_line（绿轨）上、与已有资源不重叠处 → 应吸附
 	var before := layout.stations.size()

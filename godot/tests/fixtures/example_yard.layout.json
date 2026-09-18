@@ -1,0 +1,130 @@
+{
+	"demand": [
+		{
+			"beam_type": "B32",
+			"install_h": 960.0,
+			"qty": 3,
+			"release_time": 0.0
+		}
+	],
+	"name": "example_yard",
+	"process_brief": "",
+	"rails": [
+		{
+			"ends": [
+				[
+					120.0,
+					320.0
+				],
+				[
+					820.0,
+					320.0
+				]
+			],
+			"gauge_m": 1.0,
+			"id": "pallet_line",
+			"kind": "pallet"
+		},
+		{
+			"ends": [
+				[
+					120.0,
+					140.0
+				],
+				[
+					820.0,
+					140.0
+				]
+			],
+			"gauge_m": 3.0,
+			"id": "gantry_line",
+			"kind": "gantry"
+		}
+	],
+	"stations": [
+		{
+			"id": "form",
+			"label": "模板",
+			"offset_m": 0.0,
+			"plan_d_m": 5.0,
+			"plan_w_m": 6.0,
+			"rail": "pallet_line",
+			"type": "form"
+		},
+		{
+			"id": "cure",
+			"label": "养护棚",
+			"offset_m": 30.0,
+			"plan_d_m": 10.0,
+			"plan_w_m": 24.0,
+			"rail": "pallet_line",
+			"type": "cure"
+		},
+		{
+			"id": "pallet1",
+			"label": "1#台座",
+			"offset_m": 15.0,
+			"plan_d_m": 3.0,
+			"plan_w_m": 12.0,
+			"rail": "pallet_line",
+			"type": "pallet"
+		},
+		{
+			"id": "gantry1",
+			"label": "龙门吊",
+			"offset_m": 45.0,
+			"params": {
+				"speed_mps": 0.5
+			},
+			"plan_d_m": 4.0,
+			"plan_w_m": 3.0,
+			"rail": "gantry_line",
+			"type": "mover"
+		},
+		{
+			"id": "jigs",
+			"label": "胎架",
+			"plan_d_m": 6.0,
+			"plan_w_m": 8.0,
+			"pos_px": [
+				140.0,
+				460.0
+			],
+			"type": "jigs"
+		},
+		{
+			"id": "rebar",
+			"label": "钢筋加工",
+			"plan_d_m": 10.0,
+			"plan_w_m": 16.0,
+			"pos_px": [
+				360.0,
+				460.0
+			],
+			"type": "rebar"
+		},
+		{
+			"id": "storage",
+			"label": "存梁台座",
+			"plan_d_m": 2.59999990463257,
+			"plan_w_m": 12.0,
+			"pos_px": [
+				640.0,
+				460.0
+			],
+			"type": "storage"
+		},
+		{
+			"id": "truck",
+			"label": "装车台",
+			"plan_d_m": 5.0,
+			"plan_w_m": 8.0,
+			"pos_px": [
+				820.0,
+				460.0
+			],
+			"type": "truck"
+		}
+	],
+	"version": 2
+}

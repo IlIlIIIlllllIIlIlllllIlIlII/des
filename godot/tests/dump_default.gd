@@ -1,5 +1,9 @@
 extends SceneTree
-## 临时调试：打印默认布局各站（rail/offset/pos_px/label）。
+## 临时调试：打印**夹具场地**各站（rail/offset/pos_px/label）。
+##
+## ⚠ 从前打的是"编辑器默认布局" —— 启动不再静默造场地了
+## （`PLAN_ui.md` §7「启动时给什么场地」），所以这里**显式载入夹具**，
+## 否则打出来的是一份空场地。
 
 
 func _initialize() -> void:
@@ -11,6 +15,8 @@ func _initialize() -> void:
 	var inst := ps.instantiate() as Node
 	root.add_child(inst)
 	await process_frame
+	await process_frame
+	inst.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
 	await process_frame
 	var layout: YardLayout = inst.get("_layout")
 	for s in layout.stations:

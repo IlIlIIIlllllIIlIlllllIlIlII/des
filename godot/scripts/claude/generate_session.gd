@@ -333,7 +333,9 @@ func _send(pending: String, content: String, said_kind: String, said_text: Strin
 		"effort": str(cfg.get("effort", ProviderPresets.DEFAULT_EFFORT)),
 		"thinking": bool(cfg.get("thinking", false)),
 	}
-	var job := ChatJob.new(client, req, float(cfg.get("timeout_s", ChatJob.DEFAULT_TIMEOUT_S)))
+	# 代理从 `cfg` 一路传进去（从前 `KeyStore.proxy` 是个死字段，见 `TODO.md` §23.5 第 4 条）
+	var job := ChatJob.new(client, req, float(cfg.get("timeout_s", ChatJob.DEFAULT_TIMEOUT_S)),
+		str(cfg.get("proxy", "")))
 	job.start()
 	_job = job
 	_job_kind = "chat"

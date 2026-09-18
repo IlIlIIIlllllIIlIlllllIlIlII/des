@@ -1,5 +1,10 @@
 extends SceneTree
-## v3 轨道优先：编辑器默认布局 = 两条直线轨 → 折返闭环推导 + 台车池 + 配置校验。
+## v3 轨道优先：**示例场地** = 两条直线轨 → 折返闭环推导 + 台车池 + 配置校验。
+##
+## ⚠ 从前这里写的是"编辑器**默认**布局" —— 那个默认值已经去掉了
+## （`PLAN_ui.md` §7「启动时给什么场地」：启动给的是**空场地**，不再静默造一份例子）。
+## 所以改成**显式载入夹具** `tests/fixtures/example_yard.layout.json`。
+## 顺带这也是更好的写法：测试不该依赖没写明的默认值。
 
 var _fails: PackedStringArray = []
 
@@ -9,9 +14,14 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	editor.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
+	await process_frame
 
 	var layout: YardLayout = editor.get("_layout")
-	_expect(layout.rails.size() == 2, "默认布局有 2 条直线轨，实际 %d" % layout.rails.size())
+	# 先确认载入真的生效了 —— 否则下面那些 `== 2` 会以"全都是 0"的方式一起红，
+	# 看不出是哪一步坏的
+	_expect(layout.rails.size() > 0, "示例场地该有直线轨（实际 %d 条）—— 载入没生效？" % layout.rails.size())
+	_expect(layout.rails.size() == 2, "示例场地有 2 条直线轨，实际 %d" % layout.rails.size())
 	_expect(layout.tracks.size() == 2, "由轨推导 2 条折返闭环，实际 %d" % layout.tracks.size())
 	# 单线独占：默认台车线只有 1 台移动台座 → 池 = 1
 	_expect((layout.mover_pools.get("pallet", []) as Array).size() == 1, "台车池 = 1")

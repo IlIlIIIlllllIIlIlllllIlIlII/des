@@ -28,6 +28,32 @@ func _initialize() -> void:
 		return
 	_expect(int(wb.get("_mode")) == WorkbenchMode.M.EDIT, "启动该是模式一")
 
+	# 浮层化之后，画布是**锚定铺满**的（不再是 HBoxContainer 给的尺寸）——
+	# 那就得确认它真的被撑开了：尺寸一旦不对，SubViewport 会停在 16×16，
+	# **画布上什么都看不见**（网格、场地、资源全没有），而且不报错。
+	var cv := wb.get("_canvas") as Control
+	var chain := ""
+	var n: Node = cv
+	while n != null:
+		chain += "%s%s=%s " % [n.name, str(n.get_class()), str((n as Control).size) if n is Control else "-"]
+		n = n.get_parent()
+	_expect(cv != null and cv.size.x > 100.0 and cv.size.y > 100.0,
+		"画布该被撑开（实得 %s）—— 0 或很小的话 SubViewport 只有 16×16，画布上什么都看不见。链：%s"
+		% [(str(cv.size) if cv != null else "null"), chain])
+	var vp_size: Vector2i = (cv.get("viewport") as SubViewport).size
+	_expect(vp_size.x > 100 and vp_size.y > 100,
+		"SubViewport 该跟着画布大小（实得 %s）—— 它太小的话画布是空的" % str(vp_size))
+
+	# 空态提示：启动是**空场地**，所以它该显出来，而且**该占满一大片**。
+	# 太窄的话 autowrap 会把那句长话折成一列、贴在左上角（实测就是这个样子）——
+	# 而那看起来像"界面坏了"，不像"一句提示"。
+	var hint := wb.get("_empty_hint") as Label
+	_expect(hint != null and hint.visible, "空场地时该显示空态提示")
+	if hint != null:
+		_expect(hint.size.x > 600.0 and hint.size.y > 200.0,
+			"空态提示该占满一大片（实得 %s）—— 太窄会把长句折成一列、贴在左边"
+			% str(hint.size))
+
 	# ── 正向对照（编辑态）：左键按下必须能进"铺轨"那条分支 ──────────
 	_expect(_left_press_arms_rail_preview(wb),
 		"编辑态：铺轨中按左键该让预览线亮起（这是后面'冻住了'那条的对照，两侧缺一不可）")
@@ -37,9 +63,19 @@ func _initialize() -> void:
 	cam.position = Vector2(1234, 567)
 	cam.zoom = Vector2(0.37, 0.37)
 
+	# **浮层化的验收**：切模式不许改画布矩形**一个像素**。
+	# 第 2a 批时左右栏还是 `HBoxContainer` 的兄弟 —— 一收起左栏画布就变宽、视野跟着跳。
+	# 现在它们是浮层，画布铺满整个 stage，所以矩形与面板显隐**无关**。
+	var rect_edit := (wb.get("_canvas_rect") as Control).get_global_rect()
+
 	# ── 切到模式二 ─────────────────────────────────────────────
 	_expect(bool(wb.call("set_mode", WorkbenchMode.M.AI)), "该能切到模式二")
+	await process_frame   # 让容器重新排一次 —— 要验的正是"排完还是老样子"
 	_expect(int(wb.get("_mode")) == WorkbenchMode.M.AI, "模式该变成模式二")
+	var rect_ai := (wb.get("_canvas_rect") as Control).get_global_rect()
+	_expect(rect_edit == rect_ai,
+		"**切模式不许改画布矩形**（浮层化的全部意义）—— 实得 %s → %s"
+		% [str(rect_edit), str(rect_ai)])
 	_expect(not bool(wb.get("_canvas").call("is_editable")), "模式二画布必须不可编辑")
 
 	var cam2: Camera2D = wb.get("_camera")
@@ -86,6 +122,10 @@ func _initialize() -> void:
 	cam3.position = Vector2(-321, 654)
 	cam3.zoom = Vector2(1.75, 1.75)
 	_expect(bool(wb.call("set_mode", WorkbenchMode.M.EDIT)), "该切得回模式一")
+	await process_frame
+	var rect_back := (wb.get("_canvas_rect") as Control).get_global_rect()
+	_expect(rect_back == rect_edit,
+		"切回模式一，画布矩形该还是原来那个 —— 实得 %s → %s" % [str(rect_edit), str(rect_back)])
 	_expect(bool(wb.get("_canvas").call("is_editable")), "切回模式一后画布该可编辑")
 	var cam4: Camera2D = wb.get("_camera")
 	_expect(cam4.position == Vector2(-321, 654) and cam4.zoom == Vector2(1.75, 1.75),

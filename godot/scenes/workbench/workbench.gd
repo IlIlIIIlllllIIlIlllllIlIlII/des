@@ -29,11 +29,22 @@ var _layout: YardLayout = null
 var _mode: int = WorkbenchMode.M.EDIT
 ## 交给模式的那点画布能力（见 `WorkbenchMode.CanvasSession` 的注释）。
 var _session: WorkbenchMode.CanvasSession = null
-## 只在编辑态可见的控件（顶栏那一排改布局的按钮）。**非编辑态整排收起** ——
+## 只在编辑态可见的控件（顶栏那一排改布局的按钮 + 左侧模板栏）。**非编辑态整排收起** ——
 ## `_on_gen_ring` / `_on_auto_xfer` 点一下就能把硬约束改掉，
 ## 而它们**不是画布输入**，画布那道门闸拦不住（`PLAN_ui.md` §7 第 4 条）。
+##
+## **收起它们不改画布矩形** —— 它们全是浮层（见 `_build_ui` 里那个 `stage`）。
 var _edit_only: Array[Control] = []
+## 左栏模板面板（浮层）。
+var _left_panel: Control = null
+## 空场地时画布上那句话。**只在编辑态 + 空场地时显示**（见 `_update_empty_hint()`）。
+var _empty_hint: Label = null
+## 顶栏那一层（浮层）。它的高度会变，而**变的是面板的顶边，不是画布**。
+var _top_bar: Control = null
+## 设置对话框。懒建一次、留着复用 —— 它是**模态**的，画布在下面一直活着。
+var _settings: SettingsDialog = null
 ## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉（第 3 批做真内容，现在只是占位面板）。
+## **两块都是浮层** —— 换来换去画布矩形纹丝不动。
 var _right_tabs: TabContainer = null
 var _ai_panel: Control = null
 ## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
@@ -143,7 +154,22 @@ func _ready() -> void:
 	if AppState.current_layout != null:
 		_layout = AppState.current_layout
 	else:
-		_layout = _make_default_layout()
+		# **启动不静默造场地**（`PLAN_ui.md` §7「启动时给什么场地」）。
+		#
+		# 从前这里调 `_make_default_layout()`，它造的是**一个完整指定的场地** ——
+		# 2 条轨 + 8 个站 + 一行需求，`name = "my_yard"`。它被用了、却从没被选过：
+		#   · 看起来像"你的场地"，其实是一份硬编码的例子；
+		#   · 那个名字经 `AppState.set_layout()` 变成 `scenario_name`，
+		#     **悄悄决定了配置存到哪个目录**（实测：用户点一次「保存布局」，
+		#     磁盘上就冒出 `config/my_yard/layout.json`）；
+		#   · 自带一行需求 —— 那是用户没写过的数字，而需求**直接进 `demand.toml`**；
+		#   · **盖住了空态**：永远看不到"这里什么都没有、从左边拖一个开始"。
+		# 现在默认给**空场地**，画布上给一句空态提示，顶栏给「新建空场地 / 载入布局…」。
+		# （那份硬编码的例子**已经从生产代码里删掉了** —— 用户 2026-09-18 定的：
+		#  它本来的价值只剩"给测试一份小场地"，而那件事该由 `tests/fixtures/` 承担，
+		#  不该让一份例子借着"启动默认值"溜进用户手里。见
+		#  `tests/fixtures/example_yard.layout.json`。）
+		_layout = _make_empty_layout()
 	_refresh_from_layout()
 	_fit_view()   # 首屏也要看得见全部（AppState 里带着的布局可能是几百米的场地）
 	# 基线指纹：这一刻的布局算"已存盘/已载入"。
@@ -151,6 +177,18 @@ func _ready() -> void:
 	# 但基线必须在布局就位之后再取。
 	_saved_fingerprint = _fingerprint()
 	_apply_mode()
+
+
+## **一份空场地** —— 启动的默认。
+##
+## **不给名字**，这是有意的：`YardLayout.new()` 的**类默认名**是 `"my_yard"`
+## （`yard_layout.gd:15`），而那个名字会经 `AppState.set_layout()` 变成 `scenario_name`、
+## 再决定落盘目录。一份用户还没选过的场地**不该悄悄占住一个目录**。
+## 名字留空时 `set_layout()` 里那句 `if layout.name != ""` 就不会写 `scenario_name`。
+func _make_empty_layout() -> YardLayout:
+	var l := YardLayout.new()
+	l.name = ""
+	return l
 
 
 # ==================================================================
@@ -232,6 +270,17 @@ func _apply_mode() -> void:
 	# 非编辑态收起左面板时要清掉模板拖拽，否则松手还会落一个资源到画布上
 	if not editing:
 		_template_drag = {}
+	_update_empty_hint()
+
+
+## 空态提示的显隐：**空场地 + 编辑态**两个条件都满足才显示。
+## 模式二在空场地时会自己说"发不出去"（第 3 批），两句话都在会打架；
+## 而且那句"从左边的资源模板拖一个"在模式二里也没意义 —— 左栏那时是收起的。
+func _update_empty_hint() -> void:
+	if _empty_hint == null:
+		return
+	_empty_hint.visible = _layout != null and _layout.stations.is_empty() \
+		and _mode == WorkbenchMode.M.EDIT
 
 
 ## 把"进行中的手势"清干净。切模式时不清，回来那句 `_drag_exceeded()` 会对着过期节点跑。
@@ -295,37 +344,6 @@ func is_dirty() -> bool:
 	if _layout == null:
 		return false
 	return _fingerprint() != _saved_fingerprint
-
-
-func _make_default_layout() -> YardLayout:
-	var l := YardLayout.new()
-	l.name = "my_yard"
-	# 比例尺由 YardLayout.SCALE_M_PER_PX 定死（12 px/米），这里不用也不能再设。
-	# 两条真实直线轨道（轨道优先）：台车正线 + 龙门吊轨。700px ÷ 12px/米 ≈ 58.3m
-	l.rails = [
-		{"id": "pallet_line", "kind": "pallet", "gauge_m": 1.0, "ends": [[120.0, 320.0], [820.0, 320.0]]},
-		{"id": "gantry_line", "kind": "gantry", "gauge_m": 3.0, "ends": [[120.0, 140.0], [820.0, 140.0]]},
-	]
-	_add_rail_station(l, "form", "form", "pallet_line", 0.0, "模板")
-	_add_rail_station(l, "cure", "cure", "pallet_line", 30.0, "养护棚")
-	# 单线独占：一条正向轨道只能有 1 台移动台座（5 线 = 5 条轨，各挂 1 台）
-	_add_rail_station(l, "pallet1", "pallet", "pallet_line", 15.0, "1#台座")
-	# 龙门吊轨：只挂龙门吊；其余资源场内自由/矩阵布置（gantry 轨道上不得挂载其它）
-	_add_rail_station(l, "gantry1", "mover", "gantry_line", 45.0, "龙门吊", {"speed_mps": 0.5})
-	# 场内自由布置（不挂任何轨道）。摆在台车线**下方**并与轨道资源拉开：
-	# 资源之间不允许重叠（见 _overlap_pairs），默认布局自身必须是干净的。
-	_add_free(l, "jigs", "jigs", Vector2(140, 460), "胎架")
-	_add_free(l, "rebar", "rebar", Vector2(360, 460), "钢筋加工")
-	_add_free(l, "storage", "storage", Vector2(640, 460), "存梁台座")
-	_add_free(l, "truck", "truck", Vector2(820, 460), "装车台")
-	# 默认需求
-	var dr := DemandRow.new()
-	dr.beam_type = "B32"
-	dr.qty = 3
-	dr.install_h = 960.0
-	l.demand.append(dr)
-	GeneratorUtil.build_tracks_from_rails(l)
-	return l
 
 
 func _add_rail_station(l: YardLayout, id: String, type: String, rail: String,
@@ -462,19 +480,65 @@ func _rebuild_tracks() -> void:
 # UI 构建
 # ---------------------------------------------------------------------------
 
-func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.add_theme_constant_override("separation", 6)
-	add_child(root)
+## 把 `c` 摆到父节点的某个矩形上。**先设锚点、再手工给四个 offset。**
+##
+## ⚠ **不能只用 `set_anchors_preset(preset)`** —— 那个默认会
+## "**重算 offset 以保持当前矩形**"，而这里调用时控件尺寸还是它自己的
+## `custom_minimum_size`、父节点也还没排版（尺寸 0），算出来的 offset 是死的，
+## **之后再也不跟着父节点走**。
+##
+## 实测栽过三次，**每次都不报错**：
+##   · 提示条 —— 整条画在屏幕外（`tests/test_toast_visible.gd` 钉着）；
+##   · 浮层化后的画布 —— 卡在 `custom_minimum_size` 的 `(500, 0)`，
+##     SubViewport 跟着只有 16px 高，**画布上什么都看不见**；
+##   · 空态提示 —— 长句被 autowrap 折成一列、贴在左上角。
+##
+## 收成一个函数，是因为"记得每次都补 offset"这件事迟早会忘 —— 忘了就是一次静默的空白。
+static func _anchor_rect(c: Control, preset: int, l: float, t: float, r: float, b: float) -> void:
+	c.set_anchors_preset(preset, true)   # true = 只设锚点，别动 offset
+	c.offset_left = l
+	c.offset_top = t
+	c.offset_right = r
+	c.offset_bottom = b
 
-	# 顶部工具栏：用 HFlowContainer 而不是 HBoxContainer ——
-	# 控件总宽会顶满 1600 逻辑宽度（窗口 aspect=expand，窗口变窄逻辑宽度也变小），
-	# HBox 不会换行，右边的按钮会被切出可视区。Flow 会自动折行，保证都点得到。
+
+func _build_ui() -> void:
+	# 根：**普通 Control，不是 VBoxContainer**。
+	#
+	# 为什么：VBox 里"工具栏在上、画布在下"，而**工具栏的高度是会变的** ——
+	# 非编辑态收起那一排改布局的按钮，`HFlowContainer` 少折一行，工具栏从 72 掉到 36，
+	# 下面的画布就跟着变高。实测就是这个数：画布矩形 `(0,72,1600,1528)` → `(0,36,1600,1564)`。
+	# 也就是说**"画布矩形不变"只做到了一半** —— 面板浮起来了，工具栏还没。
+	#
+	# 现在画布铺满根节点（`stage`，FULL_RECT），工具栏也是浮层（最后一个孩子，画在最上面）。
+	# 于是画布的矩形与**别的任何控件怎么变**彻底无关。面板顶边跟着工具栏走，
+	# 但那变的是**面板**，不是画布 —— 见 `_sync_panel_tops()`。
+	var root := Control.new()
+	add_child(root)
+	_anchor_rect(root, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
+
+	# 画布的家：铺满。**第一个孩子** → 在最底下，上面浮着工具栏和左右栏。
+	var stage := Control.new()
+	stage.name = "CanvasStage"
+	root.add_child(stage)
+	_anchor_rect(stage, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
+
+	# 顶部工具栏：**浮层**。包一层 PanelContainer 给它个底，
+	# 否则画布会从按钮的缝隙里透出来。
+	#
+	# 里面用 HFlowContainer 而不是 HBoxContainer —— 控件总宽会顶满 1600 逻辑宽度
+	# （窗口 aspect=expand，窗口变窄逻辑宽度也变小），HBox 不会换行，右边的按钮会被
+	# 切出可视区。Flow 会自动折行，保证都点得到。
+	var bar := PanelContainer.new()
+	bar.name = "TopBar"
+	root.add_child(bar)
+	_anchor_rect(bar, Control.PRESET_TOP_WIDE, 0, 0, 0, 0)
+	bar.resized.connect(_sync_panel_tops)
 	var toolbar := HFlowContainer.new()
 	toolbar.add_theme_constant_override("h_separation", 8)
 	toolbar.add_theme_constant_override("v_separation", 6)
-	root.add_child(toolbar)
+	bar.add_child(toolbar)
+	_top_bar = bar
 	toolbar.add_child(_make_button("◀ 主菜单", _on_main_menu))
 	_scenario_label = Label.new()
 	_scenario_label.text = "方案：—"
@@ -530,23 +594,48 @@ func _build_ui() -> void:
 	_add_edit_only(toolbar, _matrix_btn)
 	_add_edit_only(toolbar, _make_button("自动横移成环", _on_auto_xfer))
 	_mode_lbl = Label.new()
-	_mode_lbl.add_theme_font_size_override("font_size", 13)
+	_mode_lbl.add_theme_font_size_override("font_size", UiStyle.FONT_TOOL)
 	_add_edit_only(toolbar, _mode_lbl)
+	# 「开哪一份场地」的三个入口。**启动不再静默造场地**，所以这三个是必需的
+	# （`PLAN_ui.md` §7「启动时给什么场地」）：
+	# 新建 / 载入文件。"载入示例场地"那个按钮**没有做** —— 用户 2026-09-18 定：不需要。
+	_add_edit_only(toolbar, _make_button("新建空场地", _on_new_empty))
+	_add_edit_only(toolbar, _make_button("载入布局…", _on_load))
 	_add_edit_only(toolbar, _make_button("保存布局", _on_save))
-	_add_edit_only(toolbar, _make_button("载入布局", _on_load))
 	# 「AI 对话生成配置 ▶」那个按钮去掉了 —— 模式切换里已经有「工艺配置」。
 	toolbar.add_child(_make_button("设置", _on_settings))
 
-	# 中段：左模板 + 画布 + 右属性
-	var mid := HBoxContainer.new()
-	mid.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	mid.add_theme_constant_override("separation", 6)
-	root.add_child(mid)
+	# 画布**先加**，铺满整个舞台（`stage` 在函数开头就建好了）。
+	#
+	# ⚠ **必须 `_anchor_rect()`，不能只 `set_anchors_preset()`** —— 见那个函数的注释。
+	# 只设 preset 的话画布会卡在自己的 `custom_minimum_size`（500×0），
+	# SubViewport 跟着只有 16px 高，**画布上什么都看不见且不报错**。
+	#
+	# 左右栏是**浮在画布上面的浮层**，不是它的兄弟 —— 用户要的
+	# "左侧收起 / 右侧抽屉滑出 / 底部悬浮"**本身就是浮层语义**（`PLAN_ui.md` §4 D2）。
+	# 从前那样（`HBoxContainer` + `custom_minimum_size`）下**任何面板显隐都会改画布矩形**：
+	# 收起左栏画布就变宽、切模式视野跟着跳。
+	_canvas = YardCanvas.new()
+	stage.add_child(_canvas)
+	_anchor_rect(_canvas, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
+	_canvas_host = stage   # 画布唯一的家；切模式只改可见性，绝不碰这里
+	_canvas_rect = _canvas.canvas_rect
+	_vp = _canvas.viewport
+	_world = _canvas.world
+	_camera = _canvas.camera
+	_grid_layer = _canvas.grid_layer
+	_track_layer = _canvas.track_layer
+	_overlay = _canvas.overlay
+	# 覆盖层的接线**留在本文件** —— "点一下该干什么"是编辑器的知识，不是画布的知识
+	_overlay.gui_input.connect(_on_canvas_input)
 
-	# 左侧模板面板
+	# 左侧模板面板：**浮层**（贴左、通高）。后加 → 画在画布上面、也先拿到鼠标。
 	var palette := PanelContainer.new()
+	stage.add_child(palette)
+	_anchor_rect(palette, Control.PRESET_LEFT_WIDE, 0, 0, 190.0, 0)
 	palette.custom_minimum_size = Vector2(190, 0)
-	mid.add_child(palette)
+	_left_panel = palette
+	_edit_only.append(palette)   # 非编辑态收起（但**画布矩形不受影响**，它就是为此浮起来的）
 	var pl := VBoxContainer.new()
 	pl.add_theme_constant_override("separation", 4)
 	palette.add_child(pl)
@@ -560,24 +649,9 @@ func _build_ui() -> void:
 台车跑道：铺「台车前进线」+「台车返回线」\n→ 点工具栏「自动横移成环」补横移轨\n\n\
 规则：资源不可重叠（拖动中会标红，松手回退）\n\
 例外：移动台座可从模板/养护棚上穿过去"
-	hint.add_theme_font_size_override("font_size", 11)
-	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
+	hint.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	hint.add_theme_color_override("font_color", UiStyle.MUTED)
 	pl.add_child(hint)
-
-	# 中央画布：视口 / 世界 / 相机 / 覆盖层**都在 `YardCanvas` 里了**（`PLAN_ui.md` 第 1 批）。
-	# 这里只做三件事：挂上去、取别名、把编辑器自己的图层与装饰补上。
-	_canvas = YardCanvas.new()
-	mid.add_child(_canvas)
-	_canvas_host = mid   # 画布唯一的家；切模式只改可见性，绝不碰这里
-	_canvas_rect = _canvas.canvas_rect
-	_vp = _canvas.viewport
-	_world = _canvas.world
-	_camera = _canvas.camera
-	_grid_layer = _canvas.grid_layer
-	_track_layer = _canvas.track_layer
-	_overlay = _canvas.overlay
-	# 覆盖层的接线**留在本文件** —— "点一下该干什么"是编辑器的知识，不是画布的知识
-	_overlay.gui_input.connect(_on_canvas_input)
 
 	# 编辑器自己的两层 + 三个编辑手势装饰。**它们不进画布**：回放不需要选中/幽灵/框选。
 	_rails_layer = _canvas.add_layer("Rails", YardCanvas.Z_RAILS)
@@ -597,13 +671,12 @@ func _build_ui() -> void:
 	_rail_preview.visible = false
 	_world.add_child(_rail_preview)
 
-	# 右侧属性/需求（Tab）
-	#
-	# **第 2a 批这里还是"两块面板互相显隐"** —— 切模式会改画布矩形。
-	# 浮层化（切模式时画布矩形一个像素都不变）是第 2b 批的事（`PLAN_ui.md` §4 D2）。
+	# 右侧属性/需求（Tab）：**浮层**（贴右、通高），跟左栏一个道理。
+	# 模式二把它换成 AI 抽屉 —— 两块都浮着，所以换来换去**画布矩形纹丝不动**。
 	_right_tabs = TabContainer.new()
+	stage.add_child(_right_tabs)
+	_anchor_rect(_right_tabs, Control.PRESET_RIGHT_WIDE, -300.0, 0, 0, 0)
 	_right_tabs.custom_minimum_size = Vector2(300, 0)
-	mid.add_child(_right_tabs)
 	_right_tabs.name = "RightTabs"
 	var right_tabs := _right_tabs
 	# 属性页
@@ -615,8 +688,8 @@ func _build_ui() -> void:
 	prop_page.add_child(_inspector_box)
 	var hint2 := Label.new()
 	hint2.text = "选中画布上的站点后在此编辑。"
-	hint2.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
-	hint2.add_theme_font_size_override("font_size", 12)
+	hint2.add_theme_color_override("font_color", UiStyle.MUTED)
+	hint2.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	prop_page.add_child(hint2)
 	# 需求页
 	var demand_scroll := ScrollContainer.new()
@@ -643,7 +716,42 @@ func _build_ui() -> void:
 	# 模式二的右栏。**第 2a 批只是占位** —— 它存在的理由是让"画布冻结"有一个
 	# **真能进**的模式可以验。真内容第 3 批做，要用的接口 `TODO.md` §24 已经留好了。
 	_ai_panel = _make_ai_placeholder()
-	mid.add_child(_ai_panel)
+	stage.add_child(_ai_panel)
+	_anchor_rect(_ai_panel, Control.PRESET_RIGHT_WIDE, -300.0, 0, 0, 0)
+
+	# **空态提示**：画布上一句话都不说的时候，得有人告诉用户下一步做什么。
+	# 从前这里永远被那份"默认场地"盖着，所以从来没做过空态 ——
+	# 用户永远看不到"这里什么都没有、从左边拖一个开始"（`PLAN_ui.md` §7）。
+	_empty_hint = Label.new()
+	_empty_hint.name = "EmptyHint"
+	_empty_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE   # 别挡住画布的鼠标
+	_empty_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_empty_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_empty_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_empty_hint.text = "这里还是一块空场地。\n\n" \
+		+ "从左边的资源模板拖一个到画布上开始摆；\n" \
+		+ "已经有一份布局的话，用顶栏的「载入布局…」打开。"
+	_empty_hint.add_theme_color_override("font_color", UiStyle.MUTED)
+	_empty_hint.visible = false
+	stage.add_child(_empty_hint)
+	# 留一圈边距：不然长句会被 autowrap 折成一列、贴在左上角
+	_anchor_rect(_empty_hint, Control.PRESET_FULL_RECT, 80, 80, -80, -80)
+
+	_sync_panel_tops()
+
+
+## 顶栏高度变了 → 把三块浮层的**顶边**跟着挪。
+##
+## **挪的是面板，不是画布。** 画布铺满 `stage`，与顶栏多高无关 ——
+## 这条分工就是"切模式画布矩形不变"能成立的全部原因：
+## 能让的东西全让到面板那边去，画布这边一步都不让。
+func _sync_panel_tops() -> void:
+	if _top_bar == null:
+		return
+	var h := _top_bar.size.y
+	for p in [_left_panel, _right_tabs, _ai_panel]:
+		if p != null:
+			(p as Control).offset_top = h
 
 
 ## 模式二的右栏占位。**别在这里写业务判断** —— 第 3 批的真内容要调 `GenerateSession`，
@@ -665,8 +773,8 @@ func _make_ai_placeholder() -> Control:
 		+ "此刻画布已经**冻结**：不能拖、不能选、Delete 无效，" \
 		+ "但滚轮缩放和中/右键拖动平移仍然可用。"
 	h.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	h.add_theme_font_size_override("font_size", 12)
-	h.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
+	h.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	h.add_theme_color_override("font_color", UiStyle.HINT)
 	v.add_child(h)
 	return p
 
@@ -947,6 +1055,7 @@ func _refresh_from_layout() -> void:
 	_rebuild_station_nodes()
 	_rebuild_demand_ui()
 	_brief_edit.text = _layout.process_brief
+	_update_empty_hint()
 	_ui_building = false
 
 
@@ -1893,7 +2002,34 @@ func _do_save(path: String) -> void:
 		_show_toast("保存失败：%d" % err)
 
 
+## 换一份布局的**唯一入口**：重建 + 刷界面 + 自适应视野 + **重置指纹基线**。
+##
+## 收成一个口子是有原因的：新建空场地 / 打开文件两处都要做这同一串事，
+## 各写一遍的话迟早有一处忘了重置基线 —— 于是"刚载入就显示成有未保存改动"，
+## 而那种错**不报错**，只是让人不敢关窗口。
+func _apply_layout(l: YardLayout, path: String) -> void:
+	_layout = l
+	_rebuild_tracks()
+	AppState.set_layout(_layout, path)
+	_refresh_from_layout()
+	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
+	_saved_fingerprint = _fingerprint()
+
+
+func _on_new_empty() -> void:
+	_guard_dirty("新建空场地", _do_new_empty)
+
+
+func _do_new_empty() -> void:
+	_apply_layout(_make_empty_layout(), "")
+	_show_toast("新建了空场地 —— 从左边的资源模板拖一个开始。")
+
+
 func _on_load() -> void:
+	_guard_dirty("载入另一份布局", _pick_layout_file)
+
+
+func _pick_layout_file() -> void:
 	var dlg := FileDialog.new()
 	dlg.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	dlg.access = FileDialog.ACCESS_FILESYSTEM
@@ -1908,14 +2044,7 @@ func _do_load(path: String) -> void:
 	if l == null:
 		_show_toast("载入失败（版本/格式不匹配）")
 		return
-	_layout = l
-	_rebuild_tracks()
-	AppState.set_layout(_layout, path)
-	_refresh_from_layout()
-	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
-	# 载入 = 新基线（刚载入的这份算"没有未保存改动"）。
-	# **放在 `_rebuild_tracks()` 之后** —— 派生量不进指纹，但顺序上先让布局稳定再取。
-	_saved_fingerprint = _fingerprint()
+	_apply_layout(l, path)
 	# 老文件带来的口径告警要**看得见**（如"一个站带 6 个容量被按 1 个处理"= 资源少 6 倍）。
 	# 只 push_warning 是没用的：那只进 Godot 控制台，跑起来的用户永远看不到。
 	if not _layout.load_warnings.is_empty():
@@ -1978,8 +2107,8 @@ func _rebuild_inspector() -> void:
 	# 把右侧面板的最小高度从 277 顶到 917，容器被撑到超出窗口、画布跟着重排，
 	# 表现是"点资源时整个画面瞬移一下"（且第二次点起才明显：上一代已有完整表单）。
 	_inspector_min_width(note)
-	note.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
-	note.add_theme_font_size_override("font_size", 12)
+	note.add_theme_color_override("font_color", UiStyle.MUTED)
+	note.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	_inspector_box.add_child(note)
 
 	var plan_row := VBoxContainer.new()
@@ -2030,8 +2159,8 @@ func _rebuild_inspector() -> void:
 	else:
 		var dep := Label.new()
 		dep.text = "依附轨道：%s" % sd.rail
-		dep.add_theme_font_size_override("font_size", 12)
-		dep.add_theme_color_override("font_color", Color(0.8, 0.82, 0.88))
+		dep.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+		dep.add_theme_color_override("font_color", UiStyle.TEXT)
 		_inspector_box.add_child(dep)
 		var off := SpinBox.new()
 		off.min_value = 0.0
@@ -2044,8 +2173,8 @@ func _rebuild_inspector() -> void:
 		var pmd := sd.pos_m(_layout.scale_m_per_px)
 		var ro := Label.new()
 		ro.text = "锚点：%.2f, %.2f m（由轨道派生，只读）" % [pmd.x, pmd.y]
-		ro.add_theme_font_size_override("font_size", 11)
-		ro.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
+		ro.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		ro.add_theme_color_override("font_color", UiStyle.MUTED)
 		_inspector_box.add_child(ro)
 		_insp_offset = off
 		_insp_anchor_ro = ro
@@ -2132,8 +2261,8 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 		_inspector_box.add_child(ec)
 		var xh := Label.new()
 		xh.text = "这两项由该端所有横移轨共享；点上方的「自动横移成环」可自动铺出横移轨。"
-		xh.add_theme_font_size_override("font_size", 11)
-		xh.add_theme_color_override("font_color", Color(0.6, 0.68, 0.8))
+		xh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		xh.add_theme_color_override("font_color", UiStyle.ACCENT)
 		xh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		_inspector_min_width(xh)   # 同上：没有最小宽度就会按零宽折行、虚报最小高度
 		_inspector_box.add_child(xh)
@@ -2183,7 +2312,7 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 
 	var hint := Label.new()
 	hint.text = "拖动轨道可整体移动，沿线站点跟随；"
-	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
+	hint.add_theme_color_override("font_color", UiStyle.MUTED)
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_inspector_min_width(hint)   # 同上：没有最小宽度就会按零宽折行、虚报最小高度
 	_inspector_box.add_child(hint)
@@ -2237,8 +2366,8 @@ func _delete_rail(rd: Dictionary) -> void:
 func _label(t: String) -> Label:
 	var l := Label.new()
 	l.text = t
-	l.add_theme_font_size_override("font_size", 12)
-	l.add_theme_color_override("font_color", Color(0.8, 0.82, 0.88))
+	l.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	l.add_theme_color_override("font_color", UiStyle.TEXT)
 	return l
 
 
@@ -2529,18 +2658,18 @@ func _on_rail_end_changed(v_m: float, rd: Dictionary, idx: int) -> void:
 func _build_multiselect_inspector() -> void:
 	var head := Label.new()
 	head.text = "已选中 %d 项" % _selection_count()
-	head.add_theme_font_size_override("font_size", 14)
-	head.add_theme_color_override("font_color", Color(0.92, 0.94, 1.0))
+	head.add_theme_font_size_override("font_size", UiStyle.FONT_HEAD)
+	head.add_theme_color_override("font_color", UiStyle.TITLE)
 	_inspector_box.add_child(head)
 	var detail := Label.new()
 	detail.text = "资源 %d 个 · 轨道 %d 条" % [_sel_defs.size(), _sel_rails.size()]
-	detail.add_theme_color_override("font_color", Color(0.72, 0.76, 0.84))
+	detail.add_theme_color_override("font_color", UiStyle.MUTED)
 	_inspector_box.add_child(detail)
 	var hint := Label.new()
 	hint.text = "拖动任一项 = 整组移动；按住 Ctrl 拖动 = 拖出一份副本；Delete 删除整组。Shift+点 可加选/减选。"
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_inspector_min_width(hint)   # 自动折行的 Label 不给最小宽度会虚报最小高度（撑爆面板）
-	hint.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
+	hint.add_theme_color_override("font_color", UiStyle.MUTED)
 	_inspector_box.add_child(hint)
 	var del := Button.new()
 	del.text = "删除选中（含依附站点）"
@@ -2613,24 +2742,36 @@ func _on_brief_changed() -> void:
 ## 回主菜单。**这是唯一会销毁本节点、因而真的会丢改动的出口** ——
 ## 切模式不会（布局在内存里，画布也不重建），所以"未保存改动"拦在这里、不拦模式切换。
 ## 拿一个不存在的风险去烦人，跟静默丢改动一样坏。
-func _on_main_menu() -> void:
+## 有未保存改动时**先问一句再执行** `then_call`。**不静默丢** —— 本仓库的老规矩在界面上的落地。
+##
+## 三处出口都要走它：**回主菜单 / 新建空场地 / 载入**（含示例与文件）——
+## 它们都会**整份换掉 `_layout`**，而画布上的改动没有别的去处。
+##
+## **切模式不走它**：切模式不丢东西（布局在内存里、画布也不重建），
+## 拿一个不存在的风险去烦人，跟静默丢改动一样坏。
+##
+## 用回调而不是 `await d.confirmed` —— 后者**是错的**：`confirmed` 不带参数，
+## `await` 会得到 null（而且 `:=` 还推不出类型，直接解析失败）。
+## 仓库里 `_pick_layout_file()` 用 `FileDialog` 也是这个回调式写法，跟着它。
+func _guard_dirty(what: String, then_call: Callable) -> void:
 	if not is_dirty():
-		_leave_to_menu()
+		then_call.call()
 		return
-	# 有未保存改动：**问一句再丢，不静默丢**（本仓库的老规矩在界面上的落地）。
-	#
-	# 用回调而不是 `await d.confirmed` —— 后者**是错的**：`confirmed` 不带参数，
-	# `await` 会得到 null（而且 `:=` 还推不出类型，直接解析失败）。
-	# 仓库里 `_on_load()` 用 `FileDialog` 也是这个回调式写法，跟着它。
 	var d := ConfirmationDialog.new()
 	d.title = "有未保存的布局改动"
-	d.dialog_text = "回主菜单会丢掉它们。\n（想留的话先点顶部的「保存布局」。）"
-	d.ok_button_text = "丢掉，回主菜单"
+	d.dialog_text = "%s会丢掉它们。\n（想留的话先点顶部的「保存布局」。）" % what
+	d.ok_button_text = "丢掉，%s" % what
 	d.cancel_button_text = "留下"
 	add_child(d)
-	d.confirmed.connect(_leave_to_menu)
+	d.confirmed.connect(func() -> void:
+		then_call.call()
+		d.queue_free())
 	d.canceled.connect(d.queue_free)
 	d.popup_centered()
+
+
+func _on_main_menu() -> void:
+	_guard_dirty("回主菜单", _leave_to_menu)
 
 
 func _leave_to_menu() -> void:
@@ -2638,8 +2779,17 @@ func _leave_to_menu() -> void:
 	AppState.request_mode("main")
 
 
+## 设置是**模态对话框**，不是一个页面 —— 所以画布在下面一直活着
+## （`PLAN_ui.md` §2 第 1 条）。从前那条 `AppState.request_mode("settings")` 不走了：
+## 它会让主菜单把工作台整个 `queue_free` 掉，回来时视角和没保存的改动全没。
 func _on_settings() -> void:
-	AppState.request_mode("settings")
+	if _settings == null or not is_instance_valid(_settings):
+		_settings = SettingsDialog.new()
+		add_child(_settings)
+		_settings.saved.connect(func() -> void:
+			_show_toast("设置已保存")
+			_settings.hide())
+	_settings.popup_centered()
 
 
 var _toast: Label = null

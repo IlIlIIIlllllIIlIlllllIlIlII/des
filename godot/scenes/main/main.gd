@@ -69,7 +69,7 @@ func _show_menu() -> void:
 
 	var sub := Label.new()
 	sub.text = "BeamYard DES · Godot 前端（后端：beamyard SimPy 仿真）"
-	sub.add_theme_color_override("font_color", Color(0.6, 0.6, 0.65))
+	sub.add_theme_color_override("font_color", UiStyle.MUTED)
 	root.add_child(sub)
 
 	root.add_child(HSeparator.new())
@@ -77,7 +77,7 @@ func _show_menu() -> void:
 	var hint := Label.new()
 	hint.text = HINT
 	hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	hint.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
+	hint.add_theme_color_override("font_color", UiStyle.HINT)
 	root.add_child(hint)
 
 	root.add_child(HSeparator.new())
@@ -92,7 +92,7 @@ func _show_menu() -> void:
 
 	var status := Label.new()
 	status.text = "仓库根：%s　|　当前方案：%s" % [Paths.repo_root(), AppState.scenario_name]
-	status.add_theme_color_override("font_color", Color(0.55, 0.55, 0.6))
+	status.add_theme_color_override("font_color", UiStyle.MUTED)
 	root.add_child(status)
 
 

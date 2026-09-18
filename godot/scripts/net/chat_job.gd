@@ -27,6 +27,10 @@ const STAGE_DONE := "done"
 var _client: ChatClient
 var _req: Dictionary
 var _timeout_ms: int
+## 代理串（`http://主机:端口`）。空 = 不走代理。
+## 从 `KeyStore.proxy` 一路传进来 —— **它从前是个死字段**（存得下、读得回、没人用），
+## 见 `TODO.md` §23.5 第 4 条。
+var _proxy := ""
 
 var _thread: Thread = null
 var _mutex: Mutex = Mutex.new()
@@ -39,10 +43,12 @@ var _started_ms := 0
 var _deadline_hit := false
 
 
-func _init(client: ChatClient, req: Dictionary, timeout_s: float = DEFAULT_TIMEOUT_S) -> void:
+func _init(client: ChatClient, req: Dictionary, timeout_s: float = DEFAULT_TIMEOUT_S,
+		proxy: String = "") -> void:
 	_client = client
 	_req = req
 	_timeout_ms = int(maxf(timeout_s, 1.0) * 1000.0)
+	_proxy = proxy.strip_edges()
 
 
 ## 开始跑。**必须在拿到对象后立刻调** —— 构造函数里开线程会让"对象还没赋给变量、
@@ -162,6 +168,18 @@ func _send() -> Dictionary:
 
 	_http = HTTPClient.new()
 	_set_stage(STAGE_CONNECTING)
+	# 代理**必须在 connect_to_host 之前**设好（`TODO.md` §23.5 第 4 条）。
+	#
+	# 从前 `KeyStore.proxy` 是个**死字段**：存得下、读得回、没有任何人用它 ——
+	# 于是用户填了代理**不生效、也不报错**，他会以为是自己网络或程序的 bug，
+	# 而真正原因是那个值被丢了。那比"压根没这个设置"更坏：没这个设置他会去查网络。
+	if _proxy != "":
+		var px := split_proxy(_proxy)
+		if px.is_empty():
+			return ChatClient.failure(0, ChatClient.ERR_CONNECT,
+				"代理地址看不懂：%s\n（要写成 http://主机:端口，例如 http://127.0.0.1:7890）" % _proxy)
+		_http.set_http_proxy(str(px["host"]), int(px["port"]))
+		_http.set_https_proxy(str(px["host"]), int(px["port"]))
 	var err := _http.connect_to_host(str(url["host"]), int(url["port"]), _tls(url))
 	if err != OK:
 		return ChatClient.failure(0, ChatClient.ERR_CONNECT, "连接请求发起失败（错误码 %d）" % err)
@@ -282,3 +300,26 @@ static func split_url(url: String) -> Dictionary:
 	if hostport == "":
 		return {}
 	return {"scheme": scheme, "host": hostport, "port": port, "path": path}
+
+
+## 代理串（`http://主机:端口`）→ `{host, port}`。**拆不动返回空**，由调用方**报出来**。
+##
+## 与 `split_url` 共用一份解析，但**端口必须显式写出来**：
+## `split_url` 在没写端口时会替你把 http 猜成 80、https 猜成 443 ——
+## 对端点那是合理的默认，对代理则是**把请求发到错的地方还当成功**。
+static func split_proxy(proxy: String) -> Dictionary:
+	var u := proxy.strip_edges()
+	var d := split_url(u)
+	if d.is_empty():
+		return {}
+	var after := u.find("//")
+	if after < 0:
+		return {}
+	var hostport := u.substr(after + 2)
+	var slash := hostport.find("/")
+	if slash >= 0:
+		hostport = hostport.substr(0, slash)
+	var colon := hostport.rfind(":")
+	if colon <= 0 or not hostport.substr(colon + 1).is_valid_int():
+		return {}                       # 没写端口 —— 不猜
+	return {"host": str(d["host"]), "port": int(d["port"])}

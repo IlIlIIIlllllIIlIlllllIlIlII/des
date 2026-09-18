@@ -9,6 +9,11 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# 这份测试要的是**示例场地**（有 `pallet_line` 那条轨、上面预置了 `pallet1`）。
+	# 从前它靠"启动会自动造一份默认场地" —— 那个默认值已经去掉
+	# （`PLAN_ui.md` §7「启动时给什么场地」，启动给的是**空场地**），这里**显式**载入。
+	editor.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
+	await process_frame
 	var layout: YardLayout = editor.get("_layout")
 	var rail0: Dictionary = layout.rails[0] as Dictionary   # pallet_line
 	var ends0: Array = rail0.get("ends", [])

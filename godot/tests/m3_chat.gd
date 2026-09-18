@@ -97,6 +97,7 @@ func _initialize() -> void:
 		"thinking": client.supports_thinking(),
 		"timeout_s": ks.request_timeout_s,
 		"trial_timeout_s": 300.0,
+		"proxy": ks.proxy,
 	}
 	_s = GenerateSession.new(layout, PromptBuilder.layout_constraints(layout), client, cfg)
 

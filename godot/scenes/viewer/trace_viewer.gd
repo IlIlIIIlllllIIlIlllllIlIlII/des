@@ -179,7 +179,7 @@ func _build_ui() -> void:
 
 	_status = Label.new()
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_color_override("font_color", Color(0.62, 0.65, 0.72))
+	_status.add_theme_color_override("font_color", UiStyle.MUTED)
 	root.add_child(_status)
 
 
