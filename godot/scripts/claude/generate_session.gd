@@ -52,6 +52,13 @@ var chain_round := 0               # 当前这一版是第几轮产出的（0 = 
 ## 它是**事实**：就是把 `chain` 交给同一个解析器解析的结果。
 var chain_routes: Array = []
 var chain_parallel: Array = []
+## 用户在界面上选的**方案级参数**（`completion_event` / `dispatch` / `reliability`，
+## 见 `PLAN_m3.md` §13.3）—— 与工艺无关，所以提示词里从来不提它们。
+##
+## **它跟 `chain` 属于同一类：都是"当前这一版"的一部分。** 改它必须跟换链一样作废试运行，
+## 所以别直接赋值 —— 走 `set_scenario_overrides()`。
+## 合法值只有那三个键，判定在 `ConfigFallback.apply_scenario_overrides()`；这里只存原样。
+var scenario_overrides: Dictionary = {}
 ## 模型写的那段**工艺说明**（围栏之外的原文）—— 它描述的是"打算怎么做"，含"为什么"。
 ## 与 `chain_routes` 互补：一个给理由，一个给事实；对不上本身就是有用的信号。
 var reply_prose := ""
@@ -72,6 +79,18 @@ var trial := {"ok": false, "ran": false, "makespan": -1.0, "makespan_text": "",
 	"reason": "", "report": "", "trace": ""}
 var provenance := {}               # 落盘要写进 generated.json 的溯源（**绝不含 key**）
 var history: Array = []            # [{role, content}]；裁到 8 条但**永不留掉第一条**
+## **用户自己说的话** —— 界面拿它做轮次列表。`[{kind, text}]`，kind ∈ start/revise/repair。
+##
+## **别"顺手"把它和 `history` 合成一个**，两者不一样是故意的：
+##   · `history` 的 `content` 是 `PromptBuilder` 拼的**整段**（含布局约束、上一版链全文、
+##     每轮重申的那段协议）—— 拿它画界面，用户会看到一个气泡里写着他从没说过的话；
+##   · `history` 发出去时会被 `trim_history()` 裁到"首条 + 最近 8 条"，而 `said` **不裁** ——
+##     界面要的是完整流水。有人来"修"这个不一致时，先回来看这两行。
+##
+## `repair` 那条的 `text` 是空的（一键修复用户没打字）—— 界面按 `kind` 给标题就行。
+## **只在消息真的发得出去时 append**（见 `_send()`）：被拒的发送不留痕，
+## 否则界面会显示一句"我说过的话"，而它从没发出去。
+var said: Array = []
 var saved_paths: PackedStringArray = []
 
 # ------------------------------------------------------------------ 依赖（调用方注入）
@@ -109,63 +128,146 @@ func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_:
 	}
 
 
+# ------------------------------------------------------------------ 能不能做（谓词）
+#
+# **判断只在这里。** 动作方法自己也调这些 —— 两处各写一份条件，早晚会出现
+# "谓词说能点、动作却拒绝"这种两条规则漂开的事。界面拿它决定按钮灰不灰；
+# 命令行不用它，直接用动作的返回值。
+#
+# 统一形状 `{ok, refused, reason}`：
+#   ok      能不能做
+#   refused 前置条件不满足（**这不是错误**，见 `_refuse()`）
+#   reason  给人看的一句话
+
+func _ok() -> Dictionary:
+	return {"ok": true, "refused": false, "reason": ""}
+
+
+func _no(reason: String) -> Dictionary:
+	return {"ok": false, "refused": false, "reason": reason}
+
+
+## 前置条件不满足 —— **这不是错误**。
+##
+## 命令行里"打错一条命令"给一句解释就够了；但 `_set_failed()` 会**覆盖 `error_text`**，
+## 而 `error_text` 正是「一键修复」要喂回模型的**报错原文**。链为空时手滑点一下「试运行」，
+## 一条厂商 401 的原文就被换成一句用法提示，而屏幕上没有任何东西告诉你丢了什么。
+## 所以这里**只写 `stage`**：`state` 不动，`error_text` 一个字不碰。
+func _refuse(reason: String) -> Dictionary:
+	stage = reason
+	_touch()
+	return {"ok": false, "refused": true, "reason": reason}
+
+
+func _busy() -> bool:
+	return state == S_REQUESTING or state == S_DIGESTING or state == S_TRIAL_RUNNING
+
+
+func _no_client_reason() -> String:
+	return "没有可用的 AI 客户端（先在设置页配好厂商与 Key）。"
+
+
+func can_start() -> Dictionary:
+	if state == S_NO_LAYOUT:
+		return _no(error_text if error_text.strip_edges() != "" else "布局给不出提示词，发不出去。")
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再发起新一轮。" % stage)
+	if client == null:
+		return _no(_no_client_reason())
+	return _ok()
+
+
+func can_revise(feedback: String) -> Dictionary:
+	if chain.strip_edges() == "":
+		return _no("还没有工序链可改 —— 先发起一轮。")
+	if feedback.strip_edges() == "":
+		return _no("没写要改什么。")
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再改。" % stage)
+	if client == null:
+		return _no(_no_client_reason())
+	return _ok()
+
+
+func can_repair() -> Dictionary:
+	if chain.strip_edges() == "":
+		return _no("还没有工序链可修（一键修复是把报错原文喂回去改链）。")
+	if error_text.strip_edges() == "":
+		return _no("现在没有报错可修 —— 上一步没留下错误原文。")
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再修。" % stage)
+	if client == null:
+		return _no(_no_client_reason())
+	return _ok()
+
+
+func can_trial() -> Dictionary:
+	if chain.strip_edges() == "":
+		return _no("还没有工序链可试运行。")
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再试运行。" % stage)
+	return _ok()
+
+
+## 忙的时候不许改方案参数：**在跑的那次试运行是按旧参数跑的**，
+## 改到一半会让它把结论写回一份已经不是它算过的配置上。
+func can_set_scenario_overrides() -> Dictionary:
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再改方案参数。" % stage)
+	return _ok()
+
+
 # ------------------------------------------------------------------ 入口
 
-func can_start() -> bool:
-	return state != S_NO_LAYOUT and state != S_REQUESTING and state != S_DIGESTING \
-		and state != S_TRIAL_RUNNING and client != null
-
-
 ## 第一轮（或重开一轮）。
-func start(brief: String) -> void:
-	if not can_start():
-		_set_failed(error_kind if error_kind != "" else "busy", error_text if error_text != "" else "现在不能发起新的一轮。")
-		return
-	history = [{"role": "user", "content": PromptBuilder.first_user_message(brief)}]
+func start(brief: String) -> Dictionary:
+	var c := can_start()
+	if not bool(c["ok"]):
+		return _refuse(str(c["reason"]))
+	history = []
+	said = []
 	round_no = 0
 	_clear_chain()
 	reply_raw = ""
-	_send("start")
+	return _send("start", PromptBuilder.first_user_message(brief), "start", brief)
 
 
 ## 改一轮。`chain` **逐字**带上，模型不必回头翻自己上次写了什么。
-func revise(feedback: String) -> void:
-	if chain.strip_edges() == "":
-		_set_failed("no_chain", "还没有工序链可改 —— 先发起一轮。")
-		return
-	if feedback.strip_edges() == "":
-		_set_failed("empty_feedback", "没写要改什么。")
-		return
-	history.append({"role": "user", "content": PromptBuilder.revision_message(chain, feedback)})
-	_send("revise")
+func revise(feedback: String) -> Dictionary:
+	var c := can_revise(feedback)
+	if not bool(c["ok"]):
+		return _refuse(str(c["reason"]))
+	return _send("revise", PromptBuilder.revision_message(chain, feedback), "revise", feedback)
 
 
 ## 一键修复：把**上一次的报错原文**喂回去。
-func repair() -> void:
-	if chain.strip_edges() == "" or error_text.strip_edges() == "":
-		_set_failed("nothing_to_repair", "没有可修复的东西（缺工序链或缺报错）。")
-		return
-	history.append({"role": "user", "content": PromptBuilder.repair_message(chain, error_text)})
-	_send("repair")
+func repair() -> Dictionary:
+	var c := can_repair()
+	if not bool(c["ok"]):
+		return _refuse(str(c["reason"]))
+	return _send("repair", PromptBuilder.repair_message(chain, error_text), "repair", "")
 
 
 ## 用确定性生成器给一个起点（无 Key、无网也能干活）。
-func use_fallback() -> void:
+func use_fallback() -> Dictionary:
 	if layout == null:
-		_set_failed("no_layout", "没有布局，兜底也给不出链。")
-		return
-	var res := ConfigFallback.build(layout)
+		return _refuse("没有布局，兜底也给不出链。")
+	if _busy():
+		return _refuse("正在忙（%s）—— 等这一步完了再来。" % stage)
+	var res := ConfigFallback.build(layout, scenario_overrides)
 	var errs := res["errors"] as PackedStringArray
 	if not errs.is_empty():
 		_set_failed("fallback", "兜底生成器自己的结构自检没过：\n" + "\n".join(errs))
-		return
+		return _no(error_text)
 	# 兜底那一版**不写进对话历史** —— 历史是"和模型说过的话"，
 	# 塞一段它没说过进去，下一轮它就会以为那是自己写的。
+	# `said` 同理不记：用户没说话，只是点了个按钮。
 	_set_chain(_routes_and_parallel_only(str(res["process"])), SRC_FALLBACK, "")
 	error_text = ""
 	error_kind = ""
 	stage = "已用布局兜底生成起点"
 	_after_chain()
+	return _ok()
 
 
 # ------------------------------------------------------------------ 推进
@@ -204,17 +306,25 @@ func cancel() -> void:
 
 # ------------------------------------------------------------------ 请求一轮
 
-func _send(pending: String) -> void:
+## **用户那句话只在真的发得出去时才进 `history` 与 `said`。**
+##
+## 原先的顺序是"先 append 进 history，再查体积"—— 超限时那条消息**留在了历史里**，
+## 于是下一轮模型会看到两条连着的 user（头一条它从没回过），而 `said` 若照抄这个顺序，
+## 界面上就会出现一句"用户说过的话"、而它从没发出去。
+func _send(pending: String, content: String, said_kind: String, said_text: String) -> Dictionary:
 	if client == null:
-		_set_failed("no_client", "没有可用的 AI 客户端（先在设置页配好厂商与 Key）。")
-		return
+		_set_failed("no_client", _no_client_reason())
+		return _no(error_text)
+	history.append({"role": "user", "content": content})
 	var blocks := PromptBuilder.system_blocks(constraints)
 	var msgs: Array = PromptBuilder.trim_history(history)
 	var why := PromptBuilder.over_size_reason(blocks, msgs)
 	if why != "":
-		# **明确拒绝，不静默截断**
+		# **明确拒绝，不静默截断**；没发出去，就不许留在历史里
+		history.pop_back()
 		_set_failed("too_big", why)
-		return
+		return _no(error_text)
+	said.append({"kind": said_kind, "text": said_text})
 	_pending = pending
 	var req := {
 		"system_blocks": blocks,
@@ -234,6 +344,7 @@ func _send(pending: String) -> void:
 	error_kind = ""
 	provenance["tried"] = true
 	_touch()
+	return _ok()
 
 
 func _on_chat(res: Dictionary) -> void:
@@ -306,11 +417,7 @@ func _set_chain(new_chain: String, source: String, prose: String) -> void:
 	chain_parallel = []
 	# **链一换，试运行结果就作废。** 不作废的话 `save_to()` 会放行一份没验过的新链，
 	# 还在 generated.json 里写 `"tested": true` + 上一版的 makespan —— 数字错而无声。
-	trial["ran"] = false
-	trial["ok"] = false
-	trial["makespan"] = -1.0
-	trial["makespan_text"] = ""
-	trial["reason"] = ""
+	_invalidate_trial()
 	if source == SRC_AI and reply_prose == "":
 		_warn_add("no_prose", "模型这一轮没写工艺说明（协议要求它写）。链是能用的，"
 			+ "但你没法先读一遍它的思路 —— 想补就说一句「把工艺说明补上」。")
@@ -324,11 +431,42 @@ func _clear_chain() -> void:
 	chain_routes = []
 	chain_parallel = []
 	_warn_clear()
+	_invalidate_trial()
+
+
+## **一版一票。** 试运行成绩是**对某一版**的结论；那一版变了，成绩就不再说明任何事。
+## 目前两处会让"当前这一版"变：换链（`_set_chain` / `_clear_chain`）与改方案参数
+## （`set_scenario_overrides`）。**将来再加"会让这一版变"的操作，一律走这里。**
+func _invalidate_trial() -> void:
 	trial["ran"] = false
 	trial["ok"] = false
 	trial["makespan"] = -1.0
 	trial["makespan_text"] = ""
 	trial["reason"] = ""
+
+
+## 改方案级参数（`completion_event` / `dispatch` / `reliability`）。
+##
+## **它和换链同性质：让"当前这一版"变了**，所以必须一起作废试运行 ——
+## 不作废的话 `save_to()` 会放行一份**跟试运行那份参数不同**的配置，
+## 还在 `generated.json` 里写 `"tested": true` + **上一套参数**算出来的 makespan。
+## 跟 §19 修掉的那个 bug（新链配旧 makespan）是同一个形状。
+##
+## **不在这里判合法性** —— 那是 `ConfigFallback.apply_scenario_overrides()` 的事，
+## 它会连着"这份配置到底有没有这个资源键"一起验。这里只存原样。
+func set_scenario_overrides(d: Dictionary) -> Dictionary:
+	var c := can_set_scenario_overrides()
+	if not bool(c["ok"]):
+		return _refuse(str(c["reason"]))
+	if d == scenario_overrides:
+		return _ok()               # 没变：不作废、不白重画一次
+	scenario_overrides = d.duplicate(true)
+	_invalidate_trial()
+	if state == S_PASSED or state == S_SAVED:
+		state = S_READY          # 存档/跑通都作废：现在只是"有链，没验"
+	stage = "方案参数改了 —— 试运行结果已作废，请重跑一次再落盘"
+	_touch()
+	return _ok()
 
 
 func _warn_clear() -> void:
@@ -436,14 +574,14 @@ func _absorb_usage(u: Dictionary) -> void:
 # ------------------------------------------------------------------ 试运行
 
 ## 拼装 → 写 staging → 解析闸 → 真跑。**判据在 `ParseGate` 里**，这里只负责推进。
-func trial_run() -> void:
-	if chain.strip_edges() == "":
-		_set_failed("no_chain", "还没有工序链可试运行。")
-		return
+func trial_run() -> Dictionary:
+	var c := can_trial()
+	if not bool(c["ok"]):
+		return _refuse(str(c["reason"]))
 	var staged := _write_staging()
 	if not bool(staged["ok"]):
 		_set_failed(str(staged.get("kind", "assembly")), str(staged["reason"]))
-		return
+		return _no(error_text)
 	trial["ran"] = false
 	trial["ok"] = false
 	state = S_TRIAL_RUNNING
@@ -454,6 +592,7 @@ func trial_run() -> void:
 	_job = job
 	_job_kind = "parse"
 	_touch()
+	return _ok()
 
 
 func _on_parse(res: Dictionary) -> void:
@@ -520,7 +659,9 @@ func _write_staging() -> Dictionary:
 	var asm := ChainAssembly.assemble(chain, layout)
 	if not bool(asm["ok"]):
 		return {"ok": false, "kind": "assembly", "reason": str(asm["reason"])}
-	var built := ConfigFallback.build(layout)
+	# 用户的方案选择在这里生效 —— staging 是试运行与落盘**共同**的输入，
+	# 所以两条路必然用的是同一套参数（各拼一份就会漂开）。
+	var built := ConfigFallback.build(layout, scenario_overrides)
 	var errs := built["errors"] as PackedStringArray
 	if not errs.is_empty():
 		return {"ok": false, "kind": "fallback", "reason": "程序那半自己的自检没过：\n" + "\n".join(errs)}
@@ -539,20 +680,28 @@ func _write_staging() -> Dictionary:
 
 ## 落盘。`allow_untested` / `allow_overwrite` **必须由用户显式点**才为 true ——
 ## 这两个开关就是"不静默降级"在落盘这一步的落地。
+##
+## 返回值里的 **`needs`** 说明"缺的是哪一个确认"：`""` / `"untested"` / `"overwrite"`。
+## 界面照着它弹对应的确认框就行 —— **不许去 `reason` 里做字符串匹配**，
+## 那是把判断散进控件（`PLAN_m3.md` §15.4），改一个字就失效。
+##
+## 这两种拒绝**不写 `state` / `error_text`**：它们的理由（没验过 / 会覆盖）本来就是
+## 要弹给用户看的问题，不是"你不该点"。所以界面**不需要**给落盘按钮做灰态判断。
 func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite: bool = false) -> Dictionary:
 	if chain.strip_edges() == "":
-		return {"ok": false, "reason": "没有工序链可存。"}
+		return {"ok": false, "refused": false, "needs": "", "reason": "没有工序链可存。"}
 	if not bool(trial["ok"]) and not allow_untested:
-		return {"ok": false, "reason":
+		return {"ok": false, "refused": false, "needs": "untested", "reason":
 			"这份配置**没有跑通过试运行**。要存的话，请显式确认「我知道它还没验过」。"}
 	var target := config_dir_
 	if FileAccess.file_exists(target.path_join("process.toml")) and not allow_overwrite:
-		return {"ok": false, "reason": "目标目录已经有配置了（%s）。覆盖要先显式确认。" % target}
+		return {"ok": false, "refused": false, "needs": "overwrite",
+			"reason": "目标目录已经有配置了（%s）。覆盖要先显式确认。" % target}
 	if not DirAccess.dir_exists_absolute(target):
 		DirAccess.make_dir_recursive_absolute(target)
 	var staged := _write_staging()
 	if not bool(staged["ok"]):
-		return {"ok": false, "reason": str(staged["reason"])}
+		return {"ok": false, "refused": false, "needs": "", "reason": str(staged["reason"])}
 
 	# 覆盖前留 .bak-<时间戳>：**绝不静默覆盖**同名产物
 	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "-")
@@ -570,7 +719,7 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 			["demand.toml", paths["demand"]]]:
 		var bad := _write(target.path_join(str(pair[0])), _read(str(pair[1])))
 		if bad != "":
-			return {"ok": false, "reason": bad, "backups": backed}
+			return {"ok": false, "refused": false, "needs": "", "reason": bad, "backups": backed}
 		written.append(target.path_join(str(pair[0])))
 	# 布局副本：以后要复现这份配置，得知道它是按哪个场布生成的
 	var lp := str(cfg.get("layout_path", ""))
@@ -583,16 +732,21 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 	gen["tested"] = bool(trial["ok"])
 	gen["makespan_h"] = trial["makespan"]
 	gen["usage"] = usage
+	# 用户在界面上选的方案级参数（`PLAN_m3.md` §13.5 Step 8 要求记）。空 = 三个都用默认值。
+	# 记的是**用户的选择**，不是算出来的值 —— 值本身 scenario.toml 里已经有，那是权威。
+	# （能走到这里说明 `_write_staging()` 的自检过了，所以这份记录不可能是"没生效的值"。）
+	gen["scenario_overrides"] = scenario_overrides.duplicate(true)
 	gen["ai_wrote"] = "仅工序链（[[routes]] + [[parallel]]）；[tracks]/[movers]/[mover_pools]/[scenario]/[[demand]] 由程序按布局生成"
 	var bad := _write(target.path_join("generated.json"), JSON.stringify(gen, "  "))
 	if bad != "":
-		return {"ok": false, "reason": bad, "backups": backed}
+		return {"ok": false, "refused": false, "needs": "", "reason": bad, "backups": backed}
 	written.append(target.path_join("generated.json"))
 	saved_paths = written
 	state = S_SAVED
 	stage = "已存到 %s" % target
 	_touch()
-	return {"ok": true, "reason": "", "written": written, "backups": backed}
+	return {"ok": true, "refused": false, "needs": "", "reason": "",
+		"written": written, "backups": backed}
 
 
 # ------------------------------------------------------------------ 杂项

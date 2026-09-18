@@ -5,13 +5,19 @@ extends RefCounted
 ## 工序链模板参考 config/demo_ring/process.toml 的 B32 全链，按布局节点/资源自适应裁剪。
 
 
-## 返回 { "scenario": String, "process": String, "demand": String, "warnings": PackedStringArray }
-static func build(layout: YardLayout) -> Dictionary:
+## `overrides` = 用户在界面上选的**方案级参数**（`PLAN_m3.md` §13.3）——
+## **只有那三个键**，见 `apply_scenario_overrides()`；其余一律由布局推。
+##
+## 返回 { "scenario": String, "process": String, "demand": String, "warnings": PackedStringArray,
+##        "errors": PackedStringArray }
+static func build(layout: YardLayout, overrides: Dictionary = {}) -> Dictionary:
 	var warnings: Array = []
 	# 布局不存推导结果 —— 谁要用谁现推（rails 为空时是 no-op，见 GeneratorUtil.ensure_derived）
 	GeneratorUtil.ensure_derived(layout)
 	var sc := _build_scenario(layout, warnings)
 	var cfg := _build_runconfig(layout, warnings)
+	# 用户的方案选择**叠在布局推出来的那一版上面**（只叠那三个键）。
+	var ov_errors := apply_scenario_overrides(sc, overrides)
 	# 把 scenario 挂进 RunConfig：校验器里"池名与资源键冲突"那条要读 cfg.scenario.extra_resources，
 	# 不挂的话拿到的是空壳、那条校验形同虚设。
 	cfg.scenario = sc
@@ -23,6 +29,7 @@ static func build(layout: YardLayout) -> Dictionary:
 	# 落盘前的结构自检 —— 后端的 exit 0 抓不到这类错（栈桥塌陷、边长少算都能跑通），
 	# 所以"生成物合法性"必须由生产方自己保证，见 godot/PLAN_m3_base.md §1 的"假绿灯"。
 	var errors := TomlWriter.validate_runconfig(cfg)
+	errors.append_array(ov_errors)
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -34,9 +41,95 @@ static func build(layout: YardLayout) -> Dictionary:
 
 ## 供 prompt 侧取"布局那一半会被写成什么"。**与落盘走同一段代码** ——
 ## 提示词里给的数字若另算一份，就会跟实际覆盖的值漂开，AI 照着写反而写错。
+##
+## **不带 `overrides`**：那三个是方案选择，与工艺无关（`PLAN_m3.md` §13.3 明写"别问 AI"），
+## 提示词里也从来不提它们。这里带上就等于让提示词随它们漂。
 static func scenario_params(layout: YardLayout) -> ScenarioParams:
 	var warnings: Array = []
 	return _build_scenario(layout, warnings)
+
+
+# ---------------------------------------------------------------------------
+# 方案级参数（用户在界面上选的那三个）
+# ---------------------------------------------------------------------------
+
+## 用户能覆盖的键 —— **只有这三个**。
+##
+## 用白名单而不是"什么都能盖"：容量那类（`beds` / `storage_capacity` / …）**必须继续由布局推**
+## （`PLAN_m3.md` §13.2 的分工表）。装不下那类键，从结构上就排除了界面去改布局的推导结果 ——
+## 跟 `KeyStore` 按 provider 分档排除"把 A 家 key 发给 B 家"是同一个手法。
+const SCENARIO_OVERRIDE_KEYS := ["completion_event", "dispatch", "reliability"]
+const COMPLETION_EVENTS := ["storage", "ship"]
+const DISPATCHES := ["fcfs", "edd"]
+
+
+## 把用户选的方案级参数贴到 `s` 上，**并逐条验它**。
+##
+## 返回一组**原文照抄**的拒绝理由（空 = 全部生效）。**认不出的一律报出来，绝不静默退回默认** ——
+## 用户选了 `ship` 而程序按 `storage` 跑了，他会拿着 storage 口径的 makespan 去验收 ship 口径的活，
+## 而屏幕上没有任何东西提示他。那正是 `KeyStore.proxy` 那种病（`TODO.md` §23.5 第 4 条）。
+##
+## **非法的键不贴上去**：万一有人忽略了返回值，落盘的也是默认值而不是垃圾。
+static func apply_scenario_overrides(s: ScenarioParams, overrides: Dictionary) -> PackedStringArray:
+	var errs := PackedStringArray()
+	if overrides.is_empty():
+		return errs
+	# 拿**这份配置真正有的资源键**去验故障表 —— 不存在的键配了故障，后端不报错也不生效
+	var caps := s.build_resource_capacities()
+	for k in overrides:
+		var key := str(k)
+		var v: Variant = overrides[key]
+		if key == "completion_event":
+			var ce := str(v)
+			if ce in COMPLETION_EVENTS:
+				s.completion_event = ce
+			else:
+				errs.append("完工口径 completion_event 只能是 %s 之一，收到「%s」。"
+					% [str(COMPLETION_EVENTS), ce])
+		elif key == "dispatch":
+			var dp := str(v)
+			if dp in DISPATCHES:
+				s.dispatch = dp
+			else:
+				errs.append("派工规则 dispatch 只能是 %s 之一，收到「%s」。"
+					% [str(DISPATCHES), dp])
+		elif key == "reliability":
+			errs.append_array(_apply_reliability(s, caps, v))
+		else:
+			errs.append("方案级参数里没有「%s」这一项（只有 %s）—— 它不会被写进配置。"
+				% [key, str(SCENARIO_OVERRIDE_KEYS)])
+	return errs
+
+
+## 设备故障表 `{资源键: [平均无故障小时, 平均修复小时]}`。
+##
+## **资源键必须真的在这份配置里** —— 给一个不存在的键配故障，后端不会报错、也不会生效，
+## 用户会以为"我给这台设备配了故障"。死字段的又一副面孔。
+static func _apply_reliability(s: ScenarioParams, caps: Dictionary, v: Variant) -> PackedStringArray:
+	var errs := PackedStringArray()
+	if not (v is Dictionary):
+		errs.append("设备故障表 reliability 要是一个字典（资源键 → [平均无故障小时, 平均修复小时]），收到 %s。" % str(v))
+		return errs
+	var good := {}
+	for rk in (v as Dictionary):
+		var key := str(rk)
+		if not caps.has(key):
+			errs.append("设备故障表里的资源键「%s」在这份配置里不存在，它不会被写成故障。" % key)
+			continue
+		var pair: Variant = (v as Dictionary)[rk]
+		if not (pair is Array) or (pair as Array).size() != 2:
+			errs.append("设备故障表「%s」要写成 [平均无故障小时, 平均修复小时] 两个数，收到 %s。"
+				% [key, str(pair)])
+			continue
+		var mtbf := float((pair as Array)[0])
+		var mttr := float((pair as Array)[1])
+		if mtbf <= 0.0 or mttr < 0.0:
+			errs.append("设备故障表「%s」的数不对（平均无故障小时要 > 0、平均修复小时要 ≥ 0），收到 %s。"
+				% [key, str(pair)])
+			continue
+		good[key] = [mtbf, mttr]
+	s.reliability = good
+	return errs
 
 
 ## 程序补的那三节（`[tracks]` / `[movers]` / `[mover_pools]`）的文本 ——
@@ -49,8 +142,8 @@ static func program_sections(layout: YardLayout) -> String:
 	return TomlWriter.write_program_sections(_build_runconfig(layout, warnings))
 
 
-static func build_and_save(layout: YardLayout, out_dir: String) -> Dictionary:
-	var res := build(layout)
+static func build_and_save(layout: YardLayout, out_dir: String, overrides: Dictionary = {}) -> Dictionary:
+	var res := build(layout, overrides)
 	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）
 	var errors := res["errors"] as PackedStringArray
 	if not errors.is_empty():

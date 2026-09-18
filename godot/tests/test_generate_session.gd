@@ -69,6 +69,9 @@ func _process(_d: float) -> bool:
 			_start_revise()
 		3:
 			_check_revise_invalidates()
+			_start_override()
+		4:
+			_check_override_invalidates()
 			_done()
 	return false
 
@@ -223,6 +226,41 @@ func _check_revise_invalidates() -> void:
 		"提醒里要点名是哪个键，实得「%s」" % _s.warnings_text())
 	var r := _s.save_to(ProjectSettings.globalize_path(WORK.path_join("after_revise")))
 	_expect(not bool(r["ok"]), "没验过的新链**不许落盘**，实得「%s」" % str(r["reason"]))
+	_expect(str(r.get("needs", "")) == "untested",
+		"要说清缺的是「没验过」这个确认，实得「%s」" % str(r.get("needs", "")))
+
+
+## 改**方案级参数** —— 跟换链同性质，试运行成绩一样要作废（端到端那一刀）。
+func _start_override() -> void:
+	var r := _s.set_scenario_overrides({"completion_event": "ship"})
+	_expect(bool(r["ok"]), "合法的方案级参数该收下：%s" % str(r["reason"]))
+	_phase = 4
+
+
+func _check_override_invalidates() -> void:
+	_expect(not bool(_s.trial["ok"]) and not bool(_s.trial["ran"]),
+		"改了方案参数，试运行成绩必须作废 —— 不然 save_to() 会放行一份**跟试运行那份参数不同**的配置")
+	_expect(_s.state == GenerateSession.S_READY,
+		"作废后该退回「有链没验」，实得 %s" % _s.state)
+	var r := _s.save_to(ProjectSettings.globalize_path(WORK.path_join("after_override")))
+	_expect(not bool(r["ok"]),
+		"改了方案参数、又没重跑试运行，**不许落盘**（这正是 §19 那个 bug 的同一形状）")
+	_expect(str(r.get("needs", "")) == "untested",
+		"缺的该是「没验过」这个确认，实得「%s」" % str(r.get("needs", "")))
+	# ── 用户原话：界面拿它做轮次列表 ────────────────────────────────
+	_expect(_s.said.size() == 2, "跑了两轮该记两条，实得 %d：%s" % [_s.said.size(), str(_s.said)])
+	if _s.said.size() == 2:
+		var s0 := _s.said[0] as Dictionary
+		var s1 := _s.said[1] as Dictionary
+		_expect(str(s0.get("kind", "")) == "start" and str(s1.get("kind", "")) == "revise",
+			"两条该标成 start / revise，实得 %s / %s" % [str(s0.get("kind", "")), str(s1.get("kind", ""))])
+		_expect(str(s0.get("text", "")) == "3 条前进线，台车流水线，钢筋在胎架上绑扎。",
+			"**记的必须是用户自己打的字**，实得「%s」" % str(s0.get("text", "")))
+		_expect(str(s1.get("text", "")) == "养护时间改短一点",
+			"改一轮那条也该是原话，实得「%s」" % str(s1.get("text", "")))
+		# 这是这条数据存在的全部理由：`history` 里那一条是**整段提示词**，拿它画界面就错了
+		_expect(not str(s1.get("text", "")).contains("[[routes."),
+			"`said` 里不许混进工序链全文（那是发给模型的消息，不是用户说的话）")
 
 
 # --------------------------------------------------------------------- 纯逻辑（不用端点）
@@ -231,21 +269,32 @@ func _test_pure() -> void:
 	# 没有布局 → 明确拒绝，且说清去哪儿解决
 	var bad := GenerateSession.new(null, "", _client(), _cfg())
 	_expect(bad.state == GenerateSession.S_NO_LAYOUT, "没有布局该判 no_layout")
-	_expect(not bad.can_start(), "no_layout 时不该能开始")
+	_expect(not bool(bad.can_start()["ok"]), "no_layout 时不该能开始")
 	bad.start("随便")
-	_expect(bad.state == GenerateSession.S_NO_LAYOUT or bad.state == GenerateSession.S_FAILED,
-		"no_layout 时 start 不该真的发出去")
+	_expect(bad.state == GenerateSession.S_NO_LAYOUT, "no_layout 时 start 不该真的发出去")
+
+	# **真报错不许被"用法提示"顶掉。**
+	# `_init` 已经把「布局给不出提示词」写进 `error_text` —— 那正是一键修复要喂回模型的东西。
+	# 这时点一个前置条件不满足的动作（没链却要试运行），它必须**一个字都没被碰过**。
+	var real_err := bad.error_text
+	_expect(real_err.strip_edges() != "", "夹具前提：no_layout 该留下一条真报错")
+	_expect_refused(bad.trial_run(), "没链就想试运行")
+	_expect(bad.error_text == real_err,
+		"拒绝一个动作**不许**顶掉真正的报错原文（现在「%s」，原来「%s」）"
+		% [bad.error_text, real_err])
 
 	var lay := _layout()
 	var s := GenerateSession.new(lay, PromptBuilder.layout_constraints(lay), _client(), _cfg())
-	# 还没链就想改 / 想试运行
-	s.revise("改一下")
-	_expect(s.state == GenerateSession.S_FAILED and s.error_kind == "no_chain",
-		"没链就改该被挡住，实得 %s/%s" % [s.state, s.error_kind])
-	s.trial_run()
-	_expect(s.error_kind == "no_chain", "没链就试运行该被挡住")
-	s.repair()
-	_expect(s.error_kind == "nothing_to_repair", "没东西可修时要报出来")
+	# 还没链就想改 / 想试运行 / 想修 —— 三件都该**被拒绝**，而不是判失败
+	_expect_refused(s.revise("改一下"), "没链就想改")
+	_expect_refused(s.trial_run(), "没链就想试运行")
+	_expect_refused(s.repair(), "没东西可修时想修复")
+	# 谓词与动作**同源**：谓词说不能，动作就必须拒绝（两处各写一份条件迟早会漂开）
+	_expect(not bool(s.can_revise("改一下")["ok"]) and not bool(s.can_trial()["ok"])
+		and not bool(s.can_repair()["ok"]), "没链时三个谓词都该说「不能」")
+	_expect(s.state == GenerateSession.S_IDLE,
+		"**拒绝不是错误**：state 该原封不动，实得 %s" % s.state)
+	_expect(s.error_text.strip_edges() == "", "拒绝不该写 error_text，实得「%s」" % s.error_text)
 
 	# 兜底起点：**取出来的必须是工序链那一段**，不含程序补的节
 	# （不切的话下一次拼装会被节级闸拒掉自己上一版）
@@ -268,11 +317,28 @@ func _test_pure() -> void:
 	_expect(not s.chain_routes.is_empty(),
 		"兜底那一版也该有清单（warnings=%s）" % s.warnings_text())
 
+	# ── 方案级参数：改了它，"当前这一版"就变了 —— 试运行成绩必须一起作废 ──
+	# 这里**摆出**一个"跑通过了"的状态，因为要验的是**作废规则本身**（跑真仿真在阶段 1）。
+	s.trial["ran"] = true
+	s.trial["ok"] = true
+	s.trial["makespan"] = 480.48
+	s.trial["makespan_text"] = "makespan(天) = 20.02"
+	s.state = GenerateSession.S_PASSED
+	var ov := s.set_scenario_overrides({"completion_event": "ship"})
+	_expect(bool(ov["ok"]), "合法的方案级参数该收下：%s" % str(ov["reason"]))
+	_expect(not bool(s.trial["ok"]) and not bool(s.trial["ran"]),
+		"改了方案参数，试运行成绩必须作废 —— 不然会拿着 storage 口径的 makespan 去验收 ship 口径的活")
+	_expect(s.state == GenerateSession.S_READY,
+		"作废之后该退回「有链没验」，实得 %s" % s.state)
+
 	# 没试运行就想存 → 明确拒绝（这就是"不静默降级"在落盘这一步的落地）
+	# **顺带验 `needs`**：界面靠它决定弹哪个确认框，而不是去 reason 里字符串匹配
 	var r := s.save_to(ProjectSettings.globalize_path(WORK.path_join("untested")))
 	_expect(not bool(r["ok"]), "没试运行过就想存，必须被挡住")
 	_expect(str(r["reason"]).contains("没跑通") or str(r["reason"]).contains("确认"),
 		"要说清是「没验过」并给出路，实得「%s」" % str(r["reason"]))
+	_expect(str(r.get("needs", "")) == "untested",
+		"要说清缺的是「没验过」这个确认，实得「%s」" % str(r.get("needs", "")))
 
 
 # --------------------------------------------------------------------- 杂项
@@ -351,6 +417,13 @@ func _done() -> void:
 func _expect(cond: bool, msg: String) -> void:
 	if not cond:
 		_fails.append(msg)
+
+
+## 前置条件不满足的形状：`ok=false` 且 `refused=true`（**不是** failed，
+## 区别在于"什么都没动" —— `state` 与 `error_text` 一个字没碰）。
+func _expect_refused(r: Dictionary, what: String) -> void:
+	_expect(not bool(r.get("ok", true)) and bool(r.get("refused", false)),
+		"%s：该被**拒绝**（refused），实得 %s" % [what, str(r)])
 
 
 func _read(p: String) -> String:

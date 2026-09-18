@@ -193,11 +193,11 @@ func _command(line: String) -> void:
 			else:
 				_say(_brief)
 		"fallback":
-			_s.use_fallback()
+			_report(_s.use_fallback())
 		"try", "run":
-			_s.trial_run()
+			_report(_s.trial_run())
 		"fix":
-			_s.repair()
+			_report(_s.repair())
 		"save":
 			_save(false, false)
 		"save!":
@@ -212,7 +212,7 @@ func _command(line: String) -> void:
 			if text == "":
 				print("用法：:restart <工艺描述>（布局里没写工艺说明，所以得给一句）")
 			else:
-				_s.start(text)
+				_report(_s.start(text))
 		"show":
 			if _s.chain == "":
 				print("（还没有工序链）")
@@ -235,9 +235,18 @@ func _command(line: String) -> void:
 
 func _say(text: String) -> void:
 	if _s.chain.strip_edges() == "":
-		_s.start(text)
+		_report(_s.start(text))
 	else:
-		_s.revise(text)
+		_report(_s.revise(text))
+
+
+## 动作**做不了**的时候，逻辑核只回一句话 —— 由这里打出来。
+##
+## `refused` = 前置条件不满足：逻辑核**什么都没动**（`state` / `error_text` 一个字没碰），
+## 所以这里只补一句提示就行，别当成错误报。**那条真报错还在 `error_text` 里等着 `:fix`。**
+func _report(r: Dictionary) -> void:
+	if bool(r.get("refused", false)):
+		print("· " + str(r.get("reason", "")))
 
 
 func _save(force: bool, overwrite: bool) -> void:
@@ -248,8 +257,14 @@ func _save(force: bool, overwrite: bool) -> void:
 			print("    " + str(p))
 		for b in (r.get("backups", []) as PackedStringArray):
 			print("    备份 " + str(b))
-	else:
-		print("✘ 没存：%s" % str(r["reason"]))
+		return
+	print("✘ 没存：%s" % str(r["reason"]))
+	# 逻辑核告诉界面"缺的是哪一个确认"，这里照它给退路 —— **不去 reason 里抠字眼**
+	match str(r.get("needs", "")):
+		"untested":
+			print("· 确实要存就打 `:save!`（会先留 .bak）。")
+		"overwrite":
+			print("· 确实要覆盖就打 `:save!`。")
 
 
 func _help() -> void:

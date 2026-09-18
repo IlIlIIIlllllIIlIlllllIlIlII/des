@@ -1394,3 +1394,111 @@ AI 读布局 → 出一版工序链 → 给出「工艺说明（为什么）+ �
 - **别重做逻辑核**。它已经能无网单测、headless 端到端跑通。
 - **别在界面里加第二份 TOML 解析**。清单是**问后端要的**（`ParseGate.digest_argv()`），
   前端一个字节都不读 —— 见 §22。
+
+---
+
+## 24. 填 §23.3 的坑：给界面把接口留出来（2026-09-18）
+
+> §23.3 说"UI 这一轮要先定规则"。定规则的过程中拿 §23.4 那把尺子
+> （**把 `m3_chat.gd` 的 `_print_state()` 当需求单去量逻辑核**）量出了四个洞。
+> 这一节记的是**填洞**，不是做界面 —— 界面仍是下一轮的事。
+
+### 24.1 四个洞，填了三个（第四个不用代码）
+
+| 洞 | 是什么 | 怎么填 |
+|---|---|---|
+| **1** | §13.3 那三个方案级参数**根本没有入口** | `ConfigFallback.build(layout, overrides)` + `GenerateSession.set_scenario_overrides()` |
+| **2** | 界面缺"按钮能不能点"的谓词 | `can_trial()` / `can_repair()` / `can_revise()` / `can_set_scenario_overrides()` |
+| **3** | `history` 不能拿来画界面 | 新增只读字段 `said` |
+| **4** | `_print_state()` 里那些"（同上）" | **不用改代码** —— 照抄它的**顺序**，别照抄它的**省略** |
+
+### 24.2 洞 1：三个方案级参数
+
+**为什么它是洞**：`_build_scenario()` 逐行读过，**从来没碰过** `completion_event` /
+`dispatch` / `reliability`，一路留 `ScenarioParams.new()` 的默认值。也就是说，
+`PLAN_m3.md` §13.3 明写"进界面，别问 AI"的那三个控件，界面上做出来**值没有地方去** ——
+又是 `KeyStore.proxy` 那种"填了不生效、而且不报错"（§23.5 第 4 条）。
+
+**改法**：
+
+- `ConfigFallback.apply_scenario_overrides(s, overrides)` —— **白名单**，只认那三个键。
+  用白名单而不是"什么都能盖"，是因为容量那类**必须继续由布局推**（§13.2 分工表）；
+  装不下那类键，就从结构上排除了界面去改布局的推导结果
+  （跟 `KeyStore` 按 provider 分档排除"把 A 家 key 发给 B 家"是同一个手法）。
+- `GenerateSession.scenario_overrides` + `set_scenario_overrides()`。
+- **`set_scenario_overrides()` 会作废试运行**，跟换链一样。不作废的话 `save_to()` 会放行一份
+  **跟试运行那份参数不同**的配置，还在 `generated.json` 里写 `"tested": true`
+  + 上一套参数算出来的 makespan —— **跟 §19 修掉的那个 bug 是同一个形状**。
+  作废逻辑收进 `_invalidate_trial()` 一个出口，注释写明"将来再加会让这一版变的操作，一律走这里"。
+- 忙的时候（在等模型 / 在出清单 / 在跑试运行）**不许改**：在跑的那次试运行是按旧参数跑的，
+  改到一半会让它把结论写回一份已经不是它算过的配置上。
+
+**决定（用户 2026-09-18 拍）**：非法值**拒绝并报出原值**，不退回默认 ——
+退回默认等于**把用户的方案选择悄悄换掉**，他会拿着 storage 口径的 makespan
+去验收 ship 口径的活。这比 `settings.cfg` 那边（认不出的 `effort` 退回 medium + 警告）
+更严重，所以不跟它对齐。
+
+### 24.3 洞 2：谓词
+
+**判断只写一份**：`trial_run()` / `repair()` / `revise()` 内部**改为调谓词**，
+不再各写一份条件 —— 两处各写一份，早晚出现"谓词说能点、动作却拒绝"这种两条规则漂开的事。
+
+统一形状 `{ok, refused, reason}`。`refused` 是关键的那一位：
+
+- **`refused = true`（前置条件不满足）不是错误**：`state` 不动、`error_text` 一个字不碰，
+  只写 `stage`。理由是 `error_text` 正是「一键修复」要喂回模型的**报错原文** ——
+  链为空时手滑点一下「试运行」，一条厂商 401 的原文就被换成一句用法提示，
+  而屏幕上没有任何东西告诉你丢了什么。**命令行同样踩得到**（打 `:try` 就是），所以一起修了。
+- `save_to()` 的失败返回加了 **`needs`**（`""` / `"untested"` / `"overwrite"`）：
+  界面照着它弹对应的确认框就行，**不许去 `reason` 里做字符串匹配**（那是 §15.4 说的"判断散进控件"）。
+  落盘**不给灰按钮** —— 它的拒绝理由（没验过 / 会覆盖）本来就是该弹给用户看的问题。
+
+### 24.4 洞 3：`said`
+
+只读字段 `said: Array[{"kind","text"}]`，**用户自己说的话**，界面拿它做轮次列表。
+
+- **不归界面自己记**：界面自己记的话，`_send()` 拒发（超体积 / 没客户端）时气泡已经画上去了 ——
+  界面上会显示"我说过这句话"，而这句话从没发出去。挂在真正进对话的地方就不会。
+- **它跟 `history` 不一样，是故意的**：`history` 的 `content` 是 `PromptBuilder` 拼的**整段**
+  （含布局约束、上一版链全文）；`history` 发出去时会被 `trim_history()` 裁到"首条 + 最近 8 条"，
+  而 `said` **不裁**（界面要完整流水）。两条都写进字段注释了，免得后来人来"修"这个不一致。
+
+**顺带修掉一个真 bug**：原先 `_send()` 是"先 `history.append` 再查体积"，
+超限时那条消息**留在了历史里** —— 下一轮模型会看到两条连着的 user（头一条它从没回过）。
+现在改成 `_send(pending, content, kind, text)`：闸过了才进 `history` 和 `said`，
+没过就 `pop_back()`。
+
+### 24.5 改了哪些文件
+
+| 文件 | 改了什么 |
+|---|---|
+| `scripts/claude/config_fallback.gd` | `build()` / `build_and_save()` 加 `overrides`；新增 `apply_scenario_overrides()` / `_apply_reliability()` |
+| `scripts/claude/generate_session.gd` | `scenario_overrides` + `said` 两个字段；四个 `can_*()`；`_ok/_no/_refuse/_busy`；`_invalidate_trial()`；`set_scenario_overrides()`；动作方法改为返回 `{ok,refused,reason}`；`save_to()` 加 `needs`；`generated.json` 记 `scenario_overrides` |
+| `tests/m3_chat.gd` | 动作返回值打出来（`_report()`）；`:save` 按 `needs` 给退路 |
+| `tests/test_generate_session.gd` | 改断言（拒绝 ≠ 失败）；新增阶段 4（改参数作废 + `said`） |
+| `tests/test_scenario_overrides.gd` | **新增** |
+
+**`test_scenario_overrides.gd` 里那两条得说一下**（都是本仓库栽过的坑）：
+
+- 取字段值**不能按子串找** —— `completion_event` 那一行上面就压着一句注释
+  `"…'storage'=移梁完成（进存梁区） / 'ship'=装车完成"`，`contains("'ship'")` 必然假阳性。
+  所以按 `key = ` 行首锚定（跟 `test_generate_session.gd` 的 `_count_heads` 同一条教训）。
+- "报出来了"要**点名**才算数：只说"多了几条错"是没牙的断言，断言里要出现那个非法的原值。
+
+### 24.6 回归
+
+- 前端 **26 个** `--script` 测试逐个跑，全 `OK` **且无 SCRIPT ERROR**
+  （新增 1 个；`test_viewer` 这次是真跑了，不是 `VIEWER SKIP`）。
+- 后端 `pytest tests -q` → **227 passed**（没动后端）。
+
+### 24.7 没做的、以及留着的
+
+- **界面一行没写**。这一轮只是把接口留出来 —— 顺序是"先填坑，再说 UI"（用户 2026-09-18 定）。
+- **`KeyStore.proxy` 那个死字段还没接**。§23.5 第 4 条说好"做设置页那一步一起接上"，
+  这轮没到那一步。
+- **` :fix ` 有可能把"程序那半"的错喂给模型**：`_write_staging()` 自检不过时，
+  `error_text` 里是 `validate_runconfig` 的话（轨道/移动体那些），而 `repair()` 不区分，
+  照样喂回去。模型对那种错无能为力。**这是原有行为，本轮没碰** —— 要改的话得加一句
+  "这条错该找程序还是找模型"的判断，属于逻辑核的活。
+- **界面本身的形状**（§23.3 第 1、4 条：四块的互跳、块间共享的风格约定）**还没定**。
+  接口齐了，现在定规则时不用再迁就逻辑核缺东西。
