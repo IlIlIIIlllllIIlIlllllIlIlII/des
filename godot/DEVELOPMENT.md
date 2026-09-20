@@ -109,7 +109,7 @@ godot/
     docs/      config_schema.md      # 蒸馏后的配置 schema（AI system prompt）
     topics/    fallback_chain.json   # 确定性工序链模板
     themes/    app_theme.tres        # SystemFont("Microsoft YaHei")
-  tests/       runner.gd（headless） test_toml_writer.gd 等
+  tests/       test_m0_smoke.gd  test_toml_writer.gd 等（都是 `test_*.gd`，见附录 B）
 ```
 
 ### 2.4 中文字体
@@ -581,7 +581,7 @@ API：
 
 | 阶段 | 验证方式 |
 |---|---|
-| M0 | 工程打开 0 报错；`godot --headless --script res://tests/runner.gd` 打印 M0 OK |
+| M0 | 工程打开 0 报错；`godot --headless --script res://tests/test_m0_smoke.gd` 打印 `M0 SMOKE OK` |
 | M1 | ① 重构出的 `process.toml` 与 `config/demo_ring/process.toml` 逐行一致（忽略注释）；② 兜底生成 → `python -m beamyard.main run --scenario/--process/--demand-file -r 1 --out <dir> --export-trace <trace>` **exit 0** 且 trace 生成 |
 | M2 | 手动：摆站、设容量、生成环线、保存 layout.json、重载一致；相机平移/缩放/删除正常。自动化：`tests/test_auto_xfer.gd`（端头对齐/重复点击不堆叠/参数保留）、`tests/test_transfer.gd`（两模式换向 + 端头边 = 对接位移）；两模式夹具端到端后端 `run` exit 0 |
 | M3 | 填 Key → 对话确定工艺 → 生成三段 TOML（staging）→ **试运行** exit 0 且 trace 生成；刻意让 AI 产一个坏配置 → 试运行报错 → **一键修复** → 再试运行通过；不满意可多轮修订直到用户确认 |
@@ -682,21 +682,22 @@ API：
 # 后端跑一次并导出（Windows PowerShell）
 python -m beamyard.main run --scenario config/<name>/scenario.toml --process config/<name>/process.toml --demand-file config/<name>/demand.toml -r 1 --out results/<name> --export-trace results/<name>/trace.json
 
-# Godot headless 测试
-godot --headless --path <仓库>/godot --script res://tests/runner.gd   # 只是 M0 冒烟，**不是全套**
-```
-
-`tests/runner.gd` 只有 M0 那三条（数据往返/容量表/layout IO），**不代表整套前端测试通过**。
-那 15 个 `tests/test_*.gd` 是**各自独立的 SceneTree 脚本**，逐个跑，各自打印 `XXX OK` /
-`XXX FAIL` 并以 0/1 退出（提交信息里的"Godot 15/15"指的就是它们）：
-
-```bash
+# Godot headless 测试 —— **就下面这一段，没有"另外还要跑一个"**
 cd godot
 for f in tests/test_*.gd; do
   godot --headless --path "$PWD" --script "res://$f" >/dev/null 2>&1 \
     && echo "OK   $f" || echo "FAIL $f"
 done
 ```
+
+每个 `tests/test_*.gd` 都是**各自独立的 SceneTree 脚本**，逐个跑，各自打印 `XXX OK` /
+`XXX FAIL` 并以 0/1 退出（提交信息里的"Godot 32/32"指的就是它们）。
+
+> ⚠ **从前这里有个坑，已经填了（2026-09-20）**：`tests/test_m0_smoke.gd` 当时叫
+> `runner.gd`，**不带 `test_` 前缀**，于是上面这个循环盖不到它 —— 结果它里面有一条断言
+> **红了两天没人发现**。改名不是洁癖，是修这个洞。
+> **规矩：新加测试一律叫 `tests/test_*.gd`**，否则它不会被人跑到；
+> 一条没人跑的断言，等于没写。
 
 注意 `tests/test_viewer.gd` 读 `res://../results/raceway_demo/trace.json` —— **磁盘上没有
 就打印 `VIEWER SKIP` 并以 0 退出**（看着像通过，其实什么都没跑）。所以前端测试前先跑一次

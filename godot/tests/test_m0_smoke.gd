@@ -1,6 +1,12 @@
 extends SceneTree
-## Headless 冒烟测试：`godot --headless --script res://tests/runner.gd`
-## M0 通过标准：打印 "M0 OK"。
+## M0 冒烟：数据往返 / 容量表 / layout IO。通过标准：打印 "M0 SMOKE OK"。
+##
+##   godot --headless --path <godot> --script res://tests/test_m0_smoke.gd
+##
+## ⚠ **它从前叫 `runner.gd`，改名的理由值得记一笔**（2026-09-20）：
+## 那会儿它不在 `tests/test_*.gd` 那个循环里，于是**有一条断言红了两天没人看见**。
+## 名字里的 `test_` 前缀不是装饰 —— 它决定了**这个文件会不会被人跑到**。
+## 一条没人跑的断言，等于没写。
 
 var _fails: PackedStringArray = []
 
@@ -11,10 +17,10 @@ func _init() -> void:
 	_check_layout_io()
 	_check_capacity_retired()
 	if _fails.is_empty():
-		print("M0 OK")
+		print("M0 SMOKE OK")
 		quit(0)
 	else:
-		printerr("M0 FAIL\n- " + "\n".join(_fails))
+		printerr("M0 SMOKE FAIL\n- " + "\n".join(_fails))
 		quit(1)
 
 
@@ -186,6 +192,17 @@ func _check_layout_io_rails() -> void:
 	var path := "user://tmp_m0_rails.json"
 	var err := LayoutIO.save(path, l)
 	_expect(err == OK, "LayoutIO save(rails) err=%s" % str(err))
+
+	# ── 「不落盘」的**第二把牙**：直接查写出去的字节 ────────────────────────
+	# 上面 :183 那条查的是 `to_dict()` 的**返回值** —— 那等于**信任 `save()` 会去调它**。
+	# 这一条查盘上真实的字节，两条路径不同，不是循环论证。
+	#
+	# 夹具里植入了两个哨兵：`"stale"`（tracks，见上）与 `"stale_g"`（movers）——
+	# 一个 `contains("stale")` 同时盖住两条，而且**不管它藏在哪个键名下**都跑不掉。
+	var raw := FileAccess.get_file_as_string(path)
+	_expect(not raw.contains("stale"),
+		"有 rails：文件里不许出现派生量副本（写出去的字节含 \"stale\"）")
+
 	var loaded := LayoutIO.load(path)
 	_expect(loaded != null, "LayoutIO load(rails) not null")
 	if loaded == null:
@@ -193,10 +210,19 @@ func _check_layout_io_rails() -> void:
 	_expect(loaded.rails.size() == 1, "有 rails：rails 保住（实际 %d）" % loaded.rails.size())
 	_expect(loaded.stations.size() == 2, "有 rails：stations 保住（实际 %d）" % loaded.stations.size())
 	_expect(loaded.demand.size() == 1, "有 rails：demand 保住")
-	_expect(loaded.tracks.is_empty(), "有 rails：tracks 不落盘（实际 %d）" % loaded.tracks.size())
-	_expect(loaded.movers.is_empty(), "有 rails：movers 不落盘（实际 %d）" % loaded.movers.size())
-	_expect(loaded.mover_pools.is_empty(), "有 rails：mover_pools 不落盘")
-	# 现算的才是权威：无跑道角色 → 折返闭环分支，龙门吊轨 id = "gan_loop"；文件里那条 "stale" 不许复活
-	GeneratorUtil.ensure_derived(loaded)
+
+	# ⚠ **这里从前有三条「`loaded.tracks/movers/mover_pools` 应为空」，已经删掉** ——
+	# 它们记的是旧口径（`load()` 原样返回文件内容）。`285bf5e` 给 `LayoutIO.load()`
+	# 末尾加了 `ensure_derived()` 之后，**`load()` 返回的是"文件内容 + 现算的派生量"**，
+	# 于是这三条当场变红、并且红了两天没人看见（那会儿这个文件还叫 `runner.gd`，
+	# 不在 `test_*.gd` 循环里）。
+	#
+	# **错的是断言不是代码**：`load()` 现派生是有意的 —— 挂轨站的 `pos_px` 不在文件里
+	# （`StationDef.to_dict()` 对它们抹掉了），不派生就会静默读成 `(0,0)`，
+	# 而 `(0,0)` 不报任何错。`tests/test_station_pos.gd` 正钉着那条。
+	#
+	# 所以这里改成断言**新口径**：load 回来的是**现算结果**，文件里那份不许复活。
+	# 无跑道角色 → 折返闭环分支，龙门吊轨 id = "gan_loop"；文件里那条 "stale" 不许出现。
+	GeneratorUtil.ensure_derived(loaded)   # 幂等，再推一遍结果一样（这里只是把"现算"写明）
 	_expect(loaded.tracks.size() == 1 and str((loaded.tracks[0] as Dictionary)["id"]) == "gan_loop",
-		"有 rails：ensure_derived 现算出 gan_loop（实际 %s）" % str(loaded.tracks))
+		"有 rails：现算出 gan_loop、且文件里那条 \"stale\" 没复活（实际 %s）" % str(loaded.tracks))
