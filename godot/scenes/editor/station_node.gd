@@ -24,6 +24,16 @@ const TYPE_COLORS := {
 }
 
 
+## ⚠ **`def.pos_px` 必须等于 `RailPath.station_pos(def, layout)`** —— 这是条硬依赖，
+## 而它**没有任何东西在代码里保证**，只有 `tests/test_station_pos.gd` 钉着。
+##
+## 两边的公式是同一个：`p0 + dir * (offset_m / scale_m_per_px)`。
+## 写回 `pos_px` 的是 `GeneratorUtil.build_tracks_from_rails()`
+##（挂轨站点的 `pos_px` **不在布局文件里** —— `StationDef.to_dict()` 会把它抹掉）；
+## 回放那边读的是 `RailPath.station_pos()`（只算不写）。
+##
+## **所以"一边用 pos_px、一边用 RailPath"不是可以随便换的写法** ——
+## 换之前先看那条测试。
 func setup(d: StationDef, scale := 1.0) -> void:
 	def = d
 	_scale = scale

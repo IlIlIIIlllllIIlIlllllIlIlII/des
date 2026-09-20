@@ -425,14 +425,17 @@ func _apply_mode() -> void:
 		_enter_replay()
 	elif _replay != null:
 		_replay.unbind()
-	# **模式三要把"背景那两层"收起来**：共享的 `TrackLayer` 和编辑器自己的站点/轨道层，
-	# 跟回放那三层画的是同一批东西 —— 都开着就是**同一根轨、同一个站点画两遍**。
-	# 两边的颜色/徽标口径本来就有细微差别（§3 记过那次漂移），叠在一起看得出来。
+	# **同一批东西只开一套。** 编辑侧和回放侧各有一套站点/轨道的画法，
+	# 都开着就是同一根轨、同一个站点画两遍。
 	#
-	# ⚠ **这是权宜之计，不是收口。** 计划里的收口是"两份轨道渲染合成一份"
-	# （`PLAN_ui.md` 第 5 批），那要先让 `StationNode` 支持"占用叠加"——
-	# 回放的 `StationLayer` 多画了"哪个格位停着哪片梁"，而 `StationNode` 没有。
-	# 在补上那个之前，只能靠"只开一套"避免重影。
+	# 现在收掉的只剩**编辑专属**的那两层：`RailNode`（只画选中框）与
+	# `StationNode`（编辑态的站点框）。**轨道本体不在此列** —— 它已经合成一份了
+	#（共享的 `TrackLayer`，见它的注释），回放也靠它画。
+	#
+	# 站点的两份**不合并**（评估过，写在 `PLAN_ui.md` 第 5 批）：
+	# 重复的只有两行 `draw_rect`，而配色本来就该不同
+	#（编辑态按类型着色，回放态统一灰好让梁的颜色跳出来）；
+	# 合并还要让回放丢掉"同一行标签太挤就抬一行"那套跨站排版。
 	_shared_layers_visible(_mode != WorkbenchMode.M.REPLAY)
 	if _replay != null:
 		_replay.visible = _mode == WorkbenchMode.M.REPLAY

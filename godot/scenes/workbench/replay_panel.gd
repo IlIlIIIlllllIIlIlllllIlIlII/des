@@ -781,6 +781,11 @@ func _content_bounds() -> Rect2:
 	if _layout != null:
 		for s in _layout.stations:
 			var sd := s as StationDef
+			# ⚠ 这里用 `RailPath.station_pos()`，编辑器那边用 `def.pos_px` ——
+			# **两者恒等**（同一套公式 `p0 + dir*(offset_m/scale)`），
+			# 由 `tests/test_station_pos.gd` 钉着。**别随手换掉其中一个**：
+			# 挂了轨的站点，它的 `pos_px` 不在布局文件里（`to_dict()` 会抹掉），
+			# 是 `GeneratorUtil` 在派生时写回来的 —— 谁先谁后有讲究。
 			var p := RailPath.station_pos(sd, _layout)
 			var sz := StationNode.geom_size(sd, _layout.scale_m_per_px)
 			mn = mn.min(p - sz * 0.5)
