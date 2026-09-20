@@ -805,9 +805,9 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 	# （能走到这里说明 `_write_staging()` 的自检过了，所以这份记录不可能是"没生效的值"。）
 	gen["scenario_overrides"] = scenario_overrides.duplicate(true)
 	gen["ai_wrote"] = "仅工序链（[[routes]] + [[parallel]]）；[tracks]/[movers]/[mover_pools]/[scenario]/[[demand]] 由程序按布局生成"
-	var bad := _write(target.path_join("generated.json"), JSON.stringify(gen, "  "))
-	if bad != "":
-		return {"ok": false, "refused": false, "needs": "", "reason": bad, "backups": backed}
+	var gen_err := _write(target.path_join("generated.json"), JSON.stringify(gen, "  "))
+	if gen_err != "":
+		return {"ok": false, "refused": false, "needs": "", "reason": gen_err, "backups": backed}
 	written.append(target.path_join("generated.json"))
 	saved_paths = written
 	state = S_SAVED

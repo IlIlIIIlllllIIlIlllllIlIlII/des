@@ -70,13 +70,13 @@ func _init(profile_: Dictionary = {}) -> void:
 # ------------------------------------------------------------------ 工厂
 
 ## **唯一的选型点**。别在别处再写 `match provider`。
-static func create(provider_id: String, profile_: Dictionary) -> ChatClient:
-	match provider_id:
+static func create(pid: String, profile_: Dictionary) -> ChatClient:
+	match pid:
 		ProviderPresets.PROVIDER_ANTHROPIC:
 			return AnthropicClient.new(profile_)
 		ProviderPresets.PROVIDER_OPENAI_COMPAT:
 			return OpenAICompatClient.new(profile_)
-	push_error("ChatClient.create: 不认识的 provider「%s」" % provider_id)
+	push_error("ChatClient.create: 不认识的 provider「%s」" % pid)
 	return null
 
 

@@ -704,11 +704,11 @@ func _wrap_pairs() -> Dictionary:
 	if _doc == null:
 		return out
 	for tn in _doc.tracks:
-		var name := str(tn)
-		var pos := _doc.track_positions(name)
+		var tname := str(tn)
+		var pos := _doc.track_positions(tname)
 		if pos.size() < 2:
 			continue
-		out[name] = [str(pos[pos.size() - 1]), str(pos[0])]
+		out[tname] = [str(pos[pos.size() - 1]), str(pos[0])]
 	return out
 
 
@@ -878,16 +878,16 @@ class MoverLayer:
 		var items: Array = []
 		var slots := {}
 		for mv in _rc.doc.movers:
-			var name := str(mv)
-			var info := _rc.mover_at(name, _rc.h)
-			var kind := _kind(name)
+			var mover_name := str(mv)
+			var info := _rc.mover_at(mover_name, _rc.h)
+			var kind := _kind(mover_name)
 			var to := str(info["to"])
 			var p := Vector2.ZERO
 			if kind == "gantry":
 				# 龙门吊：大车沿轨走 + 小车横移到工位正上方
-				p = gantry_pos(name, _rc.h)
+				p = gantry_pos(mover_name, _rc.h)
 			elif to != "":
-				var pts := _seg_path(name, str(info["from"]), to, kind)
+				var pts := _seg_path(mover_name, str(info["from"]), to, kind)
 				if pts.size() >= 2:
 					p = RailPath.point_on_polyline(pts, clampf(float(info["u"]), 0.0, 1.0))
 				else:
@@ -897,10 +897,10 @@ class MoverLayer:
 			var key := "%d|%d" % [int(roundf(p.x / 10.0)), int(roundf(p.y / 10.0))]
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
-			items.append({"name": name, "kind": kind, "info": info, "p": p, "n": n})
+			items.append({"name": mover_name, "kind": kind, "info": info, "p": p, "n": n})
 		for it0 in items:
 			var it := it0 as Dictionary
-			var name := str(it["name"])
+			var mover_name := str(it["name"])
 			var kind := str(it["kind"])
 			var info := it["info"] as Dictionary
 			var is_gantry := kind == "gantry"
@@ -909,7 +909,7 @@ class MoverLayer:
 			if _layout != null:
 				for s in _layout.stations:
 					var sd := s as StationDef
-					if sd.id == name:
+					if sd.id == mover_name:
 						box = StationNode.geom_size(sd, _layout.scale_m_per_px)
 						break
 			# 同一位置的移动体**按整框高错开**（错得太少会被 96px 宽的框盖住，看着还是叠的）
@@ -919,7 +919,7 @@ class MoverLayer:
 			# **名单由主场景每帧算好**（`TraceViewer._update_riders`），与站点格位同源：
 			# 空驶腿不算、被别的移动体吊着走时不算、**已经画在某个格位里的也不算**
 			# （一片梁只画一份，见那里的注释）。
-			var riders: Array = _riders.get(name, [])
+			var riders: Array = _riders.get(mover_name, [])
 			if not riders.is_empty():
 				col = _bcolor(str(riders[0]))
 			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:
@@ -929,7 +929,7 @@ class MoverLayer:
 			if not riders.is_empty():
 				draw_string(font, p + Vector2(-box.x * 0.5 + 3.0, box.y * 0.5 - 5.0),
 					str(riders[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.1, 0.1, 0.12))
-			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0), _label_of(name),
+			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0), _label_of(mover_name),
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.85, 0.88, 0.95))
 
 		## 龙门吊在 t 时刻的车体位置（世界像素）。

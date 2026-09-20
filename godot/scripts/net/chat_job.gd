@@ -92,7 +92,7 @@ func result() -> Dictionary:
 	# 所以这里直接盖过去，否则"超时"与"取消"永远分不开（两者处置完全不同）。
 	if timed_out:
 		return ChatClient.failure(0, ChatClient.ERR_TIMEOUT,
-			"等待超过 %d 秒没有拿到回复（服务未响应，或网络太慢）。" % int(_timeout_ms / 1000))
+			"等待超过 %d 秒没有拿到回复（服务未响应，或网络太慢）。" % int(_timeout_ms / 1000.0))
 	if not f:
 		# 调用方在没 done 之前就来读了 —— 报出来，别回一个空字典让它去崩别处
 		return ChatClient.failure(0, ChatClient.ERR_CONNECT, "请求还没结束就读结果")

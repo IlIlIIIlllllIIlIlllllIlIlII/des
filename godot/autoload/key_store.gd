@@ -136,15 +136,15 @@ func _load_ai(cfg: ConfigFile) -> void:
 ## 每个认不出的值都**报出来**（silently 用默认值 = 用户以为生效了、其实没有）。
 func _merge_profile(pid: String, d: Dictionary, base: Dictionary) -> Dictionary:
 	var out := base.duplicate(true)
-	var preset := String(d.get("preset", out.get("preset", "")))
-	if ProviderPresets.has_preset(preset) and ProviderPresets.provider_of_preset(preset) == pid:
-		out["preset"] = preset
-	elif preset != "":
+	var preset_name := String(d.get("preset", out.get("preset", "")))
+	if ProviderPresets.has_preset(preset_name) and ProviderPresets.provider_of_preset(preset_name) == pid:
+		out["preset"] = preset_name
+	elif preset_name != "":
 		# 认不出 / 串了族：退回本族默认档，**但必须报出来**。
 		# 退回是"可恢复"（不报则是静默降级）；保留原字符串则会让这份设置**永远存不下去**
 		# （`validate()` 会一直说不认识），而设置页还没有——用户会卡死。
 		load_warnings.append("provider「%s」档里的预设「%s」不可用（不认识，或属于别的协议族），"
-			% [pid, preset] + "本次已退回默认档「%s」的端点与模型。"
+			% [pid, preset_name] + "本次已退回默认档「%s」的端点与模型。"
 			% ProviderPresets.default_preset_for(pid))
 		out = ProviderPresets.default_profile(ProviderPresets.default_preset_for(pid))
 		# 退回的是"端点与模型"，**不是用户填过的东西**：
@@ -211,18 +211,18 @@ func validate() -> PackedStringArray:
 		if prof.is_empty():
 			errs.append("provider「%s」的档丢了。" % pid)
 			continue
-		var preset := str(prof.get("preset", ""))
+		var preset_name := str(prof.get("preset", ""))
 		# 只有**当前**这一档要求可用：另一档没配好不影响用这一档。
 		if pid != provider:
 			continue
-		if not ProviderPresets.has_preset(preset) \
-				or ProviderPresets.provider_of_preset(preset) != pid:
-			errs.append("当前档的预设「%s」不可用。" % preset)
+		if not ProviderPresets.has_preset(preset_name) \
+				or ProviderPresets.provider_of_preset(preset_name) != pid:
+			errs.append("当前档的预设「%s」不可用。" % preset_name)
 			continue
-		if ProviderPresets.needs_base_url(preset) and str(prof.get("base_url", "")).strip_edges() == "":
-			errs.append("「%s」必须填 base_url（它没有内置端点）。" % ProviderPresets.preset_label(preset))
+		if ProviderPresets.needs_base_url(preset_name) and str(prof.get("base_url", "")).strip_edges() == "":
+			errs.append("「%s」必须填 base_url（它没有内置端点）。" % ProviderPresets.preset_label(preset_name))
 		if str(prof.get("model", "")).strip_edges() == "":
-			errs.append("「%s」必须填模型名。" % ProviderPresets.preset_label(preset))
+			errs.append("「%s」必须填模型名。" % ProviderPresets.preset_label(preset_name))
 	if max_tokens <= 0:
 		errs.append("max_tokens 必须大于 0（当前 %d）。" % max_tokens)
 	if request_timeout_s <= 0.0:
@@ -400,7 +400,11 @@ func settings_path_abs() -> String:
 
 
 ## ConfigFile 是**明文**存储，Godot 没有系统钥匙串 API。设置页必须如实写出来。
-static func is_plaintext_storage() -> bool:
+##
+## **故意不是 static**：`key_store.gd` 没有 `class_name`（`KeyStore` 已被 autoload 占用，
+## 两者重名会撞），所以静态方法只能经实例调 —— 那正是 `static_called_on_instance` 告警。
+## 反正唯一调用方本来就握着 autoload 这个单例，收成实例方法既消警又更直白。
+func is_plaintext_storage() -> bool:
 	return true
 
 

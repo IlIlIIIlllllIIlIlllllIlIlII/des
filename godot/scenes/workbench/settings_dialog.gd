@@ -95,11 +95,11 @@ func _label(t: String) -> Label:
 	return l
 
 
-func _field(parent: Node, name: String, hint: String) -> LineEdit:
+func _field(parent: Node, field_label: String, hint: String) -> LineEdit:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
 	parent.add_child(row)
-	row.add_child(_label(name))
+	row.add_child(_label(field_label))
 	var e := LineEdit.new()
 	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	e.tooltip_text = hint

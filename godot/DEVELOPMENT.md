@@ -703,3 +703,52 @@ done
 就打印 `VIEWER SKIP` 并以 0 退出**（看着像通过，其实什么都没跑）。所以前端测试前先跑一次
 后端导出（上面的命令）。另外这类脚本解析失败时会**挂死而不是退出**（见 `TODO.md` 第 8 条），
 批量跑时给个超时兜底。
+
+---
+
+## 附录 C：GDScript 告警闸门
+
+**背景**：GDScript 的解析告警（`UNUSED_PARAMETER` 之类）**只在编辑器里出**。headless 下
+三种最自然的查法 —— 运行时 `load()` 全项目脚本、`--check-only`、批量跑 `tests/test_*.gd`
+—— **一条都不打印**。所以测试套件对告警是全瞎的，它们只会静静攒着：2026-09-20 一次清点出
+**43 处**，攒了不知道多久没人发现。形状和附录 B 那个 `runner.gd` 的坑一模一样：
+**够不着的检查等于没检查**。
+
+**闸门**：`python -m pytest tests/test_gdscript_warnings.py` —— 跟着 pytest 一起跑，
+不需要单独记。两个部件：
+
+| 文件 | 干什么 |
+|---|---|
+| `godot/tests/warn_probe.gd` | 逐个 `load()` 全项目 `.gd`，另打印 `WARNSET` 行报告各告警档位 |
+| `tests/test_gdscript_warnings.py` | 问引擎该提哪些 → 写 `godot/override.cfg` 把它们提到"错误"级 → 跑探针 → 断言零告警 |
+
+**为什么用 `override.cfg` 而不是改 `project.godot`**：告警档位在**引擎启动时**就读定了，
+运行时 `ProjectSettings.set_setting()` 改不动它 —— 必须落成文件。`override.cfg` 是新文件、
+Godot 会在 `project.godot` 之上叠加它，**不碰用户的项目设置**：万一进程被打断，最坏只留一个
+可删的临时文件（已进 `.gitignore`）。正常跑完 `finally` 会删掉。
+
+**两条设计约束**（都是本仓库的老规矩）：
+
+- **提哪些告警是问引擎的，不写死名单** —— Godot 将来加一类默认"警告"级的新告警，闸门自动跟上；
+- **拿到"零告警"之前，先证明提级真的生效了** —— 否则 `override.cfg` 一旦没被读进去就是**假绿**。
+  这条自检本身就是这个仓库最恨的那类失败的解药。
+
+**找不到 Godot 会 `skip`**（别人的机器上未必装了）：设 `GODOT_BIN` 指向可执行文件即可。
+
+**处理办法**（`res://tests` 由 `project.godot` 的 `directory_rules` 静音，闸门只管生产代码）：
+
+| 告警 | 怎么改 |
+|---|---|
+| `unused_parameter` / `unused_variable` | 名字前加 `_`，或**直接删掉** —— 死参数迟早误导人 |
+| `shadowed_variable*`（撞 `Node.name` / `Node2D.scale`） | 改名。**别加 `_`**：那不是"没人用"，是"撞名"，改完顺手确认没读错 `self.xxx` |
+| `integer_division` | 写成显式的 `/ 1000.0`，并确认截断确实是你想要的 |
+| `unused_signal` | **先查是不是死线**：那批里 `pick_requested` 声明后 connect 了 3 次、却从没 `emit` 过，整条是死的 |
+| 名字被外部契约钉死的 | 只能 `@warning_ignore("...")`，**并在注释里写明为什么** |
+
+> 反例（**唯一保留的 `@warning_ignore`**）：`scenario_params.gd` 的 `seed`。它就是 TOML 键名，
+> `tests/test_frontend_field_parity.py` 钉着"GDScript 顶层 `var` 名 == 后端字段名"——
+> 改成 `rng_seed` 当场把跨端闸门掀红（试过）。这种名字动不得，只能就地静音。
+
+> 2026-09-20 那次整理：43 处 → 0。生产代码 28 处逐条修，其中三处是真东西 ——
+> `pick_requested` 死线（连同 3 处 connect 和 handler 一起删）、`workbench.gd` 一个死变量、
+> `config_fallback.gd` 6 个死参数；`res://tests` 15 处按目录静音。

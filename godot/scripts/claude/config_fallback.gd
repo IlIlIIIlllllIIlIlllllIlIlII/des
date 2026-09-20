@@ -334,15 +334,15 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 	cfg.routes.clear()
 	if has_pallet:
 		# 移动台座流水线：hold 胎架 → pallet 池登车 → 模/浇/养/张压 → 龙门吊卸到存梁
-		cfg.routes["B32"] = _build_pallet_route(layout, nmap, has_jigs, has_rebar,
-			has_storage, has_truck, has_curing, has_mover, warnings)
+		cfg.routes["B32"] = _build_pallet_route(layout, has_jigs, has_rebar,
+			has_storage, has_truck, warnings)
 	else:
-		cfg.routes["B32"] = _build_route(layout, nmap, has_jigs, has_rebar, has_storage,
-			has_truck, has_curing, has_mover, warnings)
+		cfg.routes["B32"] = _build_route(nmap, has_jigs, has_rebar, has_storage,
+			has_truck, has_curing, has_mover)
 
 	# 并行子路线（只有老式链用；台车模型不分叉 —— 见 _build_pallet_route 里"绑扎"的说明）
 	if has_jigs and not has_pallet:
-		cfg.parallel["B32"] = _build_parallel(layout)
+		cfg.parallel["B32"] = _build_parallel()
 
 	# 轨道（v2：layout.tracks[] 多条）
 	for t in layout.tracks:
@@ -376,9 +376,8 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 	return cfg
 
 
-static func _build_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool, has_rebar: bool,
-		has_storage: bool, has_truck: bool, has_curing: bool, has_mover: bool,
-		warnings: Array) -> Array:
+static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
+		has_storage: bool, has_truck: bool, has_curing: bool, has_mover: bool) -> Array:
 	var steps: Array = []
 
 	# 1) 绑扎阶段
@@ -455,9 +454,8 @@ static func _build_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool, h
 	return steps
 
 
-static func _build_pallet_route(layout: YardLayout, nmap: Dictionary, has_jigs: bool,
-		has_rebar: bool, has_storage: bool, has_truck: bool, has_curing: bool,
-		has_mover: bool, warnings: Array) -> Array:
+static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
+		has_rebar: bool, has_storage: bool, has_truck: bool, warnings: Array) -> Array:
 	"""移动台座流水线：hold 胎架 → 池登车 → 正线制梁 → 尾换向 → 返程线蒸养/张拉/压浆
 	→ 头换向 → 龙门吊卸到存梁。
 	端头换向按布局判定：有横移轨 → 摆渡车（cap-N 共享装置，换向瓶颈）；
@@ -720,7 +718,7 @@ static func _gantry_id(layout: YardLayout) -> String:
 ## 并行绑扎子路线（**只有老式工序链用**，要逐行对齐 config/demo_ring/process.toml）。
 ## 台车模型不走这里：并行子路线结束必须把手里的资源全放空，胎架一放就得重新申请，
 ## 同一瞬间会被别的梁按 FIFO 抢走 → 丢位子。详见 _build_pallet_route 里"绑扎"的说明。
-static func _build_parallel(layout: YardLayout) -> Dictionary:
+static func _build_parallel() -> Dictionary:
 	var sub := {}
 	var top := RouteStep.new()
 	top.name = "bind_top"

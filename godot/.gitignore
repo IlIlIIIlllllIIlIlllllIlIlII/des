@@ -6,3 +6,7 @@
 # 连 `.import` 一起忽略：Godot 会为每张图生成一份，**漏了它等于没忽略**。
 shot_*.png
 shot_*.png.import
+
+# `tests/test_gdscript_warnings.py` 跑的时候临时写的告警提级文件：正常跑完会自己删，
+# 只有进程被打断才留得下来。**它会让编辑器里每条告警都变成编译错误**，见到就删。
+override.cfg

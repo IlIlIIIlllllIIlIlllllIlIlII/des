@@ -43,10 +43,10 @@ var _started_ms := 0
 var _label := ""
 
 
-func _init(argv: PackedStringArray, label: String = "", timeout_s: float = DEFAULT_TIMEOUT_S,
+func _init(argv: PackedStringArray, job_label: String = "", timeout_s: float = DEFAULT_TIMEOUT_S,
 		open_console: bool = false, capture: String = DEFAULT_CAPTURE) -> void:
 	_argv = argv
-	_label = label
+	_label = job_label
 	_timeout_ms = int(maxf(timeout_s, 1.0) * 1000.0)
 	_open_console = open_console
 	_capture = capture
@@ -102,7 +102,7 @@ func result() -> Dictionary:
 		if not f:
 			r["code"] = -1
 			r["err"] = ("超过 %d 秒还没跑完，**不等它了**（`OS.execute` 杀不掉，"
-				+ "那条命令可能还在后台跑）。") % int(_timeout_ms / 1000)
+				+ "那条命令可能还在后台跑）。") % int(_timeout_ms / 1000.0)
 	if not f and not to:
 		r["code"] = -1
 		r["err"] = "还没跑完就读结果"

@@ -21,6 +21,12 @@ AppState="*res://autoload/app_state.gd"
 KeyStore="*res://autoload/key_store.gd"
 Jobs="*res://autoload/jobs.gd"
 
+[debug]
+
+; 测试脚手架不与生产代码同标准：tests/ 下的告警一律静音
+; （Godot 默认就靠同一张表排除 res://addons）。
+gdscript/warnings/directory_rules={"res://tests": 0}
+
 [display]
 
 window/size/viewport_width=1600

@@ -21,6 +21,11 @@ var dispatch: String = "fcfs"              # "fcfs" | "edd"
 var install_start: float = NONE_MARKER
 var install_per_day: float = NONE_MARKER
 var horizon: float = NONE_MARKER
+## ⚠ 这个名字**改不得**：它就是 TOML 的键名，而 `tests/test_frontend_field_parity.py`
+## 钉着"GDScript 顶层 `var` 名 == 后端 `ScenarioParams` 字段名"这条跨端闸门
+##（试过改成 `rng_seed`，那条测试当场就红了 —— 闸门是有牙的）。
+## 撞内置函数 `@GlobalScope.seed()` 是这份契约的代价，只能就地静音。
+@warning_ignore("shadowed_global_identifier")
 var seed: int = 42
 var replications: int = 1
 var collect_detail: bool = true

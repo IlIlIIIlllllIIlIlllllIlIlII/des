@@ -114,14 +114,14 @@ func _build(layout: YardLayout) -> void:
 	for r in layout.rails:
 		var rd := r as Dictionary
 		var graph := _adj_gantry if str(rd.get("kind", "")) == "gantry" else _adj_pallet
-		_chain_vertices_on_rail(layout, rd, graph)
+		_chain_vertices_on_rail(rd, graph)
 
 	# 4) 吊具横摆边：龙门吊沿轨走位、吊具从轨上横摆到工位取放
 	for h in hoists:
 		_add_edge(int((h as Dictionary)["from"]), int((h as Dictionary)["to"]), _adj_gantry)
 
 
-func _chain_vertices_on_rail(layout: YardLayout, rd: Dictionary, graph: Array) -> void:
+func _chain_vertices_on_rail(rd: Dictionary, graph: Array) -> void:
 	var ends: Array = rd.get("ends", [])
 	if ends.size() != 2:
 		return

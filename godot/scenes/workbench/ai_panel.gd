@@ -14,8 +14,6 @@ extends PanelContainer
 ##   · 工序链 / 报错原文是机器文本 → `CodeEdit` 只读 + **不折行** + 可选中复制；
 ##   · 状态是一句话 → 单行。
 
-signal request_settings
-
 var _session: GenerateSession = null
 
 # 控件全部来自 `AiPanel.tscn`（几何、层级、文案在那边，编辑器里可拖）。

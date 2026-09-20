@@ -951,7 +951,6 @@ func _finish_rail(world: Vector2) -> void:
 		_rail_preview.visible = false
 		_rail_drawing = false
 		return
-	var kind := "gantry" if _rail_kind_idx == 4 else "pallet"
 	var base := "pallet_line"
 	if _rail_kind_idx == 4:
 		base = "gantry_line"
@@ -1071,7 +1070,6 @@ func _place_storage_matrix(origin: Vector2) -> void:
 		_layout.stations.append(sd)
 		var node := StationNode.new()
 		node.setup(sd, _layout.scale_m_per_px)
-		node.pick_requested.connect(_on_station_pick)
 		_stations_layer.add_child(node)
 	_show_toast("已布置 %d×%d 个存梁台座" % [rows, cols])
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
@@ -1195,7 +1193,6 @@ func _rebuild_station_nodes() -> void:
 	for sd in _layout.stations:
 		var node := StationNode.new()
 		node.setup(sd, _layout.scale_m_per_px)
-		node.pick_requested.connect(_on_station_pick)
 		_stations_layer.add_child(node)
 	_sync_selection_visuals()   # 选中集存的是模型对象，所以重建节点后选中不丢
 
@@ -1297,7 +1294,6 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	_layout.stations.append(sd)
 	var node := StationNode.new()
 	node.setup(sd, _layout.scale_m_per_px)
-	node.pick_requested.connect(_on_station_pick)
 	_stations_layer.add_child(node)
 	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
 	_select_station(node)
@@ -1376,10 +1372,6 @@ func _unique_id(base: String) -> String:
 		i += 1
 		candidate = "%s%d" % [base, i]
 	return candidate
-
-
-func _on_station_pick(node: StationNode) -> void:
-	_select_station(node)
 
 
 ## 自由（未挂轨）资源拖动：靠近可挂轨道→吸附成挂轨；否则推出轨道（不得停在轨上）。
@@ -2958,9 +2950,9 @@ class RailNode:
 	var selected := false
 	var _scale := 1.0 / 12.0   # 米/像素（与全局一致）
 
-	func setup(r: Dictionary, scale := 1.0 / 12.0) -> void:
+	func setup(r: Dictionary, scale_m_per_px := 1.0 / 12.0) -> void:
 		rail = r
-		_scale = scale
+		_scale = scale_m_per_px
 		queue_redraw()
 
 	## 两条钢轨离中心线的距离（像素）。`_draw()` 与命中判定**共用这一个算式**，

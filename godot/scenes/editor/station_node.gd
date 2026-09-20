@@ -2,8 +2,6 @@ class_name StationNode
 extends Node2D
 ## 编辑器画布上的场站节点（自绘）。持有 StationDef 数据模型，position == def.pos_px。
 
-signal pick_requested(node: StationNode)
-
 var def: StationDef = null
 var selected := false
 var draggable := true
@@ -34,9 +32,9 @@ const TYPE_COLORS := {
 ##
 ## **所以"一边用 pos_px、一边用 RailPath"不是可以随便换的写法** ——
 ## 换之前先看那条测试。
-func setup(d: StationDef, scale := 1.0) -> void:
+func setup(d: StationDef, scale_m_per_px := 1.0) -> void:
 	def = d
-	_scale = scale
+	_scale = scale_m_per_px
 	if def != null:
 		position = def.pos_px
 	queue_redraw()

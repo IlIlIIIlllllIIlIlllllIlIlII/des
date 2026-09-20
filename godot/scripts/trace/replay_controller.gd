@@ -82,9 +82,9 @@ func _apply(e: Dictionary) -> void:
 	var ty := str(e.get("type", ""))
 	match ty:
 		"occ_acquire":
-			_on_acquire(str(e.get("resource", "")), str(e.get("beam", "")), float(e.get("t", 0.0)))
+			_on_acquire(str(e.get("resource", "")), str(e.get("beam", "")))
 		"occ_release":
-			_on_release(str(e.get("resource", "")), str(e.get("beam", "")), float(e.get("t", 0.0)))
+			_on_release(str(e.get("resource", "")), str(e.get("beam", "")))
 		"beam_step_start":
 			var b := _beam(str(e.get("beam", "")))
 			b["step"] = str(e.get("step", ""))
@@ -115,7 +115,7 @@ func _beam(id: String) -> Dictionary:
 	return beams[id] as Dictionary
 
 
-func _on_acquire(res: String, beam: String, t: float) -> void:
+func _on_acquire(res: String, beam: String) -> void:
 	if res == "":
 		return
 	# 段键（"轨道:A-B"）不占槽位 —— 段的行程由 TraceDoc.mover_segs 全量预建，
@@ -129,7 +129,7 @@ func _on_acquire(res: String, beam: String, t: float) -> void:
 	_hold[res] = m
 
 
-func _on_release(res: String, beam: String, t: float) -> void:
+func _on_release(res: String, beam: String) -> void:
 	if res == "" or doc.is_segment(res):
 		return
 	var m: Dictionary = _hold.get(res, {})

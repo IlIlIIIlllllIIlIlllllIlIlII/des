@@ -321,4 +321,4 @@ static func over_size_reason(blocks: Array, messages: Array) -> String:
 		return ""
 	return ("这一轮要发的内容有约 %d 千字，超过 %d 千字的上限。"
 		+ "**没有发出去**（截断后发等于让模型看着半截工艺写链）。"
-		+ "请开新一轮对话，或把工艺说明写短一点。") % [int(n / 1000), int(MAX_CHARS / 1000)]
+		+ "请开新一轮对话，或把工艺说明写短一点。") % [int(n / 1000.0), int(MAX_CHARS / 1000.0)]
