@@ -25,7 +25,9 @@ func _initialize() -> void:
 		_finish(null)
 		return
 	var s := GenerateSession.new(layout, PromptBuilder.layout_constraints(layout), null, {})
-	var panel := AiPanel.new()
+	# ⚠ **必须从场景实例化，不能 `AiPanel.new()`** —— 控件树现在是 `AiPanel.tscn` 的一部分，
+	# 裸 `.new()` 拿到的是一个没有子节点的 `PanelContainer`，`@onready` 里那些 `%名` 全部取空。
+	var panel := (load("res://scenes/workbench/AiPanel.tscn") as PackedScene).instantiate()
 	root.add_child(panel)
 	await process_frame
 	panel.bind(s)

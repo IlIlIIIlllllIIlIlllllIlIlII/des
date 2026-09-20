@@ -2,8 +2,9 @@
 
 [ext_resource type="Script" uid="uid://b604llseo64d7" path="res://scenes/workbench/workbench.gd" id="1_wb"]
 [ext_resource type="Script" uid="uid://dmeegskljpiqv" path="res://scenes/workbench/yard_canvas.gd" id="2_canvas"]
-[ext_resource type="Script" uid="uid://cwt2unpx8bshv" path="res://scenes/workbench/ai_panel.gd" id="3_ai"]
-[ext_resource type="Script" uid="uid://cljlsdmp8r2mg" path="res://scenes/workbench/replay_panel.gd" id="4_replay"]
+[ext_resource type="PackedScene" path="res://scenes/workbench/ReplayTimeline.tscn" id="5_tl"]
+[ext_resource type="PackedScene" path="res://scenes/workbench/AiPanel.tscn" id="3_ai"]
+[ext_resource type="PackedScene" path="res://scenes/workbench/ReplayPanel.tscn" id="4_replay"]
 
 [node name="Workbench" type="Control" unique_id=551157111]
 layout_mode = 3
@@ -133,7 +134,7 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 140)
 layout_mode = 2
 
-[node name="AiPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=1250968589]
+[node name="AiPanel" parent="Root/CanvasStage" instance=ExtResource("3_ai")]
 unique_name_in_owner = true
 visible = false
 layout_mode = 1
@@ -144,9 +145,8 @@ anchor_bottom = 1.0
 offset_left = -420.0
 grow_horizontal = 0
 grow_vertical = 2
-script = ExtResource("3_ai")
 
-[node name="ReplayPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=1188030888]
+[node name="ReplayPanel" parent="Root/CanvasStage" instance=ExtResource("4_replay")]
 unique_name_in_owner = true
 visible = false
 layout_mode = 1
@@ -157,7 +157,20 @@ anchor_bottom = 1.0
 offset_left = -420.0
 grow_horizontal = 0
 grow_vertical = 2
-script = ExtResource("4_replay")
+
+[node name="ReplayTimeline" parent="Root/CanvasStage" instance=ExtResource("5_tl")]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 12
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 200.0
+offset_top = -96.0
+offset_right = -440.0
+offset_bottom = -8.0
+grow_horizontal = 2
 
 [node name="EmptyHint" type="Label" parent="Root/CanvasStage" unique_id=1068048827]
 unique_name_in_owner = true

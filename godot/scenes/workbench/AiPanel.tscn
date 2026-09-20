@@ -1,0 +1,141 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/ai_panel.gd" id="1_ai"]
+
+[node name="AiPanel" type="PanelContainer"]
+custom_minimum_size = Vector2(420, 0)
+layout_mode = 3
+script = ExtResource("1_ai")
+
+[node name="Root" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="StatusLabel" type="Label" parent="Root"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="InputRow" type="HBoxContainer" parent="Root"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="InputEdit" type="TextEdit" parent="Root/InputRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 64)
+layout_mode = 2
+size_flags_horizontal = 3
+placeholder_text = "跟模型说一句话（没有链时 = 第一轮描述；已有链时 = 改一轮）"
+
+[node name="BtnCol" type="VBoxContainer" parent="Root/InputRow"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="SendBtn" type="Button" parent="Root/InputRow/BtnCol"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "发送"
+
+[node name="OpsRow" type="HBoxContainer" parent="Root"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="TrialBtn" type="Button" parent="Root/OpsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "试运行"
+
+[node name="RepairBtn" type="Button" parent="Root/OpsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "一键修复"
+
+[node name="SaveBtn" type="Button" parent="Root/OpsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "落盘"
+
+[node name="CancelBtn" type="Button" parent="Root/OpsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "取消"
+
+[node name="Sep" type="HSeparator" parent="Root"]
+layout_mode = 2
+
+[node name="Scroll" type="ScrollContainer" parent="Root"]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="Col" type="VBoxContainer" parent="Root/Scroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 8
+
+[node name="HeadRounds" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "轮次"
+
+[node name="RoundsBox" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="HeadProse" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "AI 说明（为什么这么排）"
+
+[node name="Prose" type="RichTextLabel" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 80)
+layout_mode = 2
+bbcode_enabled = true
+fit_content = true
+scroll_active = false
+selection_enabled = true
+
+[node name="HeadSteps" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "工序清单（实际写成了什么）"
+
+[node name="Steps" type="CodeEdit" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 140)
+layout_mode = 2
+editable = false
+
+[node name="WarnsBox" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="ErrorBox" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="ErrHead" type="Label" parent="Root/Scroll/Col/ErrorBox"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "报错（原文）"
+
+[node name="CopyErrBtn" type="Button" parent="Root/Scroll/Col/ErrorBox"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "「一键修复」要喂回模型的就是这段，别转述"
+text = "复制报错原文"
+
+[node name="ErrorText" type="CodeEdit" parent="Root/Scroll/Col/ErrorBox"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+editable = false
+
+[node name="TrialLabel" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3

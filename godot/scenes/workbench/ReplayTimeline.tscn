@@ -1,0 +1,64 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/replay_timeline.gd" id="1_tl"]
+
+[node name="ReplayTimeline" type="PanelContainer"]
+layout_mode = 3
+script = ExtResource("1_tl")
+
+[node name="V" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="Bar" type="HFlowContainer" parent="V"]
+layout_mode = 2
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 4
+
+[node name="PlayBtn" type="Button" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "▶ 播放"
+
+[node name="SpeedLabel" type="Label" parent="V/Bar"]
+layout_mode = 2
+text = "倍速"
+
+[node name="SpeedOpt" type="OptionButton" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ResetBtn" type="Button" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "回到起点"
+
+[node name="FitBtn" type="Button" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "把整个场地框进视野。**切模式不会自动做这件事** —— 那会把你摆好的视角冲掉"
+text = "适应视野"
+
+[node name="JumpBtn" type="Button" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "⏭ 下一个动作"
+
+[node name="SlowCheck" type="CheckBox" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "有移动体在走时把播放速度压到 0.05×（否则一次走行只占几分钟，看着像瞬移）"
+text = "动作慢放"
+
+[node name="TimeLabel" type="Label" parent="V/Bar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "—"
+
+[node name="TimeSlider" type="HSlider" parent="V"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+max_value = 1.0
+step = 0.01

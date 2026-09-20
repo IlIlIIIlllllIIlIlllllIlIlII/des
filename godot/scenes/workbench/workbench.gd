@@ -711,28 +711,27 @@ func _rebuild_tracks() -> void:
 # UI 构建
 # ---------------------------------------------------------------------------
 
-## 把 `c` 摆到父节点的某个矩形上。**先设锚点、再手工给四个 offset。**
+## ⚠ **这里从前有个 `_anchor_rect(c, preset, l, t, r, b)`，已经删掉了** ——
+## 锚点全部移进了 .tscn，一个调用点都不剩。
 ##
-## ⚠ **不能只用 `set_anchors_preset(preset)`** —— 那个默认会
-## "**重算 offset 以保持当前矩形**"，而这里调用时控件尺寸还是它自己的
-## `custom_minimum_size`、父节点也还没排版（尺寸 0），算出来的 offset 是死的，
-## **之后再也不跟着父节点走**。
+## 但**它挡的那个坑还在**，谁要在运行时代码里摆一个 Control，先把这段读完：
 ##
-## 实测栽过三次，**每次都不报错**：
+##   不能只用 `set_anchors_preset(preset)` —— 那个默认会
+##   "**重算 offset 以保持当前矩形**"，而调用时控件尺寸还是它自己的
+##   `custom_minimum_size`、父节点也还没排版（尺寸 0），算出来的 offset 是死的，
+##   **之后再也不跟着父节点走**。
+##
+##   正确做法是 `set_anchors_preset(preset, true)`（**true = 只设锚点、别动 offset**），
+##   然后自己把四个 `offset_*` 写上去。
+##
+## 实测栽过三次，**每次都不报错**，只是画面上少一块：
 ##   · 提示条 —— 整条画在屏幕外（`tests/test_toast_visible.gd` 钉着）；
 ##   · 浮层化后的画布 —— 卡在 `custom_minimum_size` 的 `(500, 0)`，
 ##     SubViewport 跟着只有 16px 高，**画布上什么都看不见**；
 ##   · 空态提示 —— 长句被 autowrap 折成一列、贴在左上角。
 ##
-## 收成一个函数，是因为"记得每次都补 offset"这件事迟早会忘 —— 忘了就是一次静默的空白。
-static func _anchor_rect(c: Control, preset: int, l: float, t: float, r: float, b: float) -> void:
-	c.set_anchors_preset(preset, true)   # true = 只设锚点，别动 offset
-	c.offset_left = l
-	c.offset_top = t
-	c.offset_right = r
-	c.offset_bottom = b
-
-
+## 写进 .tscn 就没有这个问题了（锚点和 offset 是同一次赋值），
+## **这也是"搬进 .tscn"顺手消掉的一类坑**。
 func _bind_ui() -> void:
 	# **本函数不再"造"界面。** 静态控件树在 `Workbench.tscn` —— 打开 Godot 编辑器就能
 	# 看到、能拖、能直接改锚点和尺寸。这里只做三件事：
@@ -844,10 +843,13 @@ func _bind_ui() -> void:
 	(%AddDemandBtn as Button).pressed.connect(_on_add_demand)
 	_brief_edit.text_changed.connect(_on_brief_changed)
 
-	# ── 模式三：时间轴由 `replay_panel.gd` 造好后**挂到舞台底部悬浮** ─────
-	# 面板管"看什么"，时间轴管"看到哪一刻"，两者的生命周期不一样 —— 所以分两处挂。
-	_canvas_host.add_child(_replay.timeline)
-	_anchor_rect(_replay.timeline, Control.PRESET_BOTTOM_WIDE, 200, -96, -440, -8)
+	# ── 模式三：底部的回放时间轴 ──────────────────────────────────────
+	# 面板管"看什么"，时间轴管"看到哪一刻"，两者的生命周期不一样 —— 所以它是
+	# `CanvasStage` 的孩子（`Workbench.tscn` 里的 `%ReplayTimeline`），**位置在编辑器里调**。
+	#
+	# 从前这里是把 `replay_panel.gd` 现造的时间轴**抢过来挂上**再 `_anchor_rect()`。
+	# 现在不用了：节点本来就在正确的父节点下、锚点也写好了，这里只剩"把句柄给它"。
+	_replay.attach_timeline(%ReplayTimeline)
 
 	# ── 空态提示 ────────────────────────────────────────────────────────
 	# **画布上一句话都不说的时候，得有人告诉用户下一步做什么。**

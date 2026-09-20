@@ -35,8 +35,9 @@ var _world: Node2D = null
 var _camera: Camera2D = null
 var _station_layer: Node2D = null
 var _mover_layer: Node2D = null
-## 底栏（时间轴）—— 它挂在**工作台**底部，不在这块面板里
-var timeline: Control = null
+## 底栏（时间轴）—— 它是 `CanvasStage` 的孩子（铺到整个窗口底部），**不归本面板造**。
+## 由工作台调 `attach_timeline()` 接上来。
+var timeline: ReplayTimeline = null
 ## 建图层时要来的那份窄接口 —— 离场时不清，因为「适应视野」按钮还要用它
 var _session: WorkbenchMode.CanvasSession = null
 
@@ -63,14 +64,18 @@ var _slow_moves := true
 var _beam_rows: Dictionary = {}
 var _beam_colors: Dictionary = {}
 
+## 时间轴那四个：**节点在 `ReplayTimeline.tscn`，句柄由 `attach_timeline()` 收进来。**
+## 名字保持原样，是为了让下面两千行里的 `_slider` / `_play_btn` 一处都不用改。
 var _slider: HSlider
 var _time_lbl: Label
 var _play_btn: Button
 var _speed_opt: OptionButton
-var _status: Label
-var _beam_box: VBoxContainer
-var _picker: OptionButton
-var _empty: Label
+# ── 以下来自 `ReplayPanel.tscn`（几何、层级、文案在那边，编辑器里可拖）。
+# **配色与字号仍在这里给** —— `UiStyle` 的承诺是"一处定义、处处引用"，抄进 .tscn 就作废了。
+@onready var _status: Label = %StatusLabel
+@onready var _beam_box: VBoxContainer = %BeamBox
+@onready var _picker: OptionButton = %Picker
+@onready var _empty: Label = %EmptyLabel
 var _trace_paths: PackedStringArray = PackedStringArray()
 
 
@@ -79,129 +84,63 @@ var _trace_paths: PackedStringArray = PackedStringArray()
 # UI
 # ---------------------------------------------------------------------------
 
-func _build_ui() -> void:
-	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 6)
-	add_child(root)
-
-	# 空态 / 横幅（"还没选 trace"、"这份 trace 跟画布对不上"）
-	_empty = Label.new()
-	_empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+func _bind_ui() -> void:
+	# **不造界面** —— 控件树在 `ReplayPanel.tscn`（可在 Godot 编辑器里直接拖）。
+	# 这里只做接线 + 上色。凡是"数量由数据决定"的（梁行、资源分组、历史选择器的条目），
+	# 仍然由下面那些 `_refresh_*()` / `_build_*()` 在 `bind()` 时现造。
 	_empty.add_theme_color_override("font_color", UiStyle.WARN)
 	_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	_empty.visible = false
-	root.add_child(_empty)
-
-	# 历史选择器：**每份 trace 自带它当时用的 layout**
-	var pick_row := HBoxContainer.new()
-	pick_row.add_theme_constant_override("separation", 6)
-	root.add_child(pick_row)
-	var pl := Label.new()
-	pl.text = "回放哪一次"
-	pick_row.add_child(pl)
-	_picker = OptionButton.new()
-	_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_picker.item_selected.connect(_on_pick)
-	pick_row.add_child(_picker)
-
-	root.add_child(HSeparator.new())
-
-	var t := Label.new()
-	t.text = "梁 / 当前工序"
-	t.add_theme_color_override("font_color", UiStyle.ACCENT)
-	root.add_child(t)
-	_beam_box = VBoxContainer.new()
-	_beam_box.add_theme_constant_override("separation", 2)
-	# ScrollContainer 默认只把子节点撑到**最小宽度**，不撑满可视宽度 ——
-	# 那样每行会被压成"进度条 80px + 工序文字剩 4px"，文字全被 clip_text 裁掉
-	# （用户看到的就是每行只有一个色块加一个小点）。关掉横向滚动即可让它撑满。
-	_beam_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	scroll.add_child(_beam_box)
-	root.add_child(scroll)
-
-	_status = Label.new()
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_status.add_theme_color_override("font_color", UiStyle.MUTED)
 	_status.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	root.add_child(_status)
+	# 分区标题用 `ACCENT`，跟正文灰拉开 —— 它是导航用的
+	(%BeamHead as Label).add_theme_color_override("font_color", UiStyle.ACCENT)
 
-	_build_timeline()
+	# 历史选择器：**每份 trace 自带它当时用的 layout**
+	_picker.item_selected.connect(_on_pick)
 
 
-## 时间轴 —— **挂在工作台底部悬浮**（`PLAN_ui.md` §5），不在这块面板里。
-## 做成一棵独立的控件树、由工作台锚到 `stage` 底部：面板管"看什么"，
-## 时间轴管"看到哪一刻"，两者的生命周期不一样。
-func _build_timeline() -> void:
-	timeline = PanelContainer.new()
-	timeline.name = "ReplayTimeline"
-	timeline.visible = false
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 2)
-	timeline.add_child(v)
+## 接上底部时间轴 —— **工作台在 `_bind_ui()` 里调一次**。
+##
+## 时间轴**不归这块面板造**：它的结构在 `ReplayTimeline.tscn`，位置由 `Workbench.tscn`
+## 的锚点说了算（它要铺到整个窗口底部，**必须能跑出右栏那 420px**）。
+## 这里只做两件事：把控件收进来、把信号接上。
+##
+## **播放逻辑一行没动，全留在本文件**（`_playing` / `_seek` / `_process` 那一套）。
+## 时间轴只提供"用户操作了"这个**事实**，怎么响应是面板的事 —— 所以它那边
+## 一行播放逻辑都没有，改播放行为不会找错文件。
+func attach_timeline(t: ReplayTimeline) -> void:
+	timeline = t
+	_play_btn = t.play_btn
+	_slider = t.slider
+	_speed_opt = t.speed_opt
+	_time_lbl = t.time_lbl
 
-	var bar := HFlowContainer.new()
-	bar.add_theme_constant_override("h_separation", 8)
-	bar.add_theme_constant_override("v_separation", 4)
-	v.add_child(bar)
-	_play_btn = _make_button("▶ 播放", _on_play_toggle)
-	bar.add_child(_play_btn)
-	var sp_lbl := Label.new()
-	sp_lbl.text = "倍速"
-	bar.add_child(sp_lbl)
-	_speed_opt = OptionButton.new()
-	# 一场仿真是几十天（~500h），而移动体真正走行的时间占比不到 1% ——
-	# 倍速要能拉到很大，否则"播放"基本看不到动静
+	# 倍速条目：**`SPEEDS` 是本文件定义的，所以表在这儿建** ——
+	# 让时间轴自己也定义一份的话，两边迟早漂开。
 	for s in SPEEDS:
 		var sl := str(int(s)) if s == floorf(s) else str(s)
 		_speed_opt.add_item(sl + "×")
 	_speed_opt.selected = SPEEDS.find(1.0)
-	_speed_opt.item_selected.connect(func(i: int): _speed = SPEEDS[i])
-	bar.add_child(_speed_opt)
-	bar.add_child(_make_button("回到起点", func(): _seek(0.0)))
-	# **适应视野由用户主动点** —— 切模式不自动动相机（见 `bind()` 里的注释）
-	var fit_btn := _make_button("适应视野", func(): fit_once(_session))
-	fit_btn.tooltip_text = "把整个场地框进视野。**切模式不会自动做这件事** —— 那会把你摆好的视角冲掉"
-	bar.add_child(fit_btn)
-	bar.add_child(_make_button("⏭ 下一个动作", _on_jump_next))
-	var slow := CheckBox.new()
-	slow.text = "动作慢放"
-	slow.button_pressed = _slow_moves
-	slow.tooltip_text = "有移动体在走时把播放速度压到 0.05×（否则一次走行只占几分钟，看着像瞬移）"
-	slow.toggled.connect(func(on: bool): _slow_moves = on)
-	bar.add_child(slow)
-	_time_lbl = Label.new()
-	_time_lbl.text = "—"
-	bar.add_child(_time_lbl)
 
-	_slider = HSlider.new()
-	_slider.min_value = 0.0
-	_slider.max_value = 1.0
-	_slider.step = 0.01
-	_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_slider.custom_minimum_size = Vector2(200, 0)
-	# 拖动进度条 = 实时跳转。程序内更新一律用 set_value_no_signal（见 _seek），
-	# 所以这里不需要"拖动中"守卫 —— 加了反而会把拖动时的跳转全屏蔽掉。
-	_slider.value_changed.connect(func(v: float): _seek(v))
-	_slider.drag_started.connect(func():
+	t.slow_check.button_pressed = _slow_moves
+	t.play_btn.pressed.connect(_on_play_toggle)
+	t.reset_btn.pressed.connect(func() -> void: _seek(0.0))
+	t.jump_btn.pressed.connect(_on_jump_next)
+	# **适应视野由用户主动点** —— 切模式不自动动相机（见 `bind()` 里的注释）
+	t.fit_btn.pressed.connect(func() -> void: fit_once(_session))
+
+	t.seeked.connect(_seek)
+	t.slow_toggled.connect(func(on: bool) -> void: _slow_moves = on)
+	t.speed_selected.connect(func(i: int) -> void: _speed = SPEEDS[i])
+	# 按下滑块（还没松）就把"正在播放"停掉 —— 边播边拖会打架
+	t.drag_started.connect(func() -> void:
 		if _playing:
 			_playing = false
 			_play_btn.text = "▶ 播放")
-	v.add_child(_slider)
-
-
-func _make_button(text: String, cb: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	if cb.is_valid():
-		b.pressed.connect(cb)
-	return b
 
 
 func _ready() -> void:
-	_build_ui()
+	_bind_ui()
 	# **`visible = false` 停不了 `_process`** —— 不显式关的话，
 	# 模式一里这块面板还会继续推进仿真（`PLAN_ui.md` §7 第 5 条）。
 	set_process(false)

@@ -18,27 +18,43 @@ signal request_settings
 
 var _session: GenerateSession = null
 
-var _status: Label
-var _rounds: VBoxContainer
-var _prose: RichTextLabel
-var _steps: CodeEdit
-var _warns: VBoxContainer
-var _error_box: VBoxContainer
-var _error_text: CodeEdit
-var _trial: Label
-var _input: TextEdit
-var _b_send: Button
-var _b_trial: Button
-var _b_repair: Button
-var _b_save: Button
-var _b_cancel: Button
+# 控件全部来自 `AiPanel.tscn`（几何、层级、文案在那边，编辑器里可拖）。
+# **配色与字号仍在这里给**（`_style_head()` / `_style_code()`），
+# 因为 `UiStyle` 的承诺是"一处定义、处处引用" —— 抄进 .tscn 就作废了。
+@onready var _status: Label = %StatusLabel
+@onready var _rounds: VBoxContainer = %RoundsBox
+@onready var _prose: RichTextLabel = %Prose
+@onready var _steps: CodeEdit = %Steps
+@onready var _warns: VBoxContainer = %WarnsBox
+@onready var _error_box: VBoxContainer = %ErrorBox
+@onready var _error_text: CodeEdit = %ErrorText
+@onready var _trial: Label = %TrialLabel
+@onready var _input: TextEdit = %InputEdit
+@onready var _b_send: Button = %SendBtn
+@onready var _b_trial: Button = %TrialBtn
+@onready var _b_repair: Button = %RepairBtn
+@onready var _b_save: Button = %SaveBtn
+@onready var _b_cancel: Button = %CancelBtn
 var _last_rounds := -1
 var _last_raw := ""
 
 
 func _ready() -> void:
-	custom_minimum_size = Vector2(420, 0)
-	_build()
+	# **不造界面**，只接线和上色。结构在 `AiPanel.tscn`。
+	_input.text_changed.connect(_refresh)
+	_b_send.pressed.connect(_on_send)
+	_b_trial.pressed.connect(_on_trial)
+	_b_repair.pressed.connect(_on_repair)
+	_b_save.pressed.connect(_on_save)
+	_b_cancel.pressed.connect(_on_cancel)
+	# 「一键修复」要喂回模型的就是**原文**，所以复制按钮直接抄 `_error_text`
+	(%CopyErrBtn as Button).pressed.connect(func() -> void:
+		DisplayServer.clipboard_set(_error_text.text))
+	for l in [%HeadRounds, %HeadProse, %HeadSteps, %ErrHead]:
+		_style_head(l as Label)
+	_style_code(_steps)
+	_style_code(_error_text)
+	_status.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 
 
 func bind(session: GenerateSession) -> void:
@@ -48,121 +64,16 @@ func bind(session: GenerateSession) -> void:
 	_refresh()
 
 
-func _build() -> void:
-	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 6)
-	add_child(root)
-
-	# ── 状态：一句话（`state` + `stage` 都由逻辑核给）
-	_status = Label.new()
-	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
-	root.add_child(_status)
-
-	# ── 输入：改一轮 / 发起
-	var input_row := HBoxContainer.new()
-	input_row.add_theme_constant_override("separation", 6)
-	root.add_child(input_row)
-	_input = TextEdit.new()
-	_input.custom_minimum_size = Vector2(0, 64)
-	_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input.placeholder_text = "跟模型说一句话（没有链时 = 第一轮描述；已有链时 = 改一轮）"
-	_input.text_changed.connect(_refresh)
-	input_row.add_child(_input)
-	var btn_col := VBoxContainer.new()
-	btn_col.add_theme_constant_override("separation", 4)
-	input_row.add_child(btn_col)
-	_b_send = Button.new()
-	_b_send.text = "发送"
-	_b_send.pressed.connect(_on_send)
-	btn_col.add_child(_b_send)
-
-	# ── 操作：全部走 `can_*()`，**不在这里写条件**
-	var ops := HBoxContainer.new()
-	ops.add_theme_constant_override("separation", 6)
-	root.add_child(ops)
-	_b_trial = _op(ops, "试运行", _on_trial)
-	_b_repair = _op(ops, "一键修复", _on_repair)
-	_b_save = _op(ops, "落盘", _on_save)
-	_b_cancel = _op(ops, "取消", _on_cancel)
-
-	root.add_child(HSeparator.new())
-
-	# ── 当前这一版（**常驻、不随历史滚走**）
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	root.add_child(scroll)
-	var col := VBoxContainer.new()
-	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	col.add_theme_constant_override("separation", 8)
-	scroll.add_child(col)
-
-	col.add_child(_head("轮次"))
-	_rounds = VBoxContainer.new()
-	_rounds.add_theme_constant_override("separation", 2)
-	col.add_child(_rounds)
-
-	col.add_child(_head("AI 说明（为什么这么排）"))
-	_prose = RichTextLabel.new()
-	_prose.bbcode_enabled = true
-	_prose.fit_content = true
-	_prose.selection_enabled = true          # 能选中复制
-	_prose.scroll_active = false
-	_prose.custom_minimum_size = Vector2(0, 80)
-	col.add_child(_prose)
-
-	col.add_child(_head("工序清单（实际写成了什么）"))
-	_steps = _code_box(140)
-	col.add_child(_steps)
-
-	_warns = VBoxContainer.new()
-	_warns.add_theme_constant_override("separation", 2)
-	col.add_child(_warns)
-
-	_error_box = VBoxContainer.new()
-	_error_box.add_theme_constant_override("separation", 4)
-	col.add_child(_error_box)
-	var et := _head("报错（原文）")
-	_error_box.add_child(et)
-	var copy := Button.new()
-	copy.text = "复制报错原文"
-	copy.tooltip_text = "「一键修复」要喂回模型的就是这段，别转述"
-	copy.pressed.connect(func() -> void:
-		DisplayServer.clipboard_set(_error_text.text))
-	_error_box.add_child(copy)
-	_error_text = _code_box(120)
-	_error_box.add_child(_error_text)
-
-	_trial = Label.new()
-	_trial.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	col.add_child(_trial)
-
-
-func _head(t: String) -> Label:
-	var l := Label.new()
-	l.text = t
+## 分区小标题。**用 `ACCENT` 而不是正文色** —— 它是导航用的，不该跟内容抢注意力。
+func _style_head(l: Label) -> void:
 	l.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	l.add_theme_color_override("font_color", UiStyle.ACCENT)
-	return l
 
 
 ## 机器文本：**等宽、只读、不折行** —— 折了就看不出缩进和版本。
-func _code_box(h: int) -> CodeEdit:
-	var c := CodeEdit.new()
-	c.editable = false
-	c.wrap_mode = TextEdit.LINE_WRAPPING_NONE
-	c.custom_minimum_size = Vector2(0, h)
+## （只读 / 不折行 / 高度都已经写进 `AiPanel.tscn`，这里只给字号。）
+func _style_code(c: CodeEdit) -> void:
 	c.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	return c
-
-
-func _op(parent: Node, text: String, cb: Callable) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.pressed.connect(cb)
-	parent.add_child(b)
-	return b
 
 
 # ------------------------------------------------------------------ 动作
