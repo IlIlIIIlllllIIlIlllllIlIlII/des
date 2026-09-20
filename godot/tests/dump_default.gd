@@ -7,7 +7,7 @@ extends SceneTree
 
 
 func _initialize() -> void:
-	var ps: PackedScene = load("res://scenes/editor/LayoutEditor.tscn") as PackedScene
+	var ps: PackedScene = load("res://scenes/workbench/Workbench.tscn") as PackedScene
 	if ps == null:
 		printerr("加载失败")
 		quit(1)

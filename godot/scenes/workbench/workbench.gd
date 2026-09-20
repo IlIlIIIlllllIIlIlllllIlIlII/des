@@ -1,6 +1,37 @@
 extends Control
 ## 布局编辑器（功能1）：拖拽摆场站 → 确定资源位置+数量 → 保存 layout.json。
-## UI 全部代码构建（避免手写复杂 .tscn）。
+##
+## **界面分两半**（这是本文件现在最容易看错的一件事，先读这段再动手）：
+##   · **静态控件树 → `Workbench.tscn`**（可在 Godot 编辑器里直接拖、直接改锚点与尺寸）。
+##   · **本文件 → 行为 + 按数据长出来的东西**（模板按钮、属性行、需求行、画布内部结构）。
+##
+## 那条线本来划在"UI 全部代码构建（避免手写复杂 .tscn）"—— 划错了：代价是
+## **打开编辑器看不到任何面板**，想调个间距只能改代码再跑一遍。用户 2026-09-20 定的新线，
+## 搬完之后调版面是拖，不是改代码。
+##
+## ⚠ 接线一律走 `%名`（`unique_name_in_owner`），**不用 `$A/B/C` 路径** ——
+## 让"版面重排"与"代码接线"互不牵连。
+## 反过来：**删掉 `Workbench.tscn` 里某个 `unique_name_in_owner` 勾 = 这里当场取到 null**。
+## 改名同理。这两件事都不会有编译期提示，只有运行时报错。
+##
+## ⚠ **`Workbench.tscn` 里写不住注释。** Godot 保存场景时是**从资源数据重新序列化**的，
+## 而 `;` 注释不属于资源 —— 在编辑器里存一次就全没了（实测：2026-09-20 存了一次，
+## 三十来行设计说明一夜清空）。所以**"为什么"一律写在本文件里**，那边只放结构。
+## 下面这段版面约定就是为了替代那些会被吃掉的注释。
+##
+## ── 版面约定（改 `Workbench.tscn` 前读这段）────────────────────────
+##   · **左右栏、模式条、时间轴全是浮层**（挂在 `CanvasStage` 上，不是画布的兄弟）。
+##     用户要的"左侧收起 / 右侧抽屉滑出 / 底部悬浮"本身就是浮层语义（`PLAN_ui.md` §4 D2）。
+##     它们显隐**不改画布矩形** —— 那条不变量是"切模式视野不跳"的全部依据，
+##     `test_modeswitch.gd` 的 `_check_rect()` 钉着它。
+##   · **顶栏用 `HFlowContainer`，别换成 `HBoxContainer`**：控件总宽会顶满逻辑宽度
+##     （窗口 `aspect=expand`，窗口变窄逻辑宽度也变小），HBox 不换行，右边的按钮会被切出可视区。
+##   · **铺满屏幕的浮层一律 `mouse_filter = 2`（IGNORE）**：`ModeBar` 和 `EmptyHint` 都是。
+##     不关的话它们会把画布的鼠标事件整条吃掉（按钮本身仍然点得到，IGNORE 只影响空白带）。
+##   · `%PaletteItems` 是个**空壳容器**，只为给 8 个模板按钮一个位置 ——
+##     它们在 `_bind_ui()` 里按 `TEMPLATES` 现造。想改按钮出现在哪，拖这个壳就行。
+##   · **画布 `%CanvasWrap` 别加 `custom_minimum_size`**：它的锚点是 FULL_RECT，
+##     撑满 `CanvasStage` 就对了；给它一个最小尺寸会让 SubViewport 缩水成看不见的一条。
 
 # 模板资源（浇筑/张拉/压浆不在编辑器出现：浇筑是工序、张/压为自由移动设备，
 # 均由生产 toml 自动加入，回放时以设备面板显示）
@@ -33,22 +64,35 @@ var _session: WorkbenchMode.CanvasSession = null
 ## `_on_gen_ring` / `_on_auto_xfer` 点一下就能把硬约束改掉，
 ## 而它们**不是画布输入**，画布那道门闸拦不住（`PLAN_ui.md` §7 第 4 条）。
 ##
-## **收起它们不改画布矩形** —— 它们全是浮层（见 `_build_ui` 里那个 `stage`）。
+## **收起它们不改画布矩形** —— 它们全是浮层（见 `Workbench.tscn` 里那个 `CanvasStage`）。
+## 名单在 `_bind_ui()` 里按**视觉顺序**列出来，不是扫出来的 —— 加一个编辑态按钮就要加一行。
 var _edit_only: Array[Control] = []
+
+# ── 从 `Workbench.tscn` 取句柄的字段 ────────────────────────────────
+#
+# 一律用 `%名`（`unique_name_in_owner`）而不是 `$A/B/C` 路径 —— **在编辑器里把面板
+# 拖到别的父节点下、或中间插一层容器，代码都不会断**。这是"搬进 .tscn 让人工调版面"
+# 这件事能成立的前提：版面可以自由重排，接线不跟着重排。
+#
+# ⚠ **字段名不许改**：测试全是按 `wb.get("_字段名")` 取东西的
+# （`test_modeswitch` / `test_workbench_freeze` / `test_viewer` / `test_toast_visible`）。
 ## 左栏模板面板（浮层）。
-var _left_panel: Control = null
+@onready var _left_panel: Control = %LeftPanel
 ## 空场地时画布上那句话。**只在编辑态 + 空场地时显示**（见 `_update_empty_hint()`）。
-var _empty_hint: Label = null
+@onready var _empty_hint: Label = %EmptyHint
 ## 顶栏那一层（浮层）。它的高度会变，而**变的是面板的顶边，不是画布**。
-var _top_bar: Control = null
+@onready var _top_bar: Control = %TopBar
+## 模式切换那一条（浮层）。**它不进 `_edit_only`** —— 三种模式都得看得见。
+@onready var _mode_bar: Control = %ModeBar
 ## 设置对话框。懒建一次、留着复用 —— 它是**模态**的，画布在下面一直活着。
 var _settings: SettingsDialog = null
-## 模式三那块面板。**懒建一次、之后复用** —— 图层是向画布借的，销毁了下次还得重建。
-var _replay: ReplayPanel = null
-## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉（第 3 批做真内容，现在只是占位面板）。
+## 模式三那块面板。**跟随场景实例化，不再懒建** —— 它是 `Workbench.tscn` 里的一个节点了，
+## 图层仍然向画布借（销毁了下次还得重建，所以也**不许**在切模式时 free 它）。
+@onready var _replay: ReplayPanel = %ReplayPanel
+## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉。
 ## **两块都是浮层** —— 换来换去画布矩形纹丝不动。
-var _right_tabs: TabContainer = null
-var _ai_panel: AiPanel = null
+@onready var _right_tabs: TabContainer = %RightTabs
+@onready var _ai_panel: AiPanel = %AiPanel
 ## **生成会话挂在工作台上，不挂在面板上**（`PLAN_ui.md` §4 D4）。
 ## 抽屜只是视图；"闭环回退"（模式三 → 模式二继续微调）要求会话**跨模式活着** ——
 ## 挂在面板上的话，一切模式就跟着面板一起被丢掉了。
@@ -70,10 +114,12 @@ var _saved_fingerprint := ""
 
 # 画布
 ## 画布本体搬去 `YardCanvas` 了（`PLAN_ui.md` 第 1 批）。
-var _canvas: YardCanvas
+## `CanvasWrap` 是个**自带构造逻辑**的控件（`yard_canvas.gd` 的 `_init()` 里建
+## SubViewport / Camera2D / 各绘制层）—— 它在 .tscn 里只是个空壳。
+@onready var _canvas: YardCanvas = %CanvasWrap
 ## **画布唯一的家**。切模式**不许碰它的子节点** —— `_assert_canvas_intact()` 按它验。
-var _canvas_host: Control = null
-## 以下**全是画布成员的别名引用**，在 `_build_ui()` 里赋一次。
+@onready var _canvas_host: Control = %CanvasStage
+## 以下**全是画布成员的别名引用**，在 `_bind_ui()` 里赋一次。
 ## 之所以要别名：本文件有两千行在用它（拖动 / 命中 / 吸附 / 属性面板 / 铺轨 / 矩阵），
 ## 改名字等于全文件重写一遍，而这一步要的是**行为零变化**。
 ## **不许在别处重新赋值** —— 那会让本文件与画布指向两套东西。
@@ -124,13 +170,14 @@ var _rail_kind := "pallet"
 var _rail_draw_from := Vector2.ZERO
 var _rail_preview: Line2D
 var _matrix_arm := false
-var _rail_kind_opt: OptionButton
-var _matrix_rows: SpinBox
-var _matrix_cols: SpinBox
-var _rail_draw_btn: Button
-var _matrix_btn: Button
+## 以下六个都来自 `Workbench.tscn` 的顶栏（那个 `_edit_only` 段）。
+@onready var _rail_kind_opt: OptionButton = %RailKindOpt
+@onready var _matrix_rows: SpinBox = %MatrixRows
+@onready var _matrix_cols: SpinBox = %MatrixCols
+@onready var _rail_draw_btn: Button = %DrawRailBtn
+@onready var _matrix_btn: Button = %MatrixBtn
 ## 绘制工具（铺轨 / 存梁矩阵）的提示文字。**不是** `WorkbenchMode`，见 `_set_tool()`。
-var _tool_lbl: Label
+@onready var _tool_lbl: Label = %ToolLabel
 var _template_drag: Dictionary = {}
 var _ghost_snap_active := false
 var _ghost_snap_pos := Vector2.ZERO
@@ -139,7 +186,7 @@ var _panning := false
 var _pan_last := Vector2.ZERO
 
 # 面板引用
-var _inspector_box: VBoxContainer
+@onready var _inspector_box: VBoxContainer = %InspectorBox
 # 位置输入框引用：拖拽时原地刷新数值（不重建面板，避免选中/焦点丢失）
 var _insp_pos_x: SpinBox = null
 var _insp_pos_y: SpinBox = null
@@ -147,16 +194,16 @@ var _insp_offset: SpinBox = null
 var _insp_anchor_ro: Label = null
 var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个 SpinBox
 var _insp_rail_len: SpinBox = null
-var _demand_box: VBoxContainer
-var _brief_edit: TextEdit
-var _scenario_label: Label
+@onready var _demand_box: VBoxContainer = %DemandBox
+@onready var _brief_edit: TextEdit = %BriefEdit
+@onready var _scenario_label: Label = %ScenarioLabel
 var _ui_building := false
 
 
 func _ready() -> void:
 	# 根 Control 放行：让画布区域的鼠标事件落到 _unhandled_input（否则被根 STOP 吞掉）
 	mouse_filter = Control.MOUSE_FILTER_PASS
-	_build_ui()
+	_bind_ui()
 	_session = WorkbenchMode.CanvasSession.new(_canvas)
 	if AppState.current_layout != null:
 		_layout = AppState.current_layout
@@ -686,69 +733,45 @@ static func _anchor_rect(c: Control, preset: int, l: float, t: float, r: float, 
 	c.offset_bottom = b
 
 
-func _build_ui() -> void:
-	# 根：**普通 Control，不是 VBoxContainer**。
+func _bind_ui() -> void:
+	# **本函数不再"造"界面。** 静态控件树在 `Workbench.tscn` —— 打开 Godot 编辑器就能
+	# 看到、能拖、能直接改锚点和尺寸。这里只做三件事：
+	#   ① 把场景里的控件收进字段；② 接线；③ 往空壳里填**按数据长出来**的东西。
 	#
-	# 为什么：VBox 里"工具栏在上、画布在下"，而**工具栏的高度是会变的** ——
-	# 非编辑态收起那一排改布局的按钮，`HFlowContainer` 少折一行，工具栏从 72 掉到 36，
-	# 下面的画布就跟着变高。实测就是这个数：画布矩形 `(0,72,1600,1528)` → `(0,36,1600,1564)`。
-	# 也就是说**"画布矩形不变"只做到了一半** —— 面板浮起来了，工具栏还没。
+	# 那条分界线不是审美，是**能不能搬**：模板按钮、属性行、需求行、画布里的站点与轨道，
+	# 它们的**数量由布局数据决定**，搬进 .tscn 只会得到一堆空壳。
 	#
-	# 现在画布铺满根节点（`stage`，FULL_RECT），工具栏也是浮层（最后一个孩子，画在最上面）。
-	# 于是画布的矩形与**别的任何控件怎么变**彻底无关。面板顶边跟着工具栏走，
-	# 但那变的是**面板**，不是画布 —— 见 `_sync_panel_tops()`。
-	var root := Control.new()
-	add_child(root)
-	_anchor_rect(root, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
-
-	# 画布的家：铺满。**第一个孩子** → 在最底下，上面浮着工具栏和左右栏。
-	var stage := Control.new()
-	stage.name = "CanvasStage"
-	root.add_child(stage)
-	_anchor_rect(stage, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
-
-	# 顶部工具栏：**浮层**。包一层 PanelContainer 给它个底，
-	# 否则画布会从按钮的缝隙里透出来。
+	# 句柄一律走 `%名`（`unique_name_in_owner`），**不用 `$A/B/C` 路径** ——
+	# 于是你在编辑器里把面板拖到别的父节点下、或中间插一层容器，接线都不会断。
 	#
-	# 里面用 HFlowContainer 而不是 HBoxContainer —— 控件总宽会顶满 1600 逻辑宽度
-	# （窗口 aspect=expand，窗口变窄逻辑宽度也变小），HBox 不会换行，右边的按钮会被
-	# 切出可视区。Flow 会自动折行，保证都点得到。
-	var bar := PanelContainer.new()
-	bar.name = "TopBar"
-	root.add_child(bar)
-	_anchor_rect(bar, Control.PRESET_TOP_WIDE, 0, 0, 0, 0)
-	bar.resized.connect(_sync_panel_tops)
-	var toolbar := HFlowContainer.new()
-	toolbar.add_theme_constant_override("h_separation", 8)
-	toolbar.add_theme_constant_override("v_separation", 6)
-	bar.add_child(toolbar)
-	_top_bar = bar
-	_scenario_label = Label.new()
-	_scenario_label.text = "方案：—"
-	toolbar.add_child(_scenario_label)
+	# ⚠ **字段名不许改**：`test_modeswitch` / `test_workbench_freeze` / `test_viewer`
+	# 全是按 `wb.get("_字段名")` 取东西的，不看节点路径。
 
-	# 模式切换。**这三个按钮只负责显示，判断全在 `set_mode()` / `can_enter_mode()`** ——
-	# 按钮自己去 `if 能不能进` 就是 §15.4 说的"判断散进控件"。
-	var modes := HBoxContainer.new()
-	modes.add_theme_constant_override("separation", 2)
-	toolbar.add_child(modes)
-	for m in [WorkbenchMode.M.EDIT, WorkbenchMode.M.AI, WorkbenchMode.M.REPLAY]:
-		var mb := Button.new()
-		mb.text = WorkbenchMode.name_of(int(m))
-		mb.toggle_mode = true
-		mb.focus_mode = Control.FOCUS_NONE
-		# 灰态与悬停文案由 `_apply_mode_buttons()` 按 `can_enter_mode()` 统一给，这里不写死
-		mb.pressed.connect(_on_mode_button.bind(int(m)))
-		modes.add_child(mb)
-		_mode_btns[int(m)] = mb
-
-	# 比例尺已写死成 12 px/米（`YardLayout.SCALE_M_PER_PX`），原来的「像素/米」可写框去掉 ——
-	# 它就是当年演示布局被改成 2 px/米、以及"同一个场地两种比例"的来源。
+	# ── 编辑态专属的一批（退到模式二/三时整排收起）──────────────────────
+	# 它们直接改 `_layout`，而**不是画布输入**，所以画布那道门闸拦不住 —— 只能整排收起。
+	# `%LeftPanel` 也在里面：它同样是编辑态的。
 	#
-	# **从这里到「载入布局」全是编辑态专属**：它们直接改 `_layout`，
-	# 而**不是画布输入**，所以画布那道门闸拦不住 —— 只能整排收起。
-	_add_edit_only(toolbar, _make_button("生成环线", _on_gen_ring))
-	_rail_kind_opt = OptionButton.new()
+	# 顺序照 `Workbench.tscn` 里顶栏的排列写，便于对照；**顺序本身不影响行为** ——
+	# `_apply_mode()` 是整排一起设可见性。
+	_edit_only.assign([
+		%GenRingBtn, %RailKindOpt, %DrawRailBtn,
+		%MatrixLabel, %MatrixRows, %MatrixX, %MatrixCols, %MatrixBtn,
+		%AutoXferBtn, %ToolLabel,
+		%NewEmptyBtn, %LoadBtn, %SaveBtn,
+		%LeftPanel,
+	])
+
+	# 顶栏接线**全收在这一处** —— 从前是 `_make_button()` 顺手连的，
+	# 那让"哪个按钮连了什么"散在几十行里，加一个按钮就得读一遍整段。
+	_top_bar.resized.connect(_sync_panel_tops)
+	(%GenRingBtn as Button).pressed.connect(_on_gen_ring)
+	(%NewEmptyBtn as Button).pressed.connect(_on_new_empty)
+	(%LoadBtn as Button).pressed.connect(_on_load)
+	(%SaveBtn as Button).pressed.connect(_on_save)
+	(%SettingsBtn as Button).pressed.connect(_on_settings)
+
+	# 轨型的条目留在代码里：这是**领域数据**（五种轨型 → 落到哪个 `rail.kind`，
+	# 见 `_on_rail_kind_changed()`），不是版面。
 	_rail_kind_opt.add_item("台车线（普通）")
 	_rail_kind_opt.add_item("台车前进线")
 	_rail_kind_opt.add_item("台车返回线")
@@ -756,52 +779,27 @@ func _build_ui() -> void:
 	_rail_kind_opt.add_item("龙门吊轨")
 	_rail_kind_opt.selected = 0
 	_rail_kind_opt.item_selected.connect(_on_rail_kind_changed)
-	_add_edit_only(toolbar, _rail_kind_opt)
-	_rail_draw_btn = _make_button("铺轨", Callable())
-	_rail_draw_btn.toggle_mode = true
 	_rail_draw_btn.toggled.connect(_on_rail_draw_toggled)
-	_add_edit_only(toolbar, _rail_draw_btn)
-	var ml := Label.new()
-	ml.text = "存梁矩阵"
-	_add_edit_only(toolbar, ml)
-	_matrix_rows = _make_spin(1, 20)
-	_add_edit_only(toolbar, _matrix_rows)
-	var mx := Label.new()
-	mx.text = "×"
-	_add_edit_only(toolbar, mx)
-	_matrix_cols = _make_spin(1, 40)
-	_add_edit_only(toolbar, _matrix_cols)
-	_matrix_btn = _make_button("布置", Callable())
-	_matrix_btn.toggle_mode = true
 	_matrix_btn.toggled.connect(_on_matrix_toggled)
-	_add_edit_only(toolbar, _matrix_btn)
-	_add_edit_only(toolbar, _make_button("自动横移成环", _on_auto_xfer))
-	_tool_lbl = Label.new()
 	_tool_lbl.add_theme_font_size_override("font_size", UiStyle.FONT_TOOL)
-	_add_edit_only(toolbar, _tool_lbl)
-	# 「开哪一份场地」的三个入口。**启动不再静默造场地**，所以这三个是必需的
-	# （`PLAN_ui.md` §7「启动时给什么场地」）：
-	# 新建 / 载入文件。"载入示例场地"那个按钮**没有做** —— 用户 2026-09-18 定：不需要。
-	_add_edit_only(toolbar, _make_button("新建空场地", _on_new_empty))
-	_add_edit_only(toolbar, _make_button("载入布局…", _on_load))
-	_add_edit_only(toolbar, _make_button("保存布局", _on_save))
-	# 「AI 对话生成配置 ▶」那个按钮去掉了 —— 模式切换里已经有「工艺配置」。
-	toolbar.add_child(_make_button("设置", _on_settings))
 
-	# 画布**先加**，铺满整个舞台（`stage` 在函数开头就建好了）。
-	#
-	# ⚠ **必须 `_anchor_rect()`，不能只 `set_anchors_preset()`** —— 见那个函数的注释。
-	# 只设 preset 的话画布会卡在自己的 `custom_minimum_size`（500×0），
-	# SubViewport 跟着只有 16px 高，**画布上什么都看不见且不报错**。
-	#
-	# 左右栏是**浮在画布上面的浮层**，不是它的兄弟 —— 用户要的
-	# "左侧收起 / 右侧抽屉滑出 / 底部悬浮"**本身就是浮层语义**（`PLAN_ui.md` §4 D2）。
-	# 从前那样（`HBoxContainer` + `custom_minimum_size`）下**任何面板显隐都会改画布矩形**：
-	# 收起左栏画布就变宽、切模式视野跟着跳。
-	_canvas = YardCanvas.new()
-	stage.add_child(_canvas)
-	_anchor_rect(_canvas, Control.PRESET_FULL_RECT, 0, 0, 0, 0)
-	_canvas_host = stage   # 画布唯一的家；切模式只改可见性，绝不碰这里
+	# ── 模式切换：三个按钮**只负责显示**，判断全在 `set_mode()` / `can_enter_mode()`。
+	# 按钮自己去 `if 能不能进` 就是 §15.4 说的"判断散进控件"。
+	# 文案也从 `WorkbenchMode` 取，**不在 .tscn 里写死** —— 写两份迟早对不上。
+	_mode_btns = {
+		WorkbenchMode.M.EDIT: %ModeEdit as Button,
+		WorkbenchMode.M.AI: %ModeAI as Button,
+		WorkbenchMode.M.REPLAY: %ModeReplay as Button,
+	}
+	for m in _mode_btns:
+		var mb := _mode_btns[m] as Button
+		mb.text = WorkbenchMode.name_of(int(m))
+		mb.pressed.connect(_on_mode_button.bind(int(m)))
+
+	# ── 画布 ───────────────────────────────────────────────────────────
+	# 下面这些**必须留在代码里**：它们是 `YardCanvas` 在自己 `_init()` 里造的
+	#（SubViewport / Camera2D / 各绘制层），不是本场景的节点 —— `.tscn` 里的
+	# `CanvasWrap` 只是个空壳，它的子节点要等 `_init()` 跑完才有。
 	_canvas_rect = _canvas.canvas_rect
 	_vp = _canvas.viewport
 	_world = _canvas.world
@@ -811,30 +809,6 @@ func _build_ui() -> void:
 	_overlay = _canvas.overlay
 	# 覆盖层的接线**留在本文件** —— "点一下该干什么"是编辑器的知识，不是画布的知识
 	_overlay.gui_input.connect(_on_canvas_input)
-
-	# 左侧模板面板：**浮层**（贴左、通高）。后加 → 画在画布上面、也先拿到鼠标。
-	var palette := PanelContainer.new()
-	stage.add_child(palette)
-	_anchor_rect(palette, Control.PRESET_LEFT_WIDE, 0, 0, 190.0, 0)
-	palette.custom_minimum_size = Vector2(190, 0)
-	_left_panel = palette
-	_edit_only.append(palette)   # 非编辑态收起（但**画布矩形不受影响**，它就是为此浮起来的）
-	var pl := VBoxContainer.new()
-	pl.add_theme_constant_override("separation", 4)
-	palette.add_child(pl)
-	var title := Label.new()
-	title.text = "资源模板（拖到画布）"
-	pl.add_child(title)
-	for t in TEMPLATES:
-		pl.add_child(_make_template_button(t))
-	var hint := Label.new()
-	hint.text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除\n双击模板快速添加\n\n\
-台车跑道：铺「台车前进线」+「台车返回线」\n→ 点工具栏「自动横移成环」补横移轨\n\n\
-规则：资源不可重叠（拖动中会标红，松手回退）\n\
-例外：移动台座可从模板/养护棚上穿过去"
-	hint.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	hint.add_theme_color_override("font_color", UiStyle.MUTED)
-	pl.add_child(hint)
 
 	# 编辑器自己的两层 + 三个编辑手势装饰。**它们不进画布**：回放不需要选中/幽灵/框选。
 	_rails_layer = _canvas.add_layer("Rails", YardCanvas.Z_RAILS)
@@ -854,88 +828,39 @@ func _build_ui() -> void:
 	_rail_preview.visible = false
 	_world.add_child(_rail_preview)
 
-	# 右侧属性/需求（Tab）：**浮层**（贴右、通高），跟左栏一个道理。
-	# 模式二把它换成 AI 抽屉 —— 两块都浮着，所以换来换去**画布矩形纹丝不动**。
-	_right_tabs = TabContainer.new()
-	stage.add_child(_right_tabs)
-	_anchor_rect(_right_tabs, Control.PRESET_RIGHT_WIDE, -300.0, 0, 0, 0)
-	_right_tabs.custom_minimum_size = Vector2(300, 0)
-	_right_tabs.name = "RightTabs"
-	var right_tabs := _right_tabs
-	# 属性页
-	var prop_page := VBoxContainer.new()
-	prop_page.name = "属性"
-	right_tabs.add_child(prop_page)
-	_inspector_box = VBoxContainer.new()
-	_inspector_box.add_theme_constant_override("separation", 4)
-	prop_page.add_child(_inspector_box)
-	var hint2 := Label.new()
-	hint2.text = "选中画布上的站点后在此编辑。"
-	hint2.add_theme_color_override("font_color", UiStyle.MUTED)
-	hint2.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
-	prop_page.add_child(hint2)
-	# 需求页
-	var demand_scroll := ScrollContainer.new()
-	demand_scroll.name = "需求与工艺"
-	right_tabs.add_child(demand_scroll)
-	var demand_page := VBoxContainer.new()
-	demand_scroll.add_child(demand_page)
-	demand_scroll.set_h_size_flags(Control.SIZE_EXPAND_FILL)
-	var d_title := Label.new()
-	d_title.text = "需求行（梁型/数量/入场/架梁/截止）"
-	demand_page.add_child(d_title)
-	_demand_box = VBoxContainer.new()
-	demand_page.add_child(_demand_box)
-	var add_dem := _make_button("＋ 添加需求行", _on_add_demand)
-	demand_page.add_child(add_dem)
-	var b_title := Label.new()
-	b_title.text = "工艺说明（自然语言，供 AI 对话）"
-	demand_page.add_child(b_title)
-	_brief_edit = TextEdit.new()
-	_brief_edit.custom_minimum_size = Vector2(0, 140)
+	# ── 左栏：模板按钮按 `TEMPLATES` 现造，插在标题与提示之间那个空 VBox 里 ──
+	for t in TEMPLATES:
+		%PaletteItems.add_child(_make_template_button(t))
+	var palette_hint := %PaletteHint as Label
+	palette_hint.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	palette_hint.add_theme_color_override("font_color", UiStyle.MUTED)
+
+	# ── 右栏 ───────────────────────────────────────────────────────────
+	# 配色与字号从 `UiStyle` 给，**不写进 .tscn** —— 那边抄一份，"一处定义、处处引用"
+	# 这个承诺就当场作废（`TODO.md` §23.3 第 4 条）。
+	var prop_hint := %PropHint as Label
+	prop_hint.add_theme_color_override("font_color", UiStyle.MUTED)
+	prop_hint.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	(%AddDemandBtn as Button).pressed.connect(_on_add_demand)
 	_brief_edit.text_changed.connect(_on_brief_changed)
-	demand_page.add_child(_brief_edit)
 
-	# 模式二的右栏。**第 2a 批只是占位** —— 它存在的理由是让"画布冻结"有一个
-	# **真能进**的模式可以验。真内容第 3 批做，要用的接口 `TODO.md` §24 已经留好了。
-	_ai_panel = AiPanel.new()
-	stage.add_child(_ai_panel)
-	_anchor_rect(_ai_panel, Control.PRESET_RIGHT_WIDE, -420.0, 0, 0, 0)
-	_ai_panel.visible = false
-
-	# 模式三：右栏是"在制梁体监控"，**时间轴挂在底部悬浮**（`PLAN_ui.md` §5）。
-	# 两者分开挂：面板管"看什么"，时间轴管"看到哪一刻"，生命周期不一样。
-	_replay = ReplayPanel.new()
-	stage.add_child(_replay)
-	_anchor_rect(_replay, Control.PRESET_RIGHT_WIDE, -420.0, 0, 0, 0)
-	_replay.visible = false
-	stage.add_child(_replay.timeline)
+	# ── 模式三：时间轴由 `replay_panel.gd` 造好后**挂到舞台底部悬浮** ─────
+	# 面板管"看什么"，时间轴管"看到哪一刻"，两者的生命周期不一样 —— 所以分两处挂。
+	_canvas_host.add_child(_replay.timeline)
 	_anchor_rect(_replay.timeline, Control.PRESET_BOTTOM_WIDE, 200, -96, -440, -8)
 
-	# **空态提示**：画布上一句话都不说的时候，得有人告诉用户下一步做什么。
+	# ── 空态提示 ────────────────────────────────────────────────────────
+	# **画布上一句话都不说的时候，得有人告诉用户下一步做什么。**
 	# 从前这里永远被那份"默认场地"盖着，所以从来没做过空态 ——
 	# 用户永远看不到"这里什么都没有、从左边拖一个开始"（`PLAN_ui.md` §7）。
-	_empty_hint = Label.new()
-	_empty_hint.name = "EmptyHint"
-	_empty_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE   # 别挡住画布的鼠标
-	_empty_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_empty_hint.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_empty_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_empty_hint.text = "这里还是一块空场地。\n\n" \
-		+ "从左边的资源模板拖一个到画布上开始摆；\n" \
-		+ "已经有一份布局的话，用顶栏的「载入布局…」打开。"
 	_empty_hint.add_theme_color_override("font_color", UiStyle.MUTED)
-	_empty_hint.visible = false
-	stage.add_child(_empty_hint)
-	# 留一圈边距：不然长句会被 autowrap 折成一列、贴在左上角
-	_anchor_rect(_empty_hint, Control.PRESET_FULL_RECT, 80, 80, -80, -80)
 
 	_sync_panel_tops()
 
 
 ## 顶栏高度变了 → 把三块浮层的**顶边**跟着挪。
 ##
-## **挪的是面板，不是画布。** 画布铺满 `stage`，与顶栏多高无关 ——
+## **挪的是面板，不是画布。** 画布铺满 `CanvasStage`，与顶栏多高无关 ——
 ## 这条分工就是"切模式画布矩形不变"能成立的全部原因：
 ## 能让的东西全让到面板那边去，画布这边一步都不让。
 func _sync_panel_tops() -> void:
@@ -945,18 +870,18 @@ func _sync_panel_tops() -> void:
 	for p in [_left_panel, _right_tabs, _ai_panel]:
 		if p != null:
 			(p as Control).offset_top = h
+	# 模式切换条是 `TOP_WIDE`（**上下锚点都在顶边**）—— 它的高度由两个 offset
+	# **之差**决定，所以这两个数得**成对**挪。只挪 `offset_top` 的话，
+	# 它会从工具栏底边一路拉到屏幕底边。
+	if _mode_bar != null:
+		_mode_bar.offset_top = h
+		_mode_bar.offset_bottom = h
 
 
 func _on_mode_button(m: int) -> void:
 	if not set_mode(m):
 		# 没切成（守卫拒绝）—— 按钮得弹回去，否则它显示成"已经在那个模式了"
 		_apply_mode_buttons()
-
-
-## 加一个**只在编辑态可见**的顶栏控件。
-func _add_edit_only(toolbar: HFlowContainer, c: Control) -> void:
-	toolbar.add_child(c)
-	_edit_only.append(c)
 
 
 func _make_button(text: String, cb: Callable) -> Button:

@@ -65,11 +65,19 @@ layout.json（坐标/容量/需求/scale，编辑器↔渲染器共用）─ 提
 ```
 
 ### 2.2 模式与场景切换
-- 单一 Godot 工程，`Main.tscn` 为导航中枢：
-  - 布局编辑模式（默认）→ `scenes/editor/LayoutEditor.tscn`
-  - 生成对话框（对话 + 试运行 + 迭代闭环）→ `scenes/generate/GenerateDialog.tscn`
-  - 回放模式 → `scenes/viewer/TraceViewer.tscn`
-  - 设置 → `scenes/settings/SettingsDialog.tscn`
+
+> ⚠ **本节是主菜单时代的写法，已经作废。** 主菜单第 4 批取消了，四个入口并成
+> **一块画布上的三个模式**（见 `PLAN_ui.md`）。下面那些 `Main.tscn` / `scenes/generate/` /
+> `scenes/viewer/` 路径**在磁盘上都不存在了**；`scenes/editor/LayoutEditor.tscn`
+> 那个兼容壳也在 2026-09-20 删掉了（界面搬进 `Workbench.tscn` 之后它只剩一层间接）。
+> **现在唯一的入口是 `scenes/workbench/Workbench.tscn`** —— 它同时是 `project.godot`
+> 里的 `run/main_scene`。
+
+- 单一 Godot 工程，三个模式共用一块画布：
+  - 布局编辑（默认）→ `scenes/workbench/Workbench.tscn`
+  - 工艺配置 → 同上，`set_mode(WorkbenchMode.M.AI)`
+  - 施工回放 → 同上，`set_mode(WorkbenchMode.M.REPLAY)`
+  - 设置 → `scenes/workbench/settings_dialog.gd`（**弹窗，不是场景**）
 - 跨场景共享状态放 Autoload：
   - `AppState`（当前 `YardLayout`、最近配置目录、最近 trace 路径、模式切换请求）
   - `KeyStore`（`user://settings.cfg`：API key / 模型 / python 路径 / open_console）

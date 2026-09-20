@@ -9,7 +9,7 @@ var _fails: PackedStringArray = []
 
 
 func _initialize() -> void:
-	var editor := ((load("res://scenes/editor/LayoutEditor.tscn") as PackedScene).instantiate() as Node)
+	var editor := ((load("res://scenes/workbench/Workbench.tscn") as PackedScene).instantiate() as Node)
 	root.add_child(editor)
 	await process_frame
 	await process_frame

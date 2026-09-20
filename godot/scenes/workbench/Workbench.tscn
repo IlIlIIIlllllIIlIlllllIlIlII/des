@@ -1,8 +1,11 @@
-[gd_scene load_steps=2 format=3]
+[gd_scene format=3 uid="uid://qh8vedhjkygh"]
 
-[ext_resource type="Script" path="res://scenes/workbench/workbench.gd" id="1_wb"]
+[ext_resource type="Script" uid="uid://b604llseo64d7" path="res://scenes/workbench/workbench.gd" id="1_wb"]
+[ext_resource type="Script" uid="uid://dmeegskljpiqv" path="res://scenes/workbench/yard_canvas.gd" id="2_canvas"]
+[ext_resource type="Script" uid="uid://cwt2unpx8bshv" path="res://scenes/workbench/ai_panel.gd" id="3_ai"]
+[ext_resource type="Script" uid="uid://cljlsdmp8r2mg" path="res://scenes/workbench/replay_panel.gd" id="4_replay"]
 
-[node name="Workbench" type="Control"]
+[node name="Workbench" type="Control" unique_id=551157111]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -10,3 +13,290 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_wb")
+
+[node name="Root" type="Control" parent="." unique_id=1207309594]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="CanvasStage" type="Control" parent="Root" unique_id=369285872]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="CanvasWrap" type="Control" parent="Root/CanvasStage" unique_id=1357766057]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("2_canvas")
+
+[node name="LeftPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=876510639]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 9
+anchor_bottom = 1.0
+offset_right = 190.0
+grow_vertical = 2
+
+[node name="PaletteBox" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel" unique_id=926289962]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PaletteTitle" type="Label" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=691518672]
+layout_mode = 2
+text = "资源模板（拖到画布）"
+
+[node name="PaletteItems" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=1014830233]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=10917866]
+unique_name_in_owner = true
+layout_mode = 2
+text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除
+双击模板快速添加
+
+台车跑道：铺「台车前进线」+「台车返回线」
+→ 点工具栏「自动横移成环」补横移轨
+
+规则：资源不可重叠（拖动中会标红，松手回退）
+例外：移动台座可从模板/养护棚上穿过去"
+
+[node name="RightTabs" type="TabContainer" parent="Root/CanvasStage" unique_id=608266631]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(300, 0)
+layout_mode = 1
+anchors_preset = 11
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -300.0
+grow_horizontal = 0
+grow_vertical = 2
+current_tab = 0
+
+[node name="属性" type="VBoxContainer" parent="Root/CanvasStage/RightTabs" unique_id=1527510268]
+layout_mode = 2
+metadata/_tab_index = 0
+
+[node name="InspectorBox" type="VBoxContainer" parent="Root/CanvasStage/RightTabs/属性" unique_id=496009073]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PropHint" type="Label" parent="Root/CanvasStage/RightTabs/属性" unique_id=555684605]
+unique_name_in_owner = true
+layout_mode = 2
+text = "选中画布上的站点后在此编辑。"
+
+[node name="需求与工艺" type="ScrollContainer" parent="Root/CanvasStage/RightTabs" unique_id=131720727]
+visible = false
+layout_mode = 2
+metadata/_tab_index = 1
+
+[node name="DemandPage" type="VBoxContainer" parent="Root/CanvasStage/RightTabs/需求与工艺" unique_id=2027005988]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="DemandTitle" type="Label" parent="Root/CanvasStage/RightTabs/需求与工艺/DemandPage" unique_id=1372140594]
+layout_mode = 2
+text = "需求行（梁型/数量/入场/架梁/截止）"
+
+[node name="DemandBox" type="VBoxContainer" parent="Root/CanvasStage/RightTabs/需求与工艺/DemandPage" unique_id=2015869954]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AddDemandBtn" type="Button" parent="Root/CanvasStage/RightTabs/需求与工艺/DemandPage" unique_id=437130217]
+unique_name_in_owner = true
+layout_mode = 2
+text = "＋ 添加需求行"
+
+[node name="BriefTitle" type="Label" parent="Root/CanvasStage/RightTabs/需求与工艺/DemandPage" unique_id=811150856]
+layout_mode = 2
+text = "工艺说明（自然语言，供 AI 对话）"
+
+[node name="BriefEdit" type="TextEdit" parent="Root/CanvasStage/RightTabs/需求与工艺/DemandPage" unique_id=1184227209]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 140)
+layout_mode = 2
+
+[node name="AiPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=1250968589]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 11
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -420.0
+grow_horizontal = 0
+grow_vertical = 2
+script = ExtResource("3_ai")
+
+[node name="ReplayPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=1188030888]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 11
+anchor_left = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -420.0
+grow_horizontal = 0
+grow_vertical = 2
+script = ExtResource("4_replay")
+
+[node name="EmptyHint" type="Label" parent="Root/CanvasStage" unique_id=1068048827]
+unique_name_in_owner = true
+visible = false
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 80.0
+offset_top = 80.0
+offset_right = -80.0
+offset_bottom = -80.0
+grow_horizontal = 2
+grow_vertical = 2
+text = "这里还是一块空场地。
+
+从左边的资源模板拖一个到画布上开始摆；
+已经有一份布局的话，用顶栏的「载入布局…」打开。"
+horizontal_alignment = 1
+vertical_alignment = 1
+autowrap_mode = 3
+
+[node name="TopBar" type="PanelContainer" parent="Root" unique_id=1147224724]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+grow_horizontal = 2
+
+[node name="Toolbar" type="HFlowContainer" parent="Root/TopBar" unique_id=1288384106]
+layout_mode = 2
+theme_override_constants/h_separation = 8
+theme_override_constants/v_separation = 6
+
+[node name="ScenarioLabel" type="Label" parent="Root/TopBar/Toolbar" unique_id=1674602005]
+unique_name_in_owner = true
+layout_mode = 2
+text = "方案：—"
+
+[node name="GenRingBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=498371605]
+unique_name_in_owner = true
+layout_mode = 2
+text = "生成环线"
+
+[node name="RailKindOpt" type="OptionButton" parent="Root/TopBar/Toolbar" unique_id=1802113927]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="DrawRailBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=752826515]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "铺轨"
+
+[node name="MatrixLabel" type="Label" parent="Root/TopBar/Toolbar" unique_id=2087411214]
+unique_name_in_owner = true
+layout_mode = 2
+text = "存梁矩阵"
+
+[node name="MatrixRows" type="SpinBox" parent="Root/TopBar/Toolbar" unique_id=1412818056]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(58, 0)
+layout_mode = 2
+min_value = 1.0
+max_value = 20.0
+value = 1.0
+
+[node name="MatrixX" type="Label" parent="Root/TopBar/Toolbar" unique_id=232853331]
+unique_name_in_owner = true
+layout_mode = 2
+text = "×"
+
+[node name="MatrixCols" type="SpinBox" parent="Root/TopBar/Toolbar" unique_id=9060402]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(58, 0)
+layout_mode = 2
+min_value = 1.0
+max_value = 40.0
+value = 1.0
+
+[node name="MatrixBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=165097521]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "布置"
+
+[node name="AutoXferBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=899939836]
+unique_name_in_owner = true
+layout_mode = 2
+text = "自动横移成环"
+
+[node name="ToolLabel" type="Label" parent="Root/TopBar/Toolbar" unique_id=1465508627]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="NewEmptyBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=774512728]
+unique_name_in_owner = true
+layout_mode = 2
+text = "新建空场地"
+
+[node name="LoadBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=2042705786]
+unique_name_in_owner = true
+layout_mode = 2
+text = "载入布局…"
+
+[node name="SaveBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=337462403]
+unique_name_in_owner = true
+layout_mode = 2
+text = "保存布局"
+
+[node name="SettingsBtn" type="Button" parent="Root/TopBar/Toolbar" unique_id=833289050]
+unique_name_in_owner = true
+layout_mode = 2
+text = "设置"
+
+[node name="ModeBar" type="HBoxContainer" parent="Root" unique_id=1386442716]
+unique_name_in_owner = true
+layout_mode = 1
+anchors_preset = 10
+anchor_right = 1.0
+grow_horizontal = 2
+mouse_filter = 2
+theme_override_constants/separation = 6
+alignment = 1
+
+[node name="ModeEdit" type="Button" parent="Root/ModeBar" unique_id=1985241215]
+unique_name_in_owner = true
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+
+[node name="ModeAI" type="Button" parent="Root/ModeBar" unique_id=1094920598]
+unique_name_in_owner = true
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
+
+[node name="ModeReplay" type="Button" parent="Root/ModeBar" unique_id=934327021]
+unique_name_in_owner = true
+layout_mode = 2
+focus_mode = 0
+toggle_mode = true
