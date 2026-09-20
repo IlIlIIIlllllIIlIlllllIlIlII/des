@@ -360,29 +360,53 @@ class TrackLayer:
 		# 只能照着它画。有 rails 的布局走上面的 _draw_rail —— tracks 是推导物，不落盘。
 		_draw_track_polylines()
 
+	## **全仓库唯一一份轨道画法**（`PLAN_ui.md` 第 5 批的收口）。
+	##
+	## 从前同一根轨有**三份** `_draw()`：编辑器背景 `TrackLayer`、可交互的 `RailNode`、
+	## 回放的 `RailLayer` —— 它们画的是同一份数据（`layout.rails`），
+	## 却各带一套颜色（`0.5,0.85,0.6` vs `0.45,0.85,0.55`）和一套徽标文字
+	## （"台车" vs "台车线"）。**已经漂过一次了。**
+	##
+	## 合并时取的是**回放那一套**：回放那边同屏没有别的轨道层，它的取色更讲究
+	## （底下先铺一道砟、钢轨再压在砟上），而同屏的 `RailNode` 本来就盖在它上面。
+	## 现在分工是：**这一层负责"画"，`RailNode` 只负责"选中/hit_test/端点手柄"。**
 	func _draw_rail(r: Dictionary) -> void:
 		var ends: Array = r.get("ends", [])
 		if ends.size() != 2:
 			return
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-		var gauge := float(r.get("gauge_m", 1.0))
-		var off := maxf(gauge * 0.5 / maxf(_scale, 1e-3), 4.0)
-		var vw := minf(off, 10.0)   # 枕木长度不跟着轨距放大（同 _draw()）
-		var n := (p1 - p0).normalized().orthogonal() * off
-		var v := (p1 - p0).normalized().orthogonal() * vw
-		var color := Color(0.95, 0.6, 0.25, 0.9) if str(r.get("role", "")) == "xfer" \
-			else (Color(0.5, 0.85, 0.6, 0.85) if str(r.get("kind", "")) == "pallet" \
-			else Color(0.55, 0.72, 1.0, 0.85))
-		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, color, 2.0, false)
 		var dir := p1 - p0
-		var segs := int(floor(dir.length() / 40.0))
-		for i in segs + 1:
-			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
+		if dir.length() < 0.5:
+			return
+		var role := str(r.get("role", ""))
+		var kind := str(r.get("kind", ""))
+		var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" 			else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" else Color(0.5, 0.7, 1.0, 0.9))
+		var px_per_m := 1.0 / maxf(_scale, 1e-3)
+		var off := maxf(float(r.get("gauge_m", 1.0)) * 0.5 * px_per_m, 3.0)
+		# 但**线宽/枕木/道砟不能跟着轨距一起放大**：轨距几十米时，道砟会变成几百像素宽的
+		# 灰带糊满整个场地、钢轨粗到认不出来（实测轨距 264 m 时龙门吊轨直接"看不见"了）。
+		# 所以另取一个封顶的"绘图半宽"，轨距只管拉开两条轨的距离。
+		var vw := minf(off, 10.0)
+		var n := dir.normalized().orthogonal() * off
+		var v := dir.normalized().orthogonal() * vw
+		# 道砟底 + 钢轨：**各画各的**（宽轨距下两条轨离得远，道砟得跟各自那道轨走）
+		for sgn in [-1.0, 1.0]:
+			draw_line(p0 + n * sgn, p1 + n * sgn, Color(0.30, 0.32, 0.38, 0.9), vw * 2.0 + 6.0, true)
+			draw_line(p0 + n * sgn, p1 + n * sgn, col, maxf(vw * 0.28, 1.5), true)
+		# 枕木
+		var step := 4.0 * px_per_m
+		var cnt := int(dir.length() / maxf(step, 1.0))
+		for i in cnt + 1:
+			var q := p0 + dir * (float(i) / float(maxi(cnt, 1)))
 			for sgn2 in [-1.0, 1.0]:
-				draw_line(px + n * sgn2 - v * 1.6, px + n * sgn2 + v * 1.6,
-					Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
+				draw_line(q + n * sgn2 - v * 1.25, q + n * sgn2 + v * 1.25,
+					Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), true)
+		# 类型徽标（别被远端的钢轨顶到画布外）
+		var badge := "龙门吊轨" if kind == "gantry" else 			("前进线" if role == "forward" else ("返回线" if role == "return" 			else ("横移轨" if role == "xfer" else "台车线")))
+		draw_string(MsdfFonts.get_font(), (p0 + p1) * 0.5 + Vector2(-16, -minf(off, 24.0) - 6), badge,
+			HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
+
 
 	func _draw_track_polylines() -> void:
 		for t in _tracks:

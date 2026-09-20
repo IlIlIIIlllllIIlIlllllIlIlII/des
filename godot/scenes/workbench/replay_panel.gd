@@ -33,7 +33,6 @@ const BEAM_COLORS := [
 ## ── 画布：**借来的**，由 `bind()` 从 session 拿
 var _world: Node2D = null
 var _camera: Camera2D = null
-var _rail_layer: Node2D = null
 var _station_layer: Node2D = null
 var _mover_layer: Node2D = null
 ## 底栏（时间轴）—— 它挂在**工作台**底部，不在这块面板里
@@ -237,14 +236,16 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 ## 图层是**借**的：第一次进来时向画布要，之后一直复用。
 ## **离场不销毁** —— 销毁了下次进来又得重建，而且会打乱这一层的 z 序。
 func _ensure_layers(session: WorkbenchMode.CanvasSession) -> void:
-	if _rail_layer != null:
+	if _station_layer != null:
 		return
 	_session = session
 	_world = session.world()
 	_camera = session.camera()
-	# **必须用 `add_layer_node`** —— 这三个是带类型的自绘层，
-	# 走 `add_layer()`（造普通 Node2D）的话 `as RailLayer` 会得到 null
-	_rail_layer = session.add_layer_node(RailLayer.new(), YardCanvas.Z_RAILS)
+	# **必须用 `add_layer_node`** —— 这两层是带类型的自绘层，
+	# 走 `add_layer()`（造普通 Node2D）的话 `as StationLayer` 会得到 null
+	# **轨道不在这里画** —— 用共享的 `TrackLayer`（全仓库唯一一份画法，第 5 批的收口）。
+	# 从前这里有一份 `RailLayer`，跟共享那份各用各的颜色和徽标文字，**已经漂过一次**
+	#（`0.45,0.85,0.55`/"台车线" vs `0.5,0.85,0.6`/"台车"）。
 	_station_layer = session.add_layer_node(StationLayer.new(), YardCanvas.Z_STATIONS)
 	_mover_layer = session.add_layer_node(MoverLayer.new(), YardCanvas.Z_STATIONS + 10)
 
@@ -258,7 +259,7 @@ func unbind() -> void:
 ## 进出模式时由工作台调。**`visible` 管不了 `_process`，必须显式开合。**
 func set_active(on: bool) -> void:
 	set_process(on)
-	for n in [_rail_layer, _station_layer, _mover_layer]:
+	for n in [_station_layer, _mover_layer]:
 		if n != null:
 			(n as Node2D).visible = on
 	if timeline != null:
@@ -530,7 +531,7 @@ func _refresh() -> void:
 		return
 	_time_lbl.text = "t = %.1f h（第 %.0f 天）" % [_rc.h, floorf(_rc.h / 24.0) + 1.0]
 	_update_slots()
-	for n in [_rail_layer, _station_layer, _mover_layer]:
+	for n in [_station_layer, _mover_layer]:
 		(n as Node2D).queue_redraw()
 	_update_beam_rows()
 ## 占用格：**每个站点的格位数 = 它自己的容量**（一个实体站就是一格，如每个存梁台座 1 格），
@@ -751,7 +752,6 @@ func _rebuild_static() -> void:
 	if _layout == null:
 		return
 	_band_y = _content_bounds().end.y + 60.0
-	(_rail_layer as RailLayer).set_data(_layout)
 	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _beam_colors, _band_res, _band_y)
 	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _wrap_pairs(), _riders)
 	_update_slots()
@@ -808,61 +808,6 @@ func _content_bounds() -> Rect2:
 	if not any:
 		return Rect2(Vector2.ZERO, Vector2(100, 100))
 	return Rect2(mn, mx - mn)
-
-
-class RailLayer:
-	extends Node2D
-	## 底图轨道：直接按 layout.rails 画直线（与编辑器同一套画法）
-	var _layout: YardLayout
-
-	func set_data(layout: YardLayout) -> void:
-		_layout = layout
-		queue_redraw()
-
-	func _draw() -> void:
-		if _layout == null:
-			return
-		var font := MsdfFonts.get_font()
-		var px_per_m := 1.0 / maxf(_layout.scale_m_per_px, 1e-3)
-		for r in _layout.rails:
-			var rd := r as Dictionary
-			var ends: Array = rd.get("ends", [])
-			if ends.size() != 2:
-				continue
-			var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
-			var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-			var dir := p1 - p0
-			if dir.length() < 0.5:
-				continue
-			var role := str(rd.get("role", ""))
-			var kind := str(rd.get("kind", ""))
-			var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" \
-				else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" else Color(0.5, 0.7, 1.0, 0.9))
-			var gauge := float(rd.get("gauge_m", 1.0))
-			var off := maxf(gauge * 0.5 * px_per_m, 3.0)   # 两条钢轨之间隔多远 —— 由轨距决定
-			# 但**线宽/枕木/道砟不能跟着轨距一起放大**：轨距几十米时，道砟会变成几百像素宽的
-			# 灰带糊满整个场地、钢轨粗到认不出来（实测轨距 264 m 时龙门吊轨直接"看不见"了）。
-			# 所以另取一个封顶的"绘图半宽"，轨距只管拉开两条轨的距离。
-			var vw := minf(off, 10.0)
-			var n := dir.normalized().orthogonal() * off
-			var v := dir.normalized().orthogonal() * vw
-			# 道砟底 + 钢轨：**各画各的**（宽轨距下两条轨离得远，道砟得跟各自那道轨走）
-			for sgn in [-1.0, 1.0]:
-				draw_line(p0 + n * sgn, p1 + n * sgn, Color(0.30, 0.32, 0.38, 0.9), vw * 2.0 + 6.0, true)
-				draw_line(p0 + n * sgn, p1 + n * sgn, col, maxf(vw * 0.28, 1.5), true)
-			# 枕木
-			var step := 4.0 * px_per_m
-			var cnt := int(dir.length() / maxf(step, 1.0))
-			for i in cnt + 1:
-				var q := p0 + dir * (float(i) / float(maxi(cnt, 1)))
-				for sgn2 in [-1.0, 1.0]:
-					draw_line(q + n * sgn2 - v * 1.25, q + n * sgn2 + v * 1.25,
-						Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), true)
-			# 类型徽标（别被远端的钢轨顶到画布外）
-			var badge := "龙门吊轨" if kind == "gantry" else \
-				("前进线" if role == "forward" else ("返回线" if role == "return" else ("横移轨" if role == "xfer" else "台车线")))
-			draw_string(font, (p0 + p1) * 0.5 + Vector2(-16, -minf(off, 24.0) - 6), badge,
-				HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
 
 
 class StationLayer:

@@ -282,7 +282,10 @@ func can_leave_mode(from: int) -> Dictionary:
 func _shared_layers_visible(on: bool) -> void:
 	if _canvas == null:
 		return
-	_canvas.track_layer.visible = on
+	# **轨道层永远开着** —— 它是全仓库唯一一份轨道画法（第 5 批的收口），回放也靠它画。
+	# 下面两层是**编辑专属**：`RailNode` 只画选中框、`StationNode` 只画编辑态的站点，
+	# 而回放有自己的站点层（多画了"哪个格位停着哪片梁"）——
+	# 那两个在模式三必须收起，否则同一批东西画两遍。
 	if _rails_layer != null:
 		_rails_layer.visible = on
 	if _stations_layer != null:
@@ -3059,54 +3062,29 @@ class RailNode:
 		var t := clampf((p - a).dot(ab) / max(ab.length_squared(), 1e-6), 0.0, 1.0)
 		return (a + ab * t - p).length()
 
+	## **只画"选中"这一层。**
+	##
+	## 轨道的**本体**由共享的 `TrackLayer` 画（全仓库唯一一份画法，见它的注释）——
+	## 从前这里也画了一遍（双线 + 枕木 + 徽标 + 方向箭头），于是同一根轨被画两遍，
+	## 而两边的颜色和徽标文字**已经漂过一次**
+	##（`0.5,0.85,0.6` / "台车"  vs  `0.45,0.85,0.55` / "台车线"）。
+	##
+	## 现在分工：**`TrackLayer` 负责"画"，本类负责"选中 / hit_test / 端点手柄"。**
 	func _draw() -> void:
+		if not selected:
+			return
 		var ends: Array = rail.get("ends", [])
 		if ends.size() != 2:
 			return
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-		var dir := p1 - p0
-		var off := rail_offsets_px()   # 轨距(米)→px 的单侧偏移；与 hit_point 共用同一算式
-		# 枕木长度不能跟着轨距放大：轨距几十米时枕木会横穿整个场地
-		var vw := minf(off, 10.0)
-		var n := dir.normalized().orthogonal() * off
-		var v := dir.normalized().orthogonal() * vw
-		var color := Color(0.95, 0.6, 0.25, 0.9) if str(rail.get("role", "")) == "xfer" \
-			else (Color(0.5, 0.85, 0.6, 0.85) if str(rail.get("kind", "")) == "pallet" \
-			else Color(0.55, 0.72, 1.0, 0.85))
-		if selected:
-			color = color.lightened(0.3)
+		var ab := p1 - p0
+		if ab.length() < 0.5:
+			return
+		var n := ab.normalized().orthogonal() * rail_offsets_px()
+		var hi := Color(1.0, 0.95, 0.55, 0.95)
 		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, color, 3.0, false)   # 两条钢轨间距 = 轨距（宽取整、关羽化）
-		var segs := int(floor(dir.length() / 40.0))
-		for i in segs + 1:
-			var px := p0 + dir * (float(i) / float(maxi(segs, 1)))
-			for sgn2 in [-1.0, 1.0]:
-				draw_line(px + n * sgn2 - v * 1.6, px + n * sgn2 + v * 1.6,
-					Color(0.42, 0.46, 0.52, 0.55), 1.0, false)
-		# 类型徽标 + 方向箭头（前进/返回）；MSDF 固定字号
-		var role := str(rail.get("role", ""))
-		var badge := "龙门" if str(rail.get("kind", "")) == "gantry" else \
-			("前进" if role == "forward" else ("返回" if role == "return" else ("横移" if role == "xfer" else "台车")))
-		var mid := (p0 + p1) * 0.5
-		draw_string(MsdfFonts.get_font(), mid + Vector2(-16, -8), badge,
-			HORIZONTAL_ALIGNMENT_CENTER, -1, 12, color.lightened(0.25))
-		if role == "forward" or role == "return":
-			var unit := (p1 - p0).normalized()
-			if role == "return":
-				unit = -unit
-			var perp := unit.orthogonal() * 3.0
-			for f: float in [0.3, 0.5, 0.7]:
-				var base: Vector2 = p0 + (p1 - p0) * f
-				var tip: Vector2 = base + unit * 9.0
-				draw_line(base, tip, color, 2.0, false)
-				draw_line(tip, tip - unit * 3.0 + perp, color, 2.0, false)
-				draw_line(tip, tip - unit * 3.0 - perp, color, 2.0, false)
-		if selected:
-			draw_circle(p0, 5.0, Color(1, 0.85, 0.3))
-
-
-# ⚠ 原来这里还有 `class GridLayer` / `class TrackLayer` 两个内部子类 ——
-#   它们跟着画布搬进 `scenes/workbench/yard_canvas.gd` 了（`PLAN_ui.md` 第 1 批）。
-#   只搬这两个：它们是**梁场本身的样子**（网格 / 轨道），回放也要画；
-#   `RailNode` / `GhostRect` / `MarqueeRect` 留在本文件 —— 那是**编辑手势**的装饰。
+			draw_line(p0 + n * sgn, p1 + n * sgn, hi, 2.0, false)
+		# 端点手柄：拖轨道端点用的抓手
+		draw_circle(p0, 5.0, Color(1, 0.85, 0.3))
+		draw_circle(p1, 5.0, Color(1, 0.85, 0.3))

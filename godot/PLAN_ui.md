@@ -19,11 +19,15 @@
 | 4 | 回放并进工作台 + 取消主菜单 | ✅ 完成 | `replay_panel.gd`（由 `trace_viewer.gd` 搬来）；删 `main.gd`/`Main.tscn` |
 | 5 | 收口与去重 | ⚠ **部分**（见下） | 删死件、缩放钳位统一、绘制工具改名 |
 
-> **第 5 批有一项没做**：把回放的 `RailLayer` / `StationLayer` 与共享的 `TrackLayer` /
-> `StationNode` **合成一份**。那要先让 `StationNode` 支持"占用叠加"——
-> 回放的 `StationLayer` 多画了"哪个格位停着哪片梁"，而 `StationNode` 没有。
-> 暂时用"模式三只开一套图层"绕开重影，**并就地写了注释说明这是权宜之计**。
-> 剩下的那一份合并列在"还没做的"里。
+> **第 5 批的轨道那半已补做**：三份轨道 `_draw()`（共享 `TrackLayer`、可交互的 `RailNode`、
+> 回放的 `RailLayer`）**合成了一份** —— 现在 **`TrackLayer` 负责"画"，
+> `RailNode` 只负责"选中 / hit_test / 端点手柄"**，`RailLayer` 删掉。
+> 合并时取了回放那一套画法（回放那边同屏没有别的轨道层，取色更讲究）。
+>
+> **站点那半仍然没做**：回放的 `StationLayer` 多画了"哪个格位停着哪片梁"，
+> 而 `StationNode` 没有这个概念 —— 要合得先让它长出"只读 + 格位叠加"这一态。
+> 现在靠 `_shared_layers_visible()` 在模式三收起编辑侧那两层来避免重影，
+> **那是权宜之计，就地写了注释**。
 
 **验收基线（开工前先跑一遍确认它是绿的）**：前端 26 个 `--script` 测试全 `OK`
 **且无 SCRIPT ERROR**；后端 `pytest` **227 passed**。跑法见 §6。
