@@ -186,8 +186,24 @@ done
 
 后端：`cd E:/WorkingProject/des && python -m pytest tests -q` → **227 passed**。
 
-> ⚠ `test_viewer.gd` 读 `results/raceway_demo/trace.json`，**磁盘上没有就打印
-> `VIEWER SKIP` 并以 0 退出**（看着像通过，其实什么都没跑）。跑之前先确认那个文件在。
+> ⚠ **`test_viewer.gd` 依赖一个 gitignored 的运行时产物**（`results/raceway_demo/trace.json`），
+> 两个方向都会骗人：
+>
+> · **没有那个文件** → 它打印 `VIEWER SKIP` 并以 0 退出（**看着像通过，其实什么都没跑**）。
+> · **有、但被换过** → 它**不会 SKIP**，而是报一堆看起来像代码 bug 的断言失败。
+>   实测就是这么栽的：那份 trace 被一次 AI 试运行覆盖了，
+>   于是"t=16.63 时 B32-001 在胎架上"这类**对某一次具体运行写的采样点**全错位。
+>
+> **跑之前先重导一次**（配置是仓库里手写的那份，跑出来是确定性的）：
+>
+> ```bash
+> cd E:/WorkingProject/des
+> python -m beamyard.main run --scenario config/raceway_demo/scenario.toml >   --process config/raceway_demo/process.toml >   --demand-file config/raceway_demo/demand.toml >   -r 1 --out results/raceway_demo --export-trace results/raceway_demo/trace.json
+> cp config/raceway_demo/layout.json results/raceway_demo/layout.json
+> ```
+>
+> `test_generate_session.gd` 有同样的形状（它写 `results/_m3e2e/`），
+> 所以这两个测试之间有**顺序耦合**。
 
 ---
 
