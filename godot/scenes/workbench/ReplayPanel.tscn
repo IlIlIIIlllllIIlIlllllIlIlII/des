@@ -1,54 +1,53 @@
-[gd_scene format=3]
+[gd_scene format=3 uid="uid://c6yvicl1mthrl"]
 
-[ext_resource type="Script" path="res://scenes/workbench/replay_panel.gd" id="1_rp"]
+[ext_resource type="Script" uid="uid://cljlsdmp8r2mg" path="res://scenes/workbench/replay_panel.gd" id="1_rp"]
 
-[node name="ReplayPanel" type="PanelContainer"]
-layout_mode = 3
+[node name="ReplayPanel" type="PanelContainer" unique_id=204344114]
 script = ExtResource("1_rp")
 
-[node name="Root" type="VBoxContainer" parent="."]
+[node name="Root" type="VBoxContainer" parent="." unique_id=1138007832]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="EmptyLabel" type="Label" parent="Root"]
+[node name="EmptyLabel" type="Label" parent="Root" unique_id=2078096063]
 unique_name_in_owner = true
 visible = false
 layout_mode = 2
 autowrap_mode = 3
 
-[node name="PickRow" type="HBoxContainer" parent="Root"]
+[node name="PickRow" type="HBoxContainer" parent="Root" unique_id=1814046853]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="PickLabel" type="Label" parent="Root/PickRow"]
+[node name="PickLabel" type="Label" parent="Root/PickRow" unique_id=2114465957]
 layout_mode = 2
 text = "回放哪一次"
 
-[node name="Picker" type="OptionButton" parent="Root/PickRow"]
+[node name="Picker" type="OptionButton" parent="Root/PickRow" unique_id=1150439119]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 
-[node name="Sep" type="HSeparator" parent="Root"]
+[node name="Sep" type="HSeparator" parent="Root" unique_id=1763997571]
 layout_mode = 2
 
-[node name="BeamHead" type="Label" parent="Root"]
+[node name="BeamHead" type="Label" parent="Root" unique_id=1229985216]
 unique_name_in_owner = true
 layout_mode = 2
 text = "梁 / 当前工序"
 
-[node name="BeamScroll" type="ScrollContainer" parent="Root"]
+[node name="BeamScroll" type="ScrollContainer" parent="Root" unique_id=583833757]
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
 
-[node name="BeamBox" type="VBoxContainer" parent="Root/BeamScroll"]
+[node name="BeamBox" type="VBoxContainer" parent="Root/BeamScroll" unique_id=1731235314]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 2
 
-[node name="StatusLabel" type="Label" parent="Root"]
+[node name="StatusLabel" type="Label" parent="Root" unique_id=971115660]
 unique_name_in_owner = true
 layout_mode = 2
 autowrap_mode = 3
