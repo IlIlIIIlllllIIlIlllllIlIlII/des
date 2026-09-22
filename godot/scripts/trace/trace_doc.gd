@@ -16,6 +16,12 @@ var tracks: Dictionary = {}       # name -> {kind, positions, edges}
 var movers: Dictionary = {}       # name -> {track, start, speed_mps}
 var beams: Array = []             # [{id, type, release_time_h, due_h, install_h}]
 ## 时间轴总长：meta.horizon_h 是"完工口径"的时刻，装车等事件可能在其之后，取两者最大。
+##
+## ⚠ **这不是报表里的那个「统计窗口」。** 报表的分母是 `meta.horizon_h`（= makespan，
+## 完工口径那一刻），而装车发生在它**之后** —— 实测 `config/raceway_demo`：
+## `meta.horizon_h = 480.4779` 而本值是 **960.119**。拿本值当利用率的分母，
+## 每根柱子都会**悄悄缩水一半**，且与 `report.txt` 对不上（两边都"看着对"，不报错）。
+## **要分母请用 `meta_horizon_h()`。**
 var horizon_h := 0.0
 ## 工序区间：beam -> [{step, start, end}]（按 start 升序）。
 ## 回放要显示"当前工序还剩多少"，而增量重放看不到未来的结束事件，
@@ -44,6 +50,11 @@ var load_carriers: Dictionary = {}
 ## 反推，而账本记的是"谁占着哪个工位"：台车把骨架运到模板位那一刻账本就已说它
 ## 占着 `f1f`，可骨架还压在胎架上（见 godot/TODO.md 第 13 条）。
 var load_nodes: Dictionary = {}
+## 逐资源占用区间：res_key -> [{beam, t0, t1}]（按 t0 升序）。**含段键**。
+## 监视器要画**整条时间轴**（已播的亮、未播的暗），而 `ReplayController._hold`
+## 每次 `seek()` 都从 0 重建 —— "此刻"是它唯一能回答的问题，**结构上给不出历史**。
+## 与 `step_intervals` / `mover_segs` / `load_carriers` 同一条判据，见各自的注释。
+var occ_intervals: Dictionary = {}
 
 
 static func load_file(p: String) -> TraceDoc:
@@ -102,6 +113,7 @@ func ingest(d: Dictionary) -> void:
 	_build_mover_legs()
 	_build_load_carriers()
 	_build_load_nodes()
+	_build_occ_intervals()
 
 
 
@@ -323,6 +335,112 @@ func load_node_at(load_id: String, t: float) -> String:
 		if t < float(r["t1"]):
 			return str(r["node"])
 	return ""
+
+
+## 逐资源占用区间：occ_acquire / occ_release 按 `(resource, beam)` 配对。
+##
+## **必须用队列，不能用单条目映射** —— 与 `_build_mover_segs` 踩过的是同一个坑：
+## 同一根梁可以对同一个键**连续取两次**（段键来回走最典型；台账侧对两种情况都要成立，
+## 见 `replay_controller.gd::_hold` 的那段论证）。单条目会在第二次取时覆盖第一次，
+## 前一段永远拿不到结束时刻 —— 区间表里凭空少一段，而**没有任何地方会报错**。
+##
+## 配对口径与后端 `beamyard/monitor.py` 的 `_open_occ: dict[(res, beam), deque]`
+## 逐字一致（那里对**所有**资源都是 FIFO，不只段键）。
+##
+## **含段键**（`"轨道:a-b"`）。看着与 `mover_segs` 重复，但那是**另一种投影**
+## （按移动体键、给位置插值用），不是同一份真相；两种表示的一致性由
+## `tests/test_replay_monitors.gd` 的逐键交叉断言钉着。
+##
+## 未闭合的（trace 截断 / 仿真结束时还占着）补到 `meta_horizon_h()` ——
+## 与后端 `trace.py` 拿 `out.makespan_h` 收口是同一个口径。
+##
+## 这些**补出来的**区间带 `synth = true`，与真配对出来的区分开。它俩有一条**真实的语义差**：
+## 事件流里根本没有那条 release，所以**逐帧账本 `_hold` 会一直认为还占着**，而统计口径
+## 认为它在 W 那一刻就结束了。两个都不算错（一个答"此刻占没占"，一个答"算进窗口多少"），
+## 但**消费方得知道** —— 见 `occ_count_at()` 的说明与
+## `tests/test_replay_monitors.gd` 里"账本 vs 区间表"那一条怎么让开。
+func _build_occ_intervals() -> void:
+	occ_intervals.clear()
+	var open: Dictionary = {}   # "res|beam" -> Array[{res, beam, t0}]
+	for e0 in events:
+		var e := e0 as Dictionary
+		var ty := str(e.get("type", ""))
+		if ty != "occ_acquire" and ty != "occ_release":
+			continue
+		var res := str(e.get("resource", ""))
+		if res == "":
+			continue
+		var beam := str(e.get("beam", ""))
+		var t := float(e.get("t", 0.0))
+		var k := "%s|%s" % [res, beam]
+		var q: Array = open.get(k, [])
+		if ty == "occ_acquire":
+			# 队列（不是单条目）：同一 (资源,梁) 可以连续取两次
+			q.append({"res": res, "beam": beam, "t0": t})
+			open[k] = q
+			continue
+		if q.is_empty():
+			continue            # 没配上的 release：不是交替序列，忽略（不该发生）
+		var od := q.pop_front() as Dictionary
+		open[k] = q
+		_append_occ(str(od["res"]), str(od["beam"]), float(od["t0"]), t)
+	# 未闭合的补到**统计窗口末**（不是时间轴末）—— 与后端 trace.py 用 makespan 收口一致
+	var w := meta_horizon_h()
+	for k2 in open:
+		for od2 in (open[k2] as Array):
+			var odd := od2 as Dictionary
+			var t0 := float(odd["t0"])
+			_append_occ(str(odd["res"]), str(odd["beam"]), t0, maxf(w, t0), true)
+	for res2 in occ_intervals:
+		(occ_intervals[res2] as Array).sort_custom(
+			func(x, y): return float((x as Dictionary)["t0"]) < float((y as Dictionary)["t0"]))
+
+
+func _append_occ(res: String, beam: String, t0: float, t1: float, synth: bool = false) -> void:
+	var lst: Array = occ_intervals.get(res, [])
+	lst.append({"beam": beam, "t0": t0, "t1": t1, "synth": synth})
+	occ_intervals[res] = lst
+
+
+## 该资源的区间里有没有**补出来的**（`synth`）那一种 —— 即"事件流里没有对应的 release"。
+## 有的话，`occ_count_at()` 与 `ReplayController._hold` 在 t >= 统计窗口 之后**必然对不上**，
+## 而且**两个都对**：一个答"此刻占没占"（占着，事件流没让它放），
+## 一个答"算进统计窗口多少"（W 那一刻收口，与报表一致）。
+func has_synth_interval(key: String) -> bool:
+	for r0 in (occ_intervals.get(key, []) as Array):
+		if bool((r0 as Dictionary).get("synth", false)):
+			return true
+	return false
+
+
+## t 时刻该资源被占用的**次数**（同一片梁持有两次算两次）。
+##
+## 左闭右开 `t0 <= t < t1`，与 `load_carrier_at` / `mover_at` 同一口径
+## （`t == 释放时刻`算已释放：那一刻 release 事件已被 `_apply_until` 应用过）。
+##
+## ⚠ **卡片读数一律走这里，不走 `ReplayController`**：`res_occupants()` 对**段键
+## 永远是空**（`_on_acquire` 里那条 `is_segment` 早退），拿它当数据源会出现
+## "曲线画得对、右上角数字永远 0"。`_rc` 只供"现在几点"。
+func occ_count_at(key: String, t: float) -> int:
+	var n := 0
+	for r0 in (occ_intervals.get(key, []) as Array):
+		var r := r0 as Dictionary
+		if float(r["t0"]) > t:
+			break           # 已按 t0 升序 → 后面只会更晚
+		if t < float(r["t1"]):
+			n += 1
+	return n
+
+
+## 报表口径的**统计窗口** `W`（= makespan，完工口径那一刻）。
+##
+## 后端 `trace.py` 写的是 `round(out.makespan_h, 4)`，而
+## `beamyard/monitor.py::resource_stats()` 的分母用的正是它 ——
+## 所以**利用率的窗口只能是这个数**，不是 `horizon_h`（见那里的警告）。
+## 取不到 `meta` 时退回 `horizon_h` 兜底（合成夹具可能不写 meta）。
+func meta_horizon_h() -> float:
+	var w := float(meta.get("horizon_h", 0.0))
+	return w if w > 0.0 else horizon_h
 
 
 ## 该移动体在 t 时刻所在的那条腿；不在任何腿上（还没开始走 / 两条腿之间停着）返回 {}。

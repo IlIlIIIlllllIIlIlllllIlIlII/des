@@ -53,6 +53,48 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 2
 
+[node name="Sep2" type="HSeparator" parent="Root" unique_id=1402998156]
+layout_mode = 2
+
+[node name="MonitorHead" type="HBoxContainer" parent="Root" unique_id=1219980643]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="MonitorTitle" type="Label" parent="Root/MonitorHead" unique_id=1988377211]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "监视器"
+
+[node name="AddMonitorBtn" type="Button" parent="Root/MonitorHead" unique_id=1750164290]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "把选中的指标加成一卡片，跟着回放时钟实时刷新"
+text = "＋ 添加"
+
+[node name="MonitorPick" type="OptionButton" parent="Root" unique_id=1603472905]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "选一条要盯的指标（资源多的时候下拉里会比较长）"
+
+[node name="MonitorScroll" type="ScrollContainer" parent="Root" unique_id=2034288117]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="MonitorBox" type="VBoxContainer" parent="Root/MonitorScroll" unique_id=1109274364]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 6
+
+[node name="MonitorEmpty" type="Label" parent="Root/MonitorScroll/MonitorBox" unique_id=1932544701]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+text = "还没有监视器 —— 从上面选一个指标就会加一张，或者按「＋ 添加」。"
+
 [node name="StatusLabel" type="Label" parent="Root" unique_id=971115660]
 unique_name_in_owner = true
 layout_mode = 2

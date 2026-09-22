@@ -1,0 +1,47 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/monitor_card.gd" id="1_mc"]
+[ext_resource type="Script" path="res://scenes/workbench/monitor_chart.gd" id="2_ch"]
+
+[node name="MonitorCard" type="PanelContainer"]
+layout_mode = 3
+script = ExtResource("1_mc")
+
+[node name="V" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="HeadRow" type="HBoxContainer" parent="V"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="V/HeadRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "监视器"
+
+[node name="Collapse" type="Button" parent="V/HeadRow"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "收起 / 展开这张卡"
+text = "▾"
+
+[node name="Remove" type="Button" parent="V/HeadRow"]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "把这张监视器拿掉"
+text = "✕"
+
+[node name="Caption" type="Label" parent="V"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+text = "—"
+
+[node name="Chart" type="Control" parent="V"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 132)
+layout_mode = 2
+mouse_filter = 2
+script = ExtResource("2_ch")

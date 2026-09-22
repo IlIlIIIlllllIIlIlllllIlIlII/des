@@ -80,12 +80,35 @@ var _speed_opt: OptionButton
 @onready var _beam_box: VBoxContainer = %BeamBox
 @onready var _picker: OptionButton = %Picker
 @onready var _empty: Label = %EmptyLabel
+@onready var _monitor_box: VBoxContainer = %MonitorBox
+@onready var _monitor_scroll: ScrollContainer = %MonitorScroll
+@onready var _monitor_empty: Label = %MonitorEmpty
+@onready var _monitor_pick: OptionButton = %MonitorPick
+@onready var _monitor_add: Button = %AddMonitorBtn
 var _trace_paths: PackedStringArray = PackedStringArray()
 ## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
 signal restore_layout_requested(run_dir: String)
 var _compare: RunCompareDialog = null
 
 const COMPARE_SCENE := preload("res://scenes/workbench/RunCompareDialog.tscn")
+const CARD_SCENE := preload("res://scenes/workbench/MonitorCard.tscn")
+
+## 监视器**"要有什么"的清单**：`[{kind, key}]`，kind ∈ {"bars","curve"}。
+##
+## **与 `_monitor_cards`（卡片对象）分开**：换一份 trace 之后按这份清单重建卡片，
+## 用户加过哪几张不会跟着丢。`spec` 也塞回卡片一份（`MonitorCard.spec`），
+## 删的时候原样还回来 —— 这样两边**不靠下标对齐**。
+var _monitors: Array = []
+## 下拉的「下标 → 资源键」。下标 0 = `""`（全部资源的柱状总览）。
+##
+## **必须靠下标映射，不能拿条目文本反查键**：`res_label()` 对没有 label 的资源
+## 直接返回键本身，于是"文本当键"在部分资源上恰好对、在另一些上**悄悄错**。
+## （`_refresh_picker()` / `_trace_paths` 是同一个做法。）
+var _monitor_keys: PackedStringArray = PackedStringArray()
+var _monitor_cards: Array = []
+## 上一次 `_prune_monitors()` 拿掉了哪些键。**攒着而不是立刻 `_push_status`** ——
+## `_load_trace_abs()` 末尾还会写一次状态栏，立刻写的话会被它盖掉（就不"可见"了）。
+var _monitor_dropped: PackedStringArray = PackedStringArray()
 
 
 
@@ -102,11 +125,24 @@ func _bind_ui() -> void:
 	_status.add_theme_color_override("font_color", UiStyle.MUTED)
 	_status.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 	# 分区标题用 `ACCENT`，跟正文灰拉开 —— 它是导航用的
-	(%BeamHead as Label).add_theme_color_override("font_color", UiStyle.ACCENT)
+	for head in [%BeamHead, %MonitorTitle]:
+		(head as Label).add_theme_color_override("font_color", UiStyle.ACCENT)
+	_monitor_empty.add_theme_color_override("font_color", UiStyle.MUTED)
+	_monitor_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 
 	# 历史选择器：**每份 trace 自带它当时用的 layout**
 	_picker.item_selected.connect(_on_pick)
 	(%CompareBtn as Button).pressed.connect(_on_compare)
+	_monitor_add.pressed.connect(_on_add_monitor)
+	# **在下拉里选中 = 直接加一张。**
+	#
+	# 用户的说法是"**由用户选择**对应的图表，类似于添加监视器" —— 而"选完还要再按一下
+	# ＋ 添加"这个交互，实测的反馈就是"**监视器里没有图**"：他选了个资源，
+	# 面板上什么都没发生（卡片确实没建，得再按一次）。
+	# 按钮留着，是因为 `item_selected` **只在选中项变化时**触发：
+	# 删掉一张卡之后想加回同一项，重选同一个下标不会再发信号，那时得按按钮。
+	_monitor_pick.item_selected.connect(func(_i: int) -> void: _on_add_monitor())
+	_apply_monitor_empty_state()
 
 
 ## 接上底部时间轴 —— **工作台在 `_bind_ui()` 里调一次**。
@@ -175,6 +211,10 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 	if trace_path == "" or not FileAccess.file_exists(trace_path):
 		_doc = null
 		_rc = null
+		# 监视器那块也要跟着清 —— 不清的话上一份 trace 的卡片会挂在空态上继续画
+		_apply_monitor_empty_state()
+		_rebuild_monitor_options()
+		_build_monitor_cards()
 		_show_empty("还没有可以回放的 trace。
 先在「工艺配置」里跑一次试运行 —— 跑完就有了。")
 		return
@@ -334,13 +374,24 @@ func _load_trace_abs(path: String) -> void:
 	_build_res_groups()
 	_rebuild_static()
 	_build_beam_rows()
+	# 监视器与梁行**同一个位置、同一个理由**：先把"有哪些可看"重算出来，
+	# 再按用户的清单重建卡片。顺序不能反 —— `_prune_monitors()` 得起作用。
+	_apply_monitor_empty_state()
+	_rebuild_monitor_options()
+	_prune_monitors()
+	_build_monitor_cards()
 	_seek(0.0)
 	var missing := _missing_nodes()
 	# **不匹配要看得见、要显眼** —— 那是"画过来的场地跟跑的那份对不上"的唯一线索
 	_show_empty("" if missing.is_empty() else
 		"⚠ 这份 trace 引用了当前画布上没有的节点：%s —— 画面会是半真半假的" % ", ".join(missing))
-	_push_status("trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）" % [
-		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0])
+	var msg := "trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）" % [
+		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0]
+	# **被拿掉的监视器要看得见**：不写出来的话用户只知道"卡片少了一张"，
+	# 而那正是"静默丢东西" —— 跟被拿掉的那条数据画错一样坏。
+	if not _monitor_dropped.is_empty():
+		msg += "　|　%s 在这份 trace 里没有，对应的监视器已拿掉" % ", ".join(_monitor_dropped)
+	_push_status(msg)
 
 
 ## 空态/横幅：一句话说明"现在为什么没东西可看"。空串 = 藏起来。
@@ -514,6 +565,9 @@ func _refresh() -> void:
 	for n in [_station_layer, _mover_layer]:
 		(n as Node2D).queue_redraw()
 	_update_beam_rows()
+	_update_monitors()
+
+
 ## 占用格：**每个站点的格位数 = 它自己的容量**（一个实体站就是一格，如每个存梁台座 1 格），
 ## 再把资源占用者按顺序灌进"映射到该资源的各站点"的格位里。
 ## 这样 `storage`（容量 4）↔ 4 个存梁台座时，是**前 N 个台座各点亮 1 格**，
@@ -678,6 +732,216 @@ func _update_beam_rows() -> void:
 				_step_cn(str(iv["step"]), bool(iv.get("dh", false))),
 				_doc.step_progress(id, _rc.h) * 100.0]
 			bar.value = _doc.step_progress(id, _rc.h)
+
+
+# ---------------------------------------------------------------------------
+# 监视器：跟着回放时钟逐帧刷新的资源使用率图表
+# ---------------------------------------------------------------------------
+#
+# 两种图，一张卡装一种（"一卡一事"）：
+#   · `bars`  —— 全部资源的**全程平均**利用率（静态量，整场回放一个像素都不变）
+#   · `curve` —— 单个资源的**瞬时**占用/容量随时间（已播的亮、未播的暗 + 游标）
+#
+# ⚠ **两个"窗口"不是一回事，卡片上必须写清楚**：
+#   · 曲线的 x 轴 = **时间轴** `doc.horizon_h`（含装车，实测 raceway_demo 是 960.1 h）
+#   · 柱子的分母 = **统计窗口** `doc.meta_horizon_h()`（= makespan，480.5 h）
+# 混了的话每根柱子静默缩水一半，而且与 `report.txt` 对不上 —— 两边都"看着对"。
+
+## 下拉条目：下标 0 是「全部资源（柱状总览）」，之后每个**非段键**一条曲线。
+##
+## **段键不进下拉，柱状卡也略过** —— `"轨道:a-b"` 的占用是台车/龙门吊的走行占位，
+## 在"资源使用率"意义上不是工位资源（实测 raceway_demo 里 20 个段键合计
+## 3.461 h / 480 h ≈ 0.7%，映到榜上就是 20 行 0%）。**略过几个要写在卡片上**，
+## 不许静默少画。
+func _rebuild_monitor_options() -> void:
+	if _monitor_pick == null:
+		return
+	_monitor_pick.clear()
+	_monitor_keys = PackedStringArray()
+	if _doc == null:
+		return
+	_monitor_pick.add_item("全部资源 · 平均利用率")
+	_monitor_keys.append("")
+	var keys: Array = []
+	for k0 in _doc.resources:
+		var k := str(k0)
+		if not _doc.is_segment(k):
+			keys.append(k)
+	keys.sort()
+	for k1 in keys:
+		var k := str(k1)
+		var lb := _doc.res_label(k)
+		# 文本故意长得跟键**不像**：这样"拿文本反查键"的实现会当场露馅
+		_monitor_pick.add_item(("%s —— %s" % [lb, k]) if lb != k else k)
+		_monitor_keys.append(k)
+
+
+## 换了一份 trace 之后，把清单里在这份 trace 里**不存在**的监视器拿掉，并**说出来**。
+##
+## 不拿掉的话，旧卡片会继续按新 doc 画（数据已经换成别人的了）—— **不报任何错**，
+## 只是画的东西跟你以为的不是一回事。
+func _prune_monitors() -> void:
+	_monitor_dropped = PackedStringArray()
+	if _doc == null:
+		_monitors.clear()
+		return
+	var kept: Array = []
+	var dropped: Array = []
+	for m0 in _monitors:
+		var m := m0 as Dictionary
+		# 柱状总览与具体资源无关，永远留
+		if str(m.get("kind", "")) == "bars" or _doc.resources.has(str(m.get("key", ""))):
+			kept.append(m)
+		else:
+			dropped.append(str(m.get("key", "")))
+	_monitors = kept
+	_monitor_dropped = PackedStringArray(dropped)   # 由 `_load_trace_abs()` 写进状态栏
+
+
+## 全量重建（照 `_build_beam_rows()` 那套：先全清、再按清单逐个实例化）。
+## **卡片是 `.tscn`**，不是代码搭的 —— 见 `MonitorCard` 头注释。
+func _build_monitor_cards() -> void:
+	if _monitor_box == null:
+		return
+	for c in _monitor_box.get_children():
+		if c == _monitor_empty:
+			continue        # 空态提示是这张盒子的**常驻**孩子，不归重建管
+		c.queue_free()
+	_monitor_cards.clear()
+	# 空态：有 trace、但一张卡都没有时才提示怎么加。
+	# 没 trace 时**不显示** —— 那时面板顶上那行横幅已经说了"先去跑一次试运行"，
+	# 两处各说一句只会互相打架。
+	_monitor_empty.visible = _doc != null and _monitors.is_empty()
+	if _doc == null:
+		return
+	for m0 in _monitors:
+		var m := m0 as Dictionary
+		var card: MonitorCard = CARD_SCENE.instantiate()
+		card.spec = m                      # 删的时候原样还回来，两边不靠下标对齐
+		_monitor_box.add_child(card)
+		card.remove_requested.connect(_on_remove_monitor)
+		_fill_card(card, m)
+		_monitor_cards.append(card)
+
+
+func _fill_card(card: MonitorCard, m: Dictionary) -> void:
+	if str(m.get("kind", "")) == "bars":
+		var rows := _util_rows()
+		var overs := 0
+		for r0 in rows:
+			if float((r0 as Dictionary)["raw"]) > 1.0 + 1e-9:
+				overs += 1
+		card.show_bars("全部资源 · 平均利用率", _bars_caption(rows.size(), overs), rows)
+	else:
+		var k := str(m.get("key", ""))
+		var lb := _doc.res_label(k)
+		card.show_curve("%s · 利用率曲线" % lb, _curve_caption(k), _doc, k, lb)
+	card.set_cursor(_rc.h if _rc != null else 0.0)
+
+
+## 柱状总览的行：**来自 `meta.resources`，不是 `occ_intervals`** ——
+## 这样"一次都没用过"的资源也在（利用率 0），行数与 `report.txt` 的资源表对得上。
+## 按利用率**降序**（与报表同序）。
+func _util_rows() -> Array:
+	var rows: Array = []
+	for k0 in _doc.resources:
+		var k := str(k0)
+		if _doc.is_segment(k):
+			continue
+		rows.append({"key": k, "label": _doc.res_label(k),
+			"util": UtilSeries.mean_utilization(_doc, k),
+			"raw": UtilSeries.mean_utilization_raw(_doc, k)})
+	rows.sort_custom(func(a, b):
+		var ua := float((a as Dictionary)["util"])
+		var ub := float((b as Dictionary)["util"])
+		if absf(ua - ub) < 1e-9:
+			return str((a as Dictionary)["key"]) < str((b as Dictionary)["key"])
+		return ua > ub)
+	return rows
+
+
+func _bars_caption(n: int, overs: int) -> String:
+	var segs := 0
+	for k in _doc.resources:
+		if _doc.is_segment(str(k)):
+			segs += 1
+	var cap := "窗口 0–%.1f h（完工口径 makespan）｜%d 项" % [_doc.meta_horizon_h(), n]
+	if segs > 0:
+		cap += "｜已略过 %d 个轨道段键（走行占位，非工位资源）" % segs
+	if overs > 0:
+		# 报表把这些钳成 100%，这张卡标成 >100% —— 为什么标要写在**看得见的地方**
+		cap += "｜%d 项标着 >100%%：占用伸出了统计窗口，报表会钳成 100%%" % overs
+	return cap
+
+
+func _curve_caption(k: String) -> String:
+	var w := _doc.meta_horizon_h()
+	var extra := ""
+	if w < _doc.horizon_h - 1e-9:
+		extra = "｜%.1f h 之后的部分不算进平均利用率" % w
+	return "容量 %d｜x 轴 0–%.1f h（时间轴）%s" % [_doc.res_cap(k), _doc.horizon_h, extra]
+
+
+## 逐帧推进。**只动曲线卡**（柱状卡是全程统计量，没有"当前时刻"这回事）。
+## 由 `_refresh()` 调 —— 覆盖播放中 / `_seek`（拖动与跳转）/ `set_active`。
+func _update_monitors() -> void:
+	for c in _monitor_cards:
+		if is_instance_valid(c):
+			(c as MonitorCard).set_cursor(_rc.h if _rc != null else 0.0)
+
+
+func _on_add_monitor() -> void:
+	if _doc == null or _monitor_pick == null:
+		return
+	var i := _monitor_pick.selected
+	if i < 0 or i >= _monitor_keys.size():
+		return
+	var k := _monitor_keys[i]
+	var m := {"kind": "bars", "key": ""} if k == "" else {"kind": "curve", "key": k}
+	for m0 in _monitors:
+		var old := m0 as Dictionary
+		if str(old.get("kind", "")) == str(m["kind"]) and str(old.get("key", "")) == str(m["key"]):
+			_push_status("这张监视器已经在上面了")
+			return
+	_monitors.append(m)
+	_build_monitor_cards()
+	_update_monitors()
+	# **把刚加的那张滚进视野。** 不加这一步的话：柱状总览有 24 行、本身就占满那半栏，
+	# 再加一张曲线卡时它落在下面**看不见的地方** —— 用户按了「＋ 添加」，
+	# 画面上什么都没发生（卡片确实建了，只是被顶出可视区）。
+	#
+	# ⚠ **必须 `call_deferred`**：卡片刚 `add_child`，容器这一帧还没排版、它的矩形是 0，
+	# 此刻 `ensure_control_visible()` 算不出要滚到哪儿，**静静地什么都不做**。
+	_scroll_to_last_card.call_deferred()
+
+
+func _scroll_to_last_card() -> void:
+	if _monitor_scroll == null or _monitor_cards.is_empty():
+		return
+	_monitor_scroll.ensure_control_visible(_monitor_cards[_monitor_cards.size() - 1])
+
+
+func _on_remove_monitor(card: MonitorCard) -> void:
+	# 用**卡片自己带着的那份 spec** 来找，不按下标 —— 下标对齐是个隐式契约，
+	# 任何一处重建次序变了就会错删旁边那张，而且**不报错**。
+	_monitors.erase(card.spec)
+	_build_monitor_cards()
+	_update_monitors()
+
+
+## 没有 trace（空态）时把监视器那块清干净并说清为什么。
+##
+## **不做这一步的后果**：上一份 trace 的卡片会挂在空态上继续画 —— 界面上一片正常，
+## 只是画的是早就不存在的那一次运行。
+func _apply_monitor_empty_state() -> void:
+	if _monitor_add == null:
+		return
+	var has := _doc != null
+	_monitor_add.disabled = not has
+	_monitor_add.tooltip_text = "把选中的指标加成一卡片，跟着回放时钟实时刷新" if has \
+		else "还没有可以回放的 trace —— 先跑一次试运行"
+	if _monitor_pick != null:
+		_monitor_pick.disabled = not has
 
 
 func _beam_produced(id: String) -> float:
