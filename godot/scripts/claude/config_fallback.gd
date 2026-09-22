@@ -10,11 +10,13 @@ extends RefCounted
 ##
 ## 返回 { "scenario": String, "process": String, "demand": String, "warnings": PackedStringArray,
 ##        "errors": PackedStringArray }
-static func build(layout: YardLayout, overrides: Dictionary = {}) -> Dictionary:
+## ⚠ **`plan` 是需求（制梁计划），2026-09-21 起从 `layout` 里分出来了** ——
+## 它属于**项目**（工程），不属于某个方案的场地。见 `DemandPlan`。
+static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = {}) -> Dictionary:
 	var warnings: Array = []
 	# 布局不存推导结果 —— 谁要用谁现推（rails 为空时是 no-op，见 GeneratorUtil.ensure_derived）
 	GeneratorUtil.ensure_derived(layout)
-	var sc := _build_scenario(layout, warnings)
+	var sc := _build_scenario(layout, plan, warnings)
 	var cfg := _build_runconfig(layout, warnings)
 	# 用户的方案选择**叠在布局推出来的那一版上面**（只叠那三个键）。
 	var ov_errors := apply_scenario_overrides(sc, overrides)
@@ -22,7 +24,7 @@ static func build(layout: YardLayout, overrides: Dictionary = {}) -> Dictionary:
 	# 不挂的话拿到的是空壳、那条校验形同虚设。
 	cfg.scenario = sc
 	warnings.append_array(GeneratorUtil.gantry_span_warnings(layout))
-	var demand := _build_demand(layout)
+	var demand := _build_demand(plan)
 	var scenario_toml := TomlWriter.write_scenario(sc, false)
 	var process_toml := TomlWriter.write_process(cfg)
 	var demand_toml := TomlWriter.write_demand(demand, sc.install_start, sc.install_per_day)
@@ -46,7 +48,7 @@ static func build(layout: YardLayout, overrides: Dictionary = {}) -> Dictionary:
 ## 提示词里也从来不提它们。这里带上就等于让提示词随它们漂。
 static func scenario_params(layout: YardLayout) -> ScenarioParams:
 	var warnings: Array = []
-	return _build_scenario(layout, warnings)
+	return _build_scenario(layout, null, warnings)
 
 
 # ---------------------------------------------------------------------------
@@ -142,8 +144,8 @@ static func program_sections(layout: YardLayout) -> String:
 	return TomlWriter.write_program_sections(_build_runconfig(layout, warnings))
 
 
-static func build_and_save(layout: YardLayout, out_dir: String, overrides: Dictionary = {}) -> Dictionary:
-	var res := build(layout, overrides)
+static func build_and_save(layout: YardLayout, plan: DemandPlan, out_dir: String, overrides: Dictionary = {}) -> Dictionary:
+	var res := build(layout, plan, overrides)
 	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）
 	var errors := res["errors"] as PackedStringArray
 	if not errors.is_empty():
@@ -175,7 +177,16 @@ static func _write_file(path: String, text: String) -> Error:
 # scenario
 # ---------------------------------------------------------------------------
 
-static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioParams:
+## `plan` 用来把**架梁节奏**（`install_start` / `install_per_day`）写进 scenario。
+##
+## ⚠ **从前这两个值没人设过**：它们挂在 `ScenarioParams` 上，而除了
+## `scenario_overrides` 那个三键白名单之外没有任何入口 —— 所以 `demand.toml` 的
+## `[install]` 节**永远是空的**。2026-09-21 起它们属于**项目**的计划（跟需求同属
+## "制梁计划"），由这里搬进 scenario。
+##
+## `plan` 可以是 null（`scenario_params()` 那条只关心容量的路）——
+## 那就不设节奏，结果跟从前一模一样。
+static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Array) -> ScenarioParams:
 	var ov := layout.scenario_overrides()
 	var s := ScenarioParams.new()
 	if layout.name != "":
@@ -184,6 +195,11 @@ static func _build_scenario(layout: YardLayout, warnings: Array) -> ScenarioPara
 	s.collect_detail = true
 	s.debug = true
 	s.truck_out = _has_type(layout, "truck")
+	# **架梁节奏**：项目那一层定，写进 scenario（`demand.toml` 的 `[install]` 由它出）。
+	# 没设就不碰 —— `ScenarioParams` 的缺省是 `NONE_MARKER`，写出去就是"这一节不存在"。
+	if plan != null and plan.has_rhythm():
+		s.install_start = plan.install_start
+		s.install_per_day = plan.install_per_day
 	# 平铺容量
 	if layout.mover_pools.has("pallet"):
 		var pool := layout.mover_pools["pallet"] as Array
@@ -836,8 +852,14 @@ static func _remap_mover(cfg: RunConfig, mover_id: String) -> void:
 # demand
 # ---------------------------------------------------------------------------
 
-static func _build_demand(layout: YardLayout) -> Array:
+## 需求**不再从布局里抠** —— 收一份 `DemandPlan`（2026-09-21）。
+##
+## 从前这里是 `_build_demand(layout)`：需求住在 `layout.json` 里，只是**逐字搬**过去。
+## 现在它是项目级的，而且**比较两个布置方案时必须是同一份** —— 那才是比较。
+static func _build_demand(plan: DemandPlan) -> Array:
 	var rows: Array = []
-	for dr0 in layout.demand:
+	if plan == null:
+		return rows
+	for dr0 in plan.rows:
 		rows.append(dr0)
 	return rows

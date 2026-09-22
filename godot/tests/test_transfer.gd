@@ -52,7 +52,7 @@ func _test_xfer() -> void:
 	_expect(not ring.is_empty(), "生成台车环")
 	_check_ring_edges(ring, l)
 
-	var res := ConfigFallback.build(l)
+	var res := ConfigFallback.build(l, DemandPlan.adopt_legacy(l))
 	var sc := str(res["scenario"])
 	var pr := str(res["process"])
 	_expect(sc.contains("resources.xfer_car_tail = 1"), "scenario 含尾端横移台车（cap 1）")
@@ -93,7 +93,7 @@ func _test_gantry() -> void:
 	_expect(not ring.is_empty(), "生成台车环")
 	_check_ring_edges(ring, l)
 
-	var res := ConfigFallback.build(l)
+	var res := ConfigFallback.build(l, DemandPlan.adopt_legacy(l))
 	var sc := str(res["scenario"])
 	var pr := str(res["process"])
 	_expect(not sc.contains("xfer_car"), "龙门吊模式不生成换向装置资源")

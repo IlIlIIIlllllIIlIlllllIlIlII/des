@@ -89,10 +89,12 @@ func _cfg() -> Dictionary:
 	return {
 		"python_path": "",                # 用 PATH 上的 python
 		"repo_root": Paths.repo_root(),
+		"plan": _plan(),
+		"project_root": ProjectSettings.globalize_path(WORK),
+		"project_name": "_m3e2e",
 		"staging_dir": ProjectSettings.globalize_path(WORK.path_join("stage")),
-		"out_dir": ProjectSettings.globalize_path(WORK),
+		"runs_dir": ProjectSettings.globalize_path(WORK.path_join("runs")),
 		"layout_path": ProjectSettings.globalize_path("res://../config/raceway_demo/layout.json"),
-		"scenario_name": "_m3e2e",
 		"max_tokens": 4096,
 		"effort": "",
 		"thinking": false,
@@ -116,10 +118,17 @@ func _layout() -> YardLayout:
 	return l
 
 
+## 制梁计划。**2026-09-21 起需求从布局里搬出去了**（`PLAN_project.md` 第二轮）——
+## 那个样例布局里还带着它（老位置），所以这里用 `adopt_legacy()` 捞出来，
+## 跟迁移与夹具走的是同一个口子。`tests/fixtures` 里的夹具同理。
+func _plan() -> DemandPlan:
+	return DemandPlan.adopt_legacy(_layout())
+
+
 func _start_chat() -> void:
 	_srv.script_reply(MOCK.chat_ok("这里是一段说明。\n\n```toml\n%s\n```\n" % _chain_fixture))
 	var lay := _layout()
-	_s = GenerateSession.new(lay, PromptBuilder.layout_constraints(lay), _client(), _cfg())
+	_s = GenerateSession.new(lay, PromptBuilder.layout_constraints(lay, _plan()), _client(), _cfg())
 	_expect(_s.state == GenerateSession.S_IDLE, "有布局有客户端，初始该是 idle，实得 %s" % _s.state)
 	_s.start("3 条前进线，台车流水线，钢筋在胎架上绑扎。")
 	_phase = 0
@@ -182,9 +191,53 @@ func _check_trial() -> void:
 	_expect(float(_s.trial["makespan"]) > 400.0,
 		"makespan 该是小时且是 20 天量级，实得 %s（原文：%s）"
 		% [str(_s.trial["makespan"]), str(_s.trial["makespan_text"])])
-	_expect(FileAccess.file_exists(str(_s.trial["trace"])), "trace.json 该在")
-	_expect(ParseGate.trace_version(str(_s.trial["trace"])) >= TraceDoc.MIN_VERSION,
+	var trace_path := str(_s.trial["trace"])
+	_expect(FileAccess.file_exists(trace_path), "trace.json 该在")
+	_expect(ParseGate.trace_version(trace_path) >= TraceDoc.MIN_VERSION,
 		"trace 版本要够（否则回放会静默画错）")
+	# ── 产物落在**本项目的 runs/<戳>/** 里（2026-09-21）──────────────
+	var run_dir := trace_path.get_base_dir()
+	_expect(run_dir.get_base_dir() == ProjectSettings.globalize_path(WORK.path_join("runs")),
+		"trace 该落在 <项目>/runs/ 下，实得 %s" % run_dir)
+	# **trace 旁边必须有 layout.json** —— 回放只认它（那条"退回同名配置目录"的回退已删），
+	# 所以这条不是"最好有"，是"没有就画不出来"。
+	_expect(FileAccess.file_exists(run_dir.path_join("layout.json")),
+		"每份 run 里都要有 layout.json（回放读的就是它）")
+	# report.txt 与 trace **同一个目录** —— 两处各算一遍目录名的话会落到两个地方
+	_expect(str(_s.trial["report"]).get_base_dir() == run_dir,
+		"report 该与 trace 同目录，实得 %s vs %s" % [str(_s.trial["report"]), run_dir])
+
+	# ── ★ 一个 run 目录要**自描述**（方案对比的根据，2026-09-21）──────────
+	var rj := str(_s.trial.get("report_json", ""))
+	_expect(FileAccess.file_exists(rj), "该有给程序读的 report.json：%s" % rj)
+	# ★★ **真的用 Godot 的 JSON 去读它** —— 这一条才是那颗雷的牙。
+	# 后端 `save_results()` 从前会把 `NaN` 原样写出去（`n<2` 时 `ci95` 就是 nan，
+	# 而这里写死 `-r 1` —— **每次试运行都撞**），而 Godot 的 JSON 是**严格的**：
+	# 裸 NaN 会让**整个文件**解析失败。断言"文件里有某段字符串"是抓不到这个的。
+	var j := JSON.new()
+	_expect(j.parse(FileAccess.get_file_as_string(rj)) == OK,
+		("**Godot 必须读得动 report.json** —— 读不动就说明里面有不合法 JSON（多半是裸 NaN）：%s"
+			% j.get_error_message()))
+	var doc: Variant = j.data
+	_expect(typeof(doc) == TYPE_DICTIONARY, "report.json 该是个字典")
+	if typeof(doc) == TYPE_DICTIONARY:
+		var d: Dictionary = doc
+		var rs: Array = d.get("results", [])
+		_expect(rs.size() == 1, "该有且只有一份结果，实得 %d" % rs.size())
+		if rs.size() == 1:
+			var one: Dictionary = rs[0]
+			# 对比表要的那几样：指标 + 全量参数（"这两次到底哪里不一样"靠它）
+			_expect(one.has("completion") and one.has("mean_utilization") and one.has("scenario"),
+				"report.json 该带 completion / mean_utilization / scenario，实得 %s"
+					% str(one.keys()))
+			var comp: Dictionary = one.get("completion", {})
+			_expect(float(comp.get("mean_h", -1.0)) > 0.0, "makespan 该是个正数（对比表的主列）")
+	# 三份 TOML 也在 —— 有了它们，这个 run 目录**自己就能重跑**
+	for n2 in ["scenario.toml", "process.toml", "demand.toml"]:
+		_expect(FileAccess.file_exists(run_dir.path_join(str(n2))),
+			"run 目录该带一份 %s（那样它自己就能重跑）" % str(n2))
+	_expect(FileAccess.file_exists(run_dir.path_join("variant.json")),
+		"该有 variant.json —— 时间戳分不出「换了布局」和「只是重跑」，它分得出")
 
 
 func _start_save() -> void:
@@ -197,8 +250,15 @@ func _check_save() -> void:
 	var dir := ProjectSettings.globalize_path(WORK.path_join("saved"))
 	for name in ["scenario.toml", "process.toml", "demand.toml", "generated.json"]:
 		_expect(FileAccess.file_exists(dir.path_join(name)), "落盘少了 %s" % name)
+	# ★ **布局副本叫 `generated_layout.json`，不叫 `layout.json`**（2026-09-21）。
+	# 落盘目标是**项目根**，而那里的 `layout.json` 是**自动保存写的那一份** ——
+	# 同名的话落盘刚拷完就被自动保存覆盖，**且不报任何错**。
+	_expect(FileAccess.file_exists(dir.path_join(Paths.GENERATED_LAYOUT_FILE)),
+		"落盘该带一份布局存档 %s" % Paths.GENERATED_LAYOUT_FILE)
 	var gen := _read(dir.path_join("generated.json"))
 	_expect(gen.contains("\"tested\": true"), "溯源里要记明试运行跑过")
+	_expect(gen.contains(Paths.GENERATED_LAYOUT_FILE),
+		"溯源里该指回那份布局存档（否则没人知道它是按哪版场地生成的）")
 	_expect(gen.contains("仅工序链"), "溯源里要记明「AI 只写了工序链」")
 	# **key 绝不能进仓库**
 	_expect(not gen.contains("sk-mock-must-not-be-saved"),
@@ -290,7 +350,7 @@ func _test_pure() -> void:
 		% [bad.error_text, real_err])
 
 	var lay := _layout()
-	var s := GenerateSession.new(lay, PromptBuilder.layout_constraints(lay), _client(), _cfg())
+	var s := GenerateSession.new(lay, PromptBuilder.layout_constraints(lay, _plan()), _client(), _cfg())
 	# 还没链就想改 / 想试运行 / 想修 —— 三件都该**被拒绝**，而不是判失败
 	_expect_refused(s.revise("改一下"), "没链就想改")
 	_expect_refused(s.trial_run(), "没链就想试运行")
@@ -413,19 +473,24 @@ func _cut_chain(full: String) -> String:
 	return "\n".join(out).strip_edges()
 
 
+## 清掉上次跑剩的产物。**整个 `WORK` 都是本测试自己的**（`results/_m3e2e`），
+## 所以直接连根删 —— 从前是"列文件名一个个删"，而那正是会漏的形状：
+## 加了 `runs/` 之后非递归删不掉目录，加了 `generated_layout.json` 之后又漏一个文件名，
+## 于是 `WORK` 永远删不掉、每跑一次多攒一份。
+## **不碰 `results/` 本身** —— 那里有别的东西（基准数据、别的测试的暂存）。
 func _clean() -> void:
-	# 只删自己产出的目录；**不递归**整个 results（基准数据在那儿）
-	for sub in ["stage", "saved", "untested"]:
-		var d := ProjectSettings.globalize_path(WORK.path_join(sub))
-		for f in ["scenario.toml", "process.toml", "demand.toml", "generated.json", "report.txt", "trace.json"]:
-			var p := d.path_join(f)
-			if FileAccess.file_exists(p):
-				DirAccess.remove_absolute(p)
-		if DirAccess.dir_exists_absolute(d):
-			DirAccess.remove_absolute(d)
-	var w := ProjectSettings.globalize_path(WORK)
-	if DirAccess.dir_exists_absolute(w):
-		DirAccess.remove_absolute(w)
+	_rm_rf(ProjectSettings.globalize_path(WORK))
+
+
+func _rm_rf(dir: String) -> void:
+	var d := DirAccess.open(dir)
+	if d == null:
+		return
+	for sub in d.get_directories():
+		_rm_rf(dir.path_join(str(sub)))
+	for f in d.get_files():
+		DirAccess.remove_absolute(dir.path_join(str(f)))
+	DirAccess.remove_absolute(dir)
 
 
 func _done() -> void:

@@ -8,30 +8,57 @@ extends SceneTree
 ## 龙门吊不斜着走），跟面板挂在哪儿无关。
 
 const WB := "res://scenes/workbench/Workbench.tscn"
-## 用**方案自己的那份**布局 —— 这样"默认选哪份 trace"会命中 `results/raceway_demo/`，
-## 而不是靠运气去撞某个最新的暂存目录
+const Proj := preload("res://tests/proj_fixture.gd")
+## 用**方案自己的那份**布局 —— 下面那串断言全是按它写的（站点 id、8 片梁、龙门吊腿）
 const FIXTURE := "res://../config/raceway_demo/layout.json"
+## 真 trace 的位置。`results/` 是 gitignored，**本机没跑过后端就没有** ——
+## 所以下面那条 SKIP 不是偷懒，是这份夹具的真实前提。
+const REAL_TRACE_REL := "results/raceway_demo/trace.json"
+const PROJ_REL := "results/_viewer_proj"
 
 var _fails: PackedStringArray = []
 
 
 func _initialize() -> void:
+	# ⚠ **磁盘上没有这份 trace 就明说 SKIP**（不是"通过"）。
+	# 它验的是算法在**真数据**上的表现（一片梁只画一份、台车不脱轨、龙门吊不斜着走），
+	# 合成一份小 trace 是验不了这些的。
+	# **"回放有没有绑到当前项目"那一半在 `test_replay_project.gd`** ——
+	# 那半用合成 trace，任何机器上都跑得到。
+	var trace_abs := Paths.repo_root().path_join(REAL_TRACE_REL)
+	if not FileAccess.file_exists(trace_abs):
+		printerr("VIEWER SKIP：磁盘上没有 %s\n"
+			% trace_abs + "  先按 `DEVELOPMENT.md` 附录 B 跑一次后端导出（它会把样例 trace 写到那儿）。")
+		quit(0)
+		return
+
+	# **把样例收进一个临时「项目 + 方案」**：回放只认「本方案 runs/ 里的 trace」，
+	# 而 `results/raceway_demo/` 不是方案 —— 它是入库样例。
+	# 布局要放**两份**：方案根那份给工作台，run 目录那份给回放（它读 trace 旁边那份）。
+	var proj := Paths.repo_root().path_join(PROJ_REL)
+	Paths.write_project(proj, "回放冒烟")
+	var scheme := Paths.scheme_dir(proj, "方案1")
+	Paths.write_scheme(scheme, "方案1")
+	var src_layout := ProjectSettings.globalize_path(FIXTURE)
+	var run_dir := Paths.new_run_dir(scheme)
+	DirAccess.copy_absolute(src_layout, Paths.layout_file(scheme))
+	DirAccess.copy_absolute(src_layout, run_dir.path_join("layout.json"))
+	DirAccess.copy_absolute(trace_abs, run_dir.path_join("trace.json"))
+
 	var wb := (load(WB) as PackedScene).instantiate()
 	root.add_child(wb)
 	for i in 3:
 		await process_frame
-	# 模式三要"**有 trace 才进得去**"。这条负例没法在这里验 ——
-	# 那要求机器上一份 `results/*/trace.json` 都没有，而本仓库的样例就在那儿。
-	# 所以只验正面：有 trace 时它得能进（下面那串断言全建立在这之上）。
-	var can: Dictionary = wb.call("can_enter_mode", WorkbenchMode.M.REPLAY)
-	if not bool(can["ok"]):
-		printerr("VIEWER FAIL
-- 有 results/ 里的 trace，模式三却没进去：%s" % str(can["reason"]))
-		quit(1)
-		return
-	# 拿一份场地 + 让它去找 results/ 里最新那份 trace
+	wb.call("_open_project", proj, scheme)
 	wb.call("_apply_layout", LayoutIO.load(FIXTURE), "")
 	await process_frame
+	# 模式三要"**本方案跑过试运行**才进得去"。这条负例在 `test_replay_project.gd` 里验
+	# （那边能干净地造出"没跑过"和"跑过"两种状态）；这里只验正面。
+	var can: Dictionary = wb.call("can_enter_mode", WorkbenchMode.M.REPLAY)
+	if not bool(can["ok"]):
+		printerr("VIEWER FAIL\n- 方案里放了 trace，模式三却没进去：%s" % str(can["reason"]))
+		quit(1)
+		return
 	wb.call("set_mode", WorkbenchMode.M.REPLAY)
 	await process_frame
 	var v: Node = wb.get("_replay")

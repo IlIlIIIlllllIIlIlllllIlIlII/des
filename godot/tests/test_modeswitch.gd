@@ -17,6 +17,7 @@ extends SceneTree
 
 const WB := "res://scenes/workbench/Workbench.tscn"
 const FIXTURE := "res://tests/fixtures/example_yard.layout.json"
+const Proj := preload("res://tests/proj_fixture.gd")
 
 var _fails: PackedStringArray = []
 var _wb: Node = null
@@ -45,11 +46,25 @@ func _initialize() -> void:
 	_expect(not bool(_wb.call("set_mode", WorkbenchMode.M.AI)), "空场地**不该**切得进模式二")
 	_expect(int(_wb.get("_mode")) == WorkbenchMode.M.EDIT, "被拒之后模式该没变")
 
-	# ── 载入一份场地：模式二该能进了
+	# ── 有项目 + 有场地：模式二该能进了
+	#
+	# ⚠ **"有场地"这一条现在不够**（2026-09-21）：工艺配置要把三份 TOML 落进**项目**，
+	# 所以 `can_enter_mode(AI)` 先看有没有项目。这里**如实把前提摆出来**，
+	# 而不是去改 `can_enter_mode()` 的判据来迁就测试。
+	var proj := Proj.setup(_wb, "modeswitch")
 	_wb.call("_apply_layout", LayoutIO.load(FIXTURE), "")
 	await process_frame
 	if b_ai != null:
-		_expect(not b_ai.disabled, "有场地之后「工艺配置」该能进了")
+		_expect(not b_ai.disabled, "有项目、有场地之后「工艺配置」该能进了")
+	# **反向对照**：项目没了就该又灰回去 —— 否则"按钮永远是亮的"也能让上面那条通过
+	_wb.call("_apply_scheme", "")
+	await process_frame
+	if b_ai != null:
+		_expect(b_ai.disabled, "没有项目时「工艺配置」该是灰的（配置没地方存）")
+	var back: Dictionary = _wb.call("can_enter_mode", WorkbenchMode.M.AI)
+	_expect(str(back["reason"]).contains("项目"), "拒绝理由该说清是「还没有项目」，实得「%s」" % str(back["reason"]))
+	_wb.call("_apply_scheme", proj)
+	await process_frame
 
 	# 摆一个一眼能认出来的视角，用来验"切模式不动它"
 	var cam: Camera2D = _wb.get("_camera")
@@ -67,7 +82,12 @@ func _initialize() -> void:
 	_check_camera(cam, "切到模式二")
 	_check_rect(rect0, "切到模式二")
 
-	# ── 切到模式三（回放）：`results/` 里有 trace，该能进 ──────────
+	# ── 切到模式三（回放）：**跟着项目走**（2026-09-21）──────────────
+	#
+	# 判据不再是"磁盘上哪儿有一份 trace"，而是"**本项目**跑过试运行没有"。
+	# 这个临时项目里一个 run 都没有，所以**该如实拒绝** —— 下面走 else 那条分支。
+	# 两条理由（没项目 / 没跑过）**各是各的话**，那件事在 `test_replay_project.gd` 里验，
+	# 这里只确认"灰态与 `can_enter_mode()` 一致"。
 	var can_rep: Dictionary = _wb.call("can_enter_mode", WorkbenchMode.M.REPLAY)
 	if bool(can_rep["ok"]):
 		_expect(bool(_wb.call("set_mode", WorkbenchMode.M.REPLAY)), "该能切到模式三")
@@ -77,8 +97,10 @@ func _initialize() -> void:
 		_check_camera(cam, "切到模式三")
 		_check_rect(rect0, "切到模式三")
 	else:
-		# 机器上一份 trace 都没有 —— 那它该**如实拒绝**，别假装能进
-		_expect(b_rep != null and b_rep.disabled, "没有 trace 时「施工回放」该是灰的")
+		# 这个项目没跑过试运行 —— 那它该**如实拒绝**，别假装能进
+		_expect(b_rep != null and b_rep.disabled, "项目里没有 run 时「施工回放」该是灰的")
+		_expect(str(can_rep["reason"]).contains("试运行"),
+			"拒绝理由该说清是「没跑过试运行」，实得「%s」" % str(can_rep["reason"]))
 
 	# ── 切回模式一：一切照旧 ────────────────────────────────────
 	_expect(bool(_wb.call("set_mode", WorkbenchMode.M.EDIT)), "该切得回模式一")

@@ -5,6 +5,7 @@ extends SceneTree
 ##   3) 可重复点击 —— 不堆叠重复横移轨，且用户改过的换向参数不丢。
 
 const FIX := "res://tests/fixtures/raceway_2fwd.layout.json"
+const Proj := preload("res://tests/proj_fixture.gd")
 
 var _fails: PackedStringArray = []
 
@@ -14,6 +15,8 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# **「自动横移成环」要有项目才生效**（它改 `_layout.rails`，见 `proj_fixture.gd`）
+	Proj.setup(editor, "auto_xfer")
 	await _check(editor)
 	editor.queue_free()
 	await process_frame
@@ -89,7 +92,7 @@ func _check(editor: Node) -> void:
 	GeneratorUtil.build_tracks_from_rails(l)
 	_expect(GeneratorUtil.transfer_mode(l) == "xfer_car",
 		"一键成环后判定为摆渡车换向，实际 " + GeneratorUtil.transfer_mode(l))
-	var res := ConfigFallback.build(l)
+	var res := ConfigFallback.build(l, DemandPlan.adopt_legacy(l))
 	var sc := str(res["scenario"])
 	var pr := str(res["process"])
 	_expect(sc.contains("resources.xfer_car_head") and sc.contains("resources.xfer_car_tail"),

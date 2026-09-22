@@ -21,8 +21,6 @@ extends PanelContainer
 ##  3. 时间轴**移到工作台底部悬浮**（`PLAN_ui.md` §5）；这块面板只留"在制梁体监控"。
 
 
-const DEFAULT_TRACE_REL := "results/raceway_demo/trace.json"
-const DEFAULT_LAYOUT_REL := "config/raceway_demo/layout.json"
 const SPEEDS := [0.5, 1.0, 2.0, 4.0, 8.0, 20.0, 60.0, 300.0, 1200.0]
 const BEAM_COLORS := [
 	Color(0.36, 0.65, 0.98), Color(0.98, 0.62, 0.35), Color(0.55, 0.85, 0.45),
@@ -38,6 +36,12 @@ var _mover_layer: Node2D = null
 ## 底栏（时间轴）—— 它是 `CanvasStage` 的孩子（铺到整个窗口底部），**不归本面板造**。
 ## 由工作台调 `attach_timeline()` 接上来。
 var timeline: ReplayTimeline = null
+## **当前项目的根** —— 历史选择器只在它下面扫 `runs/`（2026-09-21）。
+##
+## 从前这里扫的是全局的 `results/*/`：那让"这一段回放画的是哪个项目的场地"
+## 变成一个**跟当前项目无关**的问题 —— 打开一个空项目也能看到别人的历史回放。
+## 现在回放**只认当前项目**，跟工艺配置一样。
+var _project_root := ""
 ## 建图层时要来的那份窄接口 —— 离场时不清，因为「适应视野」按钮还要用它
 var _session: WorkbenchMode.CanvasSession = null
 
@@ -77,6 +81,11 @@ var _speed_opt: OptionButton
 @onready var _picker: OptionButton = %Picker
 @onready var _empty: Label = %EmptyLabel
 var _trace_paths: PackedStringArray = PackedStringArray()
+## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
+signal restore_layout_requested(run_dir: String)
+var _compare: RunCompareDialog = null
+
+const COMPARE_SCENE := preload("res://scenes/workbench/RunCompareDialog.tscn")
 
 
 
@@ -97,6 +106,7 @@ func _bind_ui() -> void:
 
 	# 历史选择器：**每份 trace 自带它当时用的 layout**
 	_picker.item_selected.connect(_on_pick)
+	(%CompareBtn as Button).pressed.connect(_on_compare)
 
 
 ## 接上底部时间轴 —— **工作台在 `_bind_ui()` 里调一次**。
@@ -150,11 +160,13 @@ func _ready() -> void:
 ##
 ## `session` 是工作台给的**窄接口**：拿图层、拿相机、适配视野 ——
 ## 但它**没有**任何能 free / reparent 画布的句柄。
-func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: String) -> void:
+func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: String,
+		project_root: String = "") -> void:
 	set_process(false)
 	_playing = false
 	if _play_btn != null:
 		_play_btn.text = "▶ 播放"
+	_project_root = project_root
 	_layout = layout
 	_rp = RailPath.build(_layout) if _layout != null else null
 	_ensure_layers(session)
@@ -224,32 +236,57 @@ func fit_once(session: WorkbenchMode.CanvasSession) -> void:
 # 历史选择器
 # ---------------------------------------------------------------------------
 
-## 扫 `results/*/`：每份 trace 自带它当时用的 `layout.json`。
+## 扫**本项目的** `runs/<戳>/`：每个目录是一次试运行，trace 自带它当时用的 `layout.json`。
 ##
 ## **这是"回放画的是哪一版场地"的唯一答案** —— 认内存里那个活动布局的话，
 ## 用户在模式一拖一下台座，回放就会在旧轨道上跑新位置的车，**不报任何错**。
+##
+## 倒序（最新的在最上面）：`Paths.stamp()` 的形状保证**目录名字典序 = 时间序**，
+## 所以排序之后倒过来就是"最近一次试运行排第一"。默认选中的也是它。
 func _refresh_picker() -> void:
 	if _picker == null:
 		return
 	_picker.clear()
 	_trace_paths = PackedStringArray()
-	var root := Paths.results_dir()
+	if _project_root == "":
+		# 没项目就没有 runs —— **空着**，别去别处捡（那正是从前那条"捡最新一份"的路）
+		return
+	var root := Paths.runs_dir(_project_root)
 	var d := DirAccess.open(root)
 	if d == null:
 		return
 	var names: Array = []
 	for sub in d.get_directories():
 		var n := str(sub)
-		if n.begins_with("_"):
-			continue          # 测试/调试的暂存，不进用户的列表
-		var tp := root.path_join(n).path_join("trace.json")
-		if FileAccess.file_exists(tp):
+		# 这里**不再跳过 `_` 开头的目录**：项目里的 `runs/` 全是真产物 ——
+		# 测试的暂存放在测试自己的临时项目里（`results/_xxx_proj/`），不会跑到这儿来。
+		if FileAccess.file_exists(root.path_join(n).path_join("trace.json")):
 			names.append(n)
 	names.sort()
+	names.reverse()
 	for n0 in names:
 		var n := str(n0)
 		_picker.add_item(n)
 		_trace_paths.append(root.path_join(n).path_join("trace.json"))
+	if _picker.item_count > 0:
+		_picker.select(0)
+
+
+## 「对比…」：把**本项目所有方案**跑过的摆在一起。
+##
+## ⚠ 它列的是**整个项目**（跨方案），而上面那个选择器只列**本方案** ——
+## 两件事不一样，所以按钮的 tooltip 特意写了"跨方案"。
+func _on_compare() -> void:
+	if _project_root == "":
+		_show_empty("还没有项目 —— 对比要有一个项目才谈得上。")
+		return
+	if _compare == null or not is_instance_valid(_compare):
+		_compare = COMPARE_SCENE.instantiate()
+		add_child(_compare)
+		_compare.restore_requested.connect(func(rd: String) -> void:
+			_compare.hide()
+			restore_layout_requested.emit(rd))
+	_compare.offer(_project_root)
 
 
 ## 选一份历史 trace：把它**配套的那份 layout** 一起换掉。
@@ -265,19 +302,23 @@ func _load_trace_abs(path: String) -> void:
 	if doc == null:
 		_show_empty("trace 读不出来：%s" % path)
 		return
-	# **布局跟着 trace 走**：优先用它旁边那份副本（试运行写进 staging、落盘拷过去的），
-	# 没有才退回当前这份。两者不一致时以副本为准 —— 那才是跑出这份 trace 的场地。
-	# **配对规则**（`PLAN_ui.md` §7 第 3 条）：
-	#   ① 先看 trace **旁边**那份（试运行跑完会写一份 `results/<name>/layout.json`）；
-	#   ② 没有就退回**同名落盘配置** `config/<name>/layout.json` ——
-	#      目录名就是方案名，两边同名。
-	#   都没有才用调用方塞进来的那份（那时"_missing_nodes()"会把它报出来）。
+	# **布局跟着 trace 走**：读它**旁边**那份 `layout.json`。
+	#
+	# **只剩这一条规则了**（从前还有一条“退回同名落盘配置 `config/<名>/`”的回退，已删）。
+	# 删它的理由是一条**必然成立**的不变式：*每一份 run 目录里都有 `layout.json`* ——
+	# 试运行跑完那一刻由 `GenerateSession._on_trial()` 写进去（“每份 trace 自带它那一版场地”）。
+	# 而那个回退是**猜**：目录名与项目名本来就可以不一样（项目能另存到任意路径），
+	# 猜中了画对、猜不中画错，**而且不报错** —— 正是“引擎知道的事实别让消费方再反推”
+	#（`TODO.md` 第 13 条）掉了个头的那一版。
 	var beside := path.get_base_dir().path_join("layout.json")
 	if not FileAccess.file_exists(beside):
-		var alt := Paths.config_dir(path.get_base_dir().get_file()).path_join("layout.json")
-		if FileAccess.file_exists(alt):
-			beside = alt
-	var l := LayoutIO.load(beside) if FileAccess.file_exists(beside) else null
+		# **明说残缺，不许猜。** 一份半真半假的场地比什么都不画更坏 —— 它看起来是对的。
+		_show_empty("这份 run 里没有 layout.json（%s）—— 它是残缺的。\n"
+			% beside + "重新跑一次试运行就会带上它。")
+		_doc = null
+		_rc = null
+		return
+	var l := LayoutIO.load(beside)
 	if l != null:
 		_layout = l
 		_rp = RailPath.build(_layout)

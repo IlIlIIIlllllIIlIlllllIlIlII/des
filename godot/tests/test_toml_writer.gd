@@ -42,7 +42,7 @@ func _check_process_matches_demo() -> void:
 	_expect(layout != null, "fixture layout load")
 	if layout == null:
 		return
-	var res := ConfigFallback.build(layout)
+	var res := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))
 	var mine := _normalize_blocks(str(res["process"]))
 	var demo_path := Paths.repo_root().path_join("config/demo_ring/process.toml")
 	_expect(FileAccess.file_exists(demo_path), "demo_ring process.toml 存在")
@@ -63,7 +63,7 @@ func _check_scenario_spot() -> void:
 	var layout := LayoutIO.load(FIXTURE)
 	if layout == null:
 		return
-	var res := ConfigFallback.build(layout)
+	var res := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))
 	var sc := str(res["scenario"])
 	_expect(sc.contains("[scenario]"), "scenario 含 [scenario]")
 	_expect(sc.contains("beds = 2"), "scenario beds=2")

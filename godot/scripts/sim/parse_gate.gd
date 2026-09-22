@@ -62,7 +62,16 @@ static func parse_argv(py: PackedStringArray, repo_root: String,
 	return out
 
 
-## 试运行。产物：`--out` 目录下的 report.txt、`--export-trace` 指的 trace.json。
+## 试运行。产物：`--out` 目录下的 **report.txt + report.json**、`--export-trace` 指的 trace.json。
+##
+## **`report.json` 是给程序读的那一份**（2026-09-21 加的）：`report.txt` 是给人看的文本表，
+## 在 Godot 里解析它等于造第二份会漂开的读取器（见下面 `digest_argv()` 的注释）。
+## 方案对比表要的就是它 —— `completion`（makespan/百分位/满足率）+ `mean_utilization`
+## + **全量 `scenario`**（所以"这两次到底哪里不一样"有据可查）。
+##
+## ⚠ 后端那边为此修过一处：`save_results()` 从前会把 `NaN` 原样写出去
+##（`n<2` 时 `ci95` 就是 nan，而这里写死 `-r 1` —— **每次试运行都撞**），
+## 而 Godot 的 JSON 是严格的，**整个文件直接解析失败**。见 `tests/test_report_json_strict.py`。
 static func trial_argv(py: PackedStringArray, repo_root: String,
 		scenario: String, process: String, demand: String,
 		out_dir: String, trace_path: String, reps: int = 1) -> PackedStringArray:
@@ -77,6 +86,7 @@ static func trial_argv(py: PackedStringArray, repo_root: String,
 			"--demand-file", demand,
 			"-r", str(reps),
 			"--out", out_dir,
+			"--export-json", out_dir.path_join("report.json"),
 			"--export-trace", trace_path]:
 		out.append(str(a))
 	return out

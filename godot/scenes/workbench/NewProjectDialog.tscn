@@ -1,0 +1,72 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/new_project_dialog.gd" id="1_np"]
+
+[node name="NewProjectDialog" type="ConfirmationDialog"]
+title = "新建项目"
+size = Vector2i(620, 300)
+min_size = Vector2i(620, 300)
+ok_button_text = "建项目"
+cancel_button_text = "先不建"
+script = ExtResource("1_np")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 612.0
+offset_bottom = 240.0
+theme_override_constants/separation = 10
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(560, 0)
+layout_mode = 2
+text = "项目文件夹里放这个场地的布局、工艺配置和每次试运行的产物。
+建好之后每次改动都会自动存进去 —— 不用再点保存。"
+autowrap_mode = 3
+
+[node name="NameRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="NameLabel" type="Label" parent="Body/NameRow"]
+custom_minimum_size = Vector2(60, 0)
+layout_mode = 2
+text = "项目名"
+
+[node name="NameEdit" type="LineEdit" parent="Body/NameRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="DirRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="DirLabel" type="Label" parent="Body/DirRow"]
+custom_minimum_size = Vector2(60, 0)
+layout_mode = 2
+text = "位置"
+
+[node name="DirEdit" type="LineEdit" parent="Body/DirRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="BrowseBtn" type="Button" parent="Body/DirRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "浏览…"
+
+[node name="Note" type="Label" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(560, 0)
+layout_mode = 2
+autowrap_mode = 3
+
+[node name="DirPicker" type="FileDialog" parent="."]
+unique_name_in_owner = true
+title = "选一个位置"
+size = Vector2i(800, 500)
+ok_button_text = "选这个目录"
+file_mode = 2
+access = 2

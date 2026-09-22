@@ -45,24 +45,46 @@
 
 ### 2.1 数据流
 
+> **2026-09-21 起：一个项目 = 一个文件夹。** 下面这张图里的
+> `results/<name>/stage/` 与 `config/<name>/` **是旧的两处落盘**，
+> 现在都在 **`projects/<项目名>/`**（或用户另选的任意目录）里，由 `<根>/project.json`
+> 当哨兵认。旧路径**仍然能读**（入库样例 `config/raceway_demo` 等靠它），
+> 但**新代码不再往那儿写**。详见 `PLAN_project.md`。
+
 ```
-[布局编辑器 LayoutEditor]        拖拽摆站、设容量、生成环线；只确定资源位置+数量（+需求行）
-        │ save / load
+[启动页 ProjectPicker]           选项目 → 选方案（没有就新建；方案可从现有的复制）
+        │ 只设 AppState，再 change_scene
         ▼
-layout.json（坐标/容量/需求/scale，编辑器↔渲染器共用）─ 提供"布局硬约束"
+[布局编辑 Workbench 编辑态]      拖拽摆站、生成环线；只确定资源位置+数量
+        │   ← 之后**每次改动自动写盘**（`Workbench._autosave_tick()`）
+        ▼
+<项目>/demand.json（**制梁计划：项目级，所有方案共用一份**）
+   ↑ 右栏「需求与工艺」读写它；生成 `demand.toml`（前端只写不读）
+
+<项目>/<方案>/layout.json（坐标/rails，编辑器↔渲染器共用）─ 提供"布局硬约束"
         │
         ▼
-[生成对话框 GenerateDialog]  ◀──▶ Claude API 多轮对话（工艺流程/工艺参数，可一键带错修复）
-        │ 每轮产出三份 TOML ──暂存──▶ results/<name>/stage/
+[工艺配置 AiPanel]  ◀──▶ 多轮对话（工艺流程/工艺参数，可一键带错修复）
+        │ 每轮产出三份 TOML ──暂存──▶ <方案>/stage/
         ▼
-[试运行 RunJob] python -m beamyard.main run ...（读 stage 三份文件，--out 同目录，--export-trace）
+[试运行 RunJob] python -m beamyard.main run ...（读 stage 三份文件，--out 本次 run 目录，--export-trace）
         ▼ 展示 退出码 + report.txt + stderr 尾部 + trace 是否生成
    退出码≠0 / 不满意 ──再对话（手动 或 一键"带错误修复"）──▶ 重新生成，回到上方
         ▼ 用户满意
-确认保存 ──▶ config/<name>/（三份 TOML + layout.json 副本）
+确认保存 ──▶ <方案>/（三份 TOML + generated.json + generated_layout.json 存档）
         ▼ 可选
-[回放 TraceViewer] 读 trace.json(+layout.json) → 2D 场景 → 时间轴回放
+[回放 ReplayPanel] 读 <方案>/runs/<戳>/trace.json(+它旁边的 layout.json) → 时间轴回放
 ```
+
+**每次试运行留一份** `runs/<戳>/`（`trace.json` + `report.txt` + **当次那份 `layout.json`**）。
+回放面板在本方案内选历史；**它只认当前方案**，不再去 `results/` 里捡别人的产物。
+
+> **两层各自的归属**（2026-09-21 定）：
+> | | 属于谁 | 为什么 |
+> |---|---|---|
+> | 制梁计划（`demand.json`） | **项目** | 它是**工程**的属性；换个布置不该换需求，而且两套布置要在同一份需求下比才有意义 |
+> | 布局 / 工艺配置 / 回放产物 | **方案** | 它们描述的正是"这一套布置"本身 |
+> | 架梁节奏 | **项目**（计划的一部分） | 跟需求同属"制梁计划" |
 
 ### 2.2 模式与场景切换
 
@@ -70,14 +92,16 @@ layout.json（坐标/容量/需求/scale，编辑器↔渲染器共用）─ 提
 > **一块画布上的三个模式**（见 `PLAN_ui.md`）。下面那些 `Main.tscn` / `scenes/generate/` /
 > `scenes/viewer/` 路径**在磁盘上都不存在了**；`scenes/editor/LayoutEditor.tscn`
 > 那个兼容壳也在 2026-09-20 删掉了（界面搬进 `Workbench.tscn` 之后它只剩一层间接）。
-> **现在唯一的入口是 `scenes/workbench/Workbench.tscn`** —— 它同时是 `project.godot`
-> 里的 `run/main_scene`。
+> ~~现在唯一的入口是 `scenes/workbench/Workbench.tscn`~~ —— **2026-09-21 又变了一次**：
+> 主入口是 **`scenes/picker/ProjectPicker.tscn`**（选项目 → 选方案），选完才 `change_scene`
+> 进工作台。工作台**仍然能直接实例化**（给一份空场地）—— 18 个测试/工具脚本走的就是那条路，
+> 见 `project_picker.gd` 头注释里"为什么选择页是独立场景"。
 
 - 单一 Godot 工程，三个模式共用一块画布：
   - 布局编辑（默认）→ `scenes/workbench/Workbench.tscn`
   - 工艺配置 → 同上，`set_mode(WorkbenchMode.M.AI)`
   - 施工回放 → 同上，`set_mode(WorkbenchMode.M.REPLAY)`
-  - 设置 → `scenes/workbench/settings_dialog.gd`（**弹窗，不是场景**）
+  - 设置 → `scenes/workbench/SettingsDialog.tscn`（**模态弹窗，不是第四个模式**）
 - 跨场景共享状态放 Autoload：
   - `AppState`（当前 `YardLayout`、最近配置目录、最近 trace 路径、模式切换请求）
   - `KeyStore`（`user://settings.cfg`：API key / 模型 / python 路径 / open_console）
@@ -90,27 +114,42 @@ godot/
   project.godot
   icon.svg
   autoload/    app_state.gd / key_store.gd / jobs.gd
-  scenes/
-    main/        Main.tscn|.gd
-    settings/    SettingsDialog.tscn|.gd
-    editor/      LayoutEditor.tscn|.gd  station_node.gd palette_item.gd inspector_panel.gd
-    generate/    GenerateDialog.tscn|.gd
-    viewer/      TraceViewer.tscn|.gd  trace_doc.gd scene_builder.gd replay_controller.gd
-                 beam_sprite.gd mover_sprite.gd ring_track_draw.gd station_draw.gd
+  scenes/picker/
+    ProjectPicker.tscn|.gd     **启动页**（`run/main_scene`）：选项目 → 选方案
+    NewSchemeDialog.tscn|.gd   新建方案：空白，或从现有方案复制
+  scenes/workbench/            ← 工作台（选完方案才进来）
+    Workbench.tscn|.gd         入口，也是 project.godot 的 run/main_scene
+    workbench_mode.gd          三个模式的定义（**不是** .tscn）
+    yard_canvas.gd             画布本体；`GridLayer` / `TrackLayer` 是它的**内部类**
+    AiPanel.tscn|.gd           模式二的右栏
+    ReplayPanel.tscn|.gd       模式三的面板
+    ReplayTimeline.tscn|.gd    底部时间轴（要铺满窗口宽，所以单独成场景）
+    SettingsDialog.tscn|.gd    模态弹窗
+    NewProjectDialog.tscn|.gd  「给项目起名」（拖下第一个资源时弹）
+    ConfirmDialog.tscn|.gd     通用确认框（全仓库唯一一个）
+    OpenProjectDialog.tscn|.gd 「打开项目」
+  scenes/editor/
+    station_node.gd            画布上"一个站"的画法（编辑态用；回放态自己另画一份）
   scripts/
-    data/      scenario_params.gd route_step.gd track_def.gd mover_def.gd
-               demand_row.gd run_config.gd yard_layout.gd layout_io.gd
+    data/      station_def.gd yard_layout.gd layout_io.gd scenario_params.gd
+               route_step.gd track_def.gd mover_def.gd demand_row.gd run_config.gd
     io/        toml_writer.gd
-    trace/     trace_doc.gd
-    claude/    claude_client.gd prompt_builder.gd claude_io.gd config_fallback.gd
-    sim/       run_job.gd paths.gd
-    util/      cjk_theme.gd misc.gd
+    trace/     trace_doc.gd replay_controller.gd rail_path.gd
+    claude/    chat_client.gd prompt_builder.gd generate_session.gd config_fallback.gd
+               chain_assembly.gd section_gate.gd chain_digest.gd provider_presets.gd…
+    net/       chat_job.gd
+    sim/       paths.gd parse_gate.gd run_job.gd
+    util/      generator_util.gd ui_style.gd input_registry.gd misc.gd
   resources/
     docs/      config_schema.md      # 蒸馏后的配置 schema（AI system prompt）
-    topics/    fallback_chain.json   # 确定性工序链模板
     themes/    app_theme.tres        # SystemFont("Microsoft YaHei")
-  tests/       test_m0_smoke.gd  test_toml_writer.gd 等（都是 `test_*.gd`，见附录 B）
+    （**配色与字号的唯一出处是 `scripts/util/ui_style.gd`** —— 见附录 D 第 4 条：
+      不进 `.tscn`、不进主题的散字面量）
+  tests/       见附录 B（`test_*.gd` 才会进批量循环）
 ```
+
+> **界面该静态还是动态** —— 见附录 D。一句话：
+> 结构在设计时知道的 → `.tscn`；条数由数据决定的 → 代码。
 
 ### 2.4 中文字体
 Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFont**（名字串 `Microsoft YaHei`，加后备 `SimHei/DengXian`），不打包字体文件。
@@ -752,3 +791,57 @@ Godot 会在 `project.godot` 之上叠加它，**不碰用户的项目设置**�
 > 2026-09-20 那次整理：43 处 → 0。生产代码 28 处逐条修，其中三处是真东西 ——
 > `pick_requested` 死线（连同 3 处 connect 和 handler 一起删）、`workbench.gd` 一个死变量、
 > `config_fallback.gd` 6 个死参数；`res://tests` 15 处按目录静音。
+---
+
+## 附录 D：界面该静态还是动态（2026-09-21 定）
+
+**判据是一条，不是"多复杂"**：
+
+> **这个控件的「结构」在设计时知不知道？**
+>
+> | | 例 | 放哪 |
+> |---|---|---|
+> | 知道（几个标签、几个输入框、怎么排） | 面板、对话框、表单 | **`.tscn`** —— 文案/数值/条目运行时填 |
+> | 不知道（几条、几列由数据决定） | 梁行、需求行、资源分组、设备带 | **代码**，但**一行长什么样若固定，把那一行做成 `.tscn` 再实例化** |
+
+**这不是性能问题。** 当初划"UI 全部代码构建"那条线，理由写的是
+**"避免手写复杂 `.tscn`"**（`workbench.gd` 头注释原文）—— 是**书写成本**，不是运行时开销。
+（真论开销，`instantiate()` 一个 `.tscn` 跟 `ClassName.new()` 加一串 `add_child()` 是一回事。）
+
+**代价是"看不见"**：代码搭的界面在 Godot 编辑器里**根本不存在** ——
+想调个间距只能改代码再跑一遍，而且**版面坏了没人看得出来**。实测两次：
+
+| 什么时候 | 坏成什么样 |
+|---|---|
+| 2026-09-20 | 工作台全部面板都在代码里 → 用户打开编辑器**看不到任何面板** |
+| 2026-09-21 | `NewProjectDialog` 是代码搭的 → 对话框被撑到 **620×2060**、**确定键跑到 y=2022（窗口外）** |
+
+两次都是**用户手动跑起来才发现的**。第二次的病根是 `Label.autowrap_mode` 那条老坑：
+**在拿到真实宽度之前**，Godot 按"一行一个字符"折行算最小高度，一句提示就能把最小高度
+顶穿窗口。**每个自动折行的 Label 都要给一个确定的宽度**（同一个坑，
+`workbench.gd::_inspector_min_width()` 早就记着）。
+
+### 四条硬规矩
+
+1. **接线一律走 `%名`**（`unique_name_in_owner`），**不用 `$A/B/C` 路径** ——
+   让"版面重排"与"代码接线"互不牵连。反过来：**删掉 `.tscn` 里某个勾 = 代码里当场取到 null**，
+   改名同理，两者都没有编译期提示。
+2. **`.tscn` 里写不住注释。** Godot 保存场景时是**从资源数据重新序列化**的，`;` 注释不属于资源。
+   所以**"为什么"一律写在 `.gd` 里**，那边只放结构。
+3. **从场景实例化，不许裸 `.new()`** —— 控件树在 `.tscn` 里，裸 `.new()` 拿到的是一个
+   **没有子节点**的空壳，`@onready` 的 `%名` 全部取空、界面一片空白，**而不报任何错**。
+   （`AiPanel` 踩过一次；`Workbench._ensure_project()` 那条注释也写着。）
+4. **配色与字号不进 `.tscn`** —— 从 `UiStyle` 给。抄一份进场景，"一处定义、处处引用"当场作废。
+
+### 闸门
+
+`tests/test_dialogs.gd` 扫 `scenes/**/*.gd` 的源码，**`ConfirmationDialog.new()` /
+`AcceptDialog.new()` 必须归零** —— 对话框要么有 `.tscn`，要么走
+`ConfirmDialog`（全仓库唯一的通用确认框）。
+
+**`FileDialog` 有意不在闸门里**：它是引擎原生的，我们只设过滤器与模式，
+**没有任何"版面"可调** —— 给它做 `.tscn` 只是把两行配置挪个地方。
+
+**为什么是闸门而不是"记住"**：附录 B 记着那个教训 ——
+`runner.gd` 不带 `test_` 前缀，于是循环盖不到它，**一条断言红了两天没人发现**。
+够不着的检查等于没检查；这条规则也一样，写进文档只是"提醒"。

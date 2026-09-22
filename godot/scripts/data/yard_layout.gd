@@ -25,7 +25,14 @@ var rails: Array = []
 var movers: Array = []
 # 移动体池：{池名: [移动体名...]}（move 步可引用池名选任意空闲台车）
 var mover_pools: Dictionary = {}
-var demand: Array[DemandRow] = []
+## ⚠ **需求（制梁计划）已经不在布局里了**（2026-09-21）—— 它搬去项目级的
+## `DemandPlan`（`<项目>/demand.json`）。理由是领域上的：**制梁计划是工程的属性，
+## 换个布置不该换需求**；而且两个布置方案要在同一份需求下比才有意义。
+##
+## 这个字段**只为读老文件而存在**：老的 `layout.json` 里那份 `demand` 读进来放这儿，
+## 由工作台判断"要不要提示用户把它搬进项目"。**`to_dict()` 不再写它。**
+## 新代码一律用 `DemandPlan`，**别读这个字段**。
+var legacy_demand: Array[DemandRow] = []
 var process_brief: String = ""
 ## 载入老文件时攒下的告警（**给界面看的**，不只是控制台）：
 ## 目前只有一条 —— 旧口径的 `capacity > 1`。`push_warning` 只进 Godot 控制台，
@@ -70,17 +77,15 @@ func to_dict() -> Dictionary:
 	var st: Array = []
 	for s in stations:
 		st.append((s as StationDef).to_dict())
-	var dm: Array = []
-	for dr in demand:
-		dm.append((dr as DemandRow).to_dict())
 	var d := {
 		"version": SCHEMA_VERSION,
 		"name": name,
 		"stations": st,
 		"rails": rails.duplicate(true),
-		"demand": dm,
 		"process_brief": process_brief,
 	}
+	# ⚠ **`demand` 不再落盘**（2026-09-21）：它搬去了项目级的 `DemandPlan`。
+	# 写出去只会让老读者以为它还是权威 —— 而两份需求必漂。
 	# 有 rails ⇒ tracks/movers/mover_pools 一律**现算**（GeneratorUtil.ensure_derived），不落盘：
 	# 存下来只会变成一份会过期的副本。v2 的这三个键已废弃，读到即忽略（版本守卫仍认 1|2，不升版）。
 	# **无 rails ⇒ 照旧落盘**：v1 的 ring 迁移与老 v2 布局只有这一份权威，丢了就真没了。
@@ -139,11 +144,19 @@ static func from_dict(d: Dictionary) -> YardLayout:
 				if not md.has("kind"):
 					md["kind"] = "gantry"
 				l.movers.append(md)
+	# **老文件里的 demand**：读进来当"旧数据"，并**说出来** ——
+	# 它在项目级有了一份新的权威，静默丢掉就是"我的需求怎么没了"。
+	# 不在这里迁（`YardLayout` 不知道项目在哪儿）—— 由工作台决定怎么处置。
 	var dm: Variant = d.get("demand", [])
-	if dm is Array:
+	if dm is Array and (dm as Array).size() > 0:
 		for dr in (dm as Array):
 			if dr is Dictionary:
-				l.demand.append(DemandRow.from_dict(dr))
+				l.legacy_demand.append(DemandRow.from_dict(dr))
+		var msg := ("布局「%s」里还写着旧位置的需求（%d 行）—— 需求已搬到**项目**那一层"
+			% [l.name, l.legacy_demand.size()] + "（`demand.json`），所有方案共用一份。"
+			+ "这份是旧的，**没有丢**；打开项目时会问你要不要把它并过去。")
+		l.load_warnings.append(msg)
+		push_warning(msg)
 	var pools: Variant = d.get("mover_pools", {})
 	if pools is Dictionary:
 		l.mover_pools = (pools as Dictionary).duplicate(true)

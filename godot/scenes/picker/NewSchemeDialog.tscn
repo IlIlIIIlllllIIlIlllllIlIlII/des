@@ -1,0 +1,59 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/picker/new_scheme_dialog.gd" id="1_ns"]
+
+[node name="NewSchemeDialog" type="ConfirmationDialog"]
+title = "新建方案"
+size = Vector2i(560, 240)
+min_size = Vector2i(560, 240)
+ok_button_text = "建方案"
+cancel_button_text = "先不建"
+script = ExtResource("1_ns")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 552.0
+offset_bottom = 180.0
+theme_override_constants/separation = 10
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(500, 0)
+layout_mode = 2
+text = "一个方案 = 一套布置 + 它的工艺配置 + 它跑过的回放。
+想比"换个摆法会怎样"，就再建一个方案、改几个站再跑一次。"
+autowrap_mode = 3
+
+[node name="NameRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="NameLabel" type="Label" parent="Body/NameRow"]
+custom_minimum_size = Vector2(60, 0)
+layout_mode = 2
+text = "方案名"
+
+[node name="NameEdit" type="LineEdit" parent="Body/NameRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="CopyRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="CopyLabel" type="Label" parent="Body/CopyRow"]
+custom_minimum_size = Vector2(60, 0)
+layout_mode = 2
+text = "从哪来"
+
+[node name="CopyOpt" type="OptionButton" parent="Body/CopyRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Note" type="Label" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(500, 0)
+layout_mode = 2
+autowrap_mode = 3

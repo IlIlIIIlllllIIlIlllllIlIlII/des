@@ -35,6 +35,9 @@ const KEY_STORE := "res://autoload/key_store.gd"
 
 var _s: GenerateSession = null
 var _busy := false
+## 这次运行的项目根。**暂存 / runs / 落盘配置都在它下面**（2026-09-21）。
+## `_save_dir` 与它同值 —— 分开留着只是因为落盘那句提示一直叫"存档"。
+var _project := ""
 var _save_dir := ""
 var _name := ""
 var _brief := ""
@@ -57,7 +60,16 @@ func _initialize() -> void:
 		GeneratorUtil.build_tracks_from_rails(layout)
 
 	_name = layout.name + "_gen"
-	_save_dir = str(args[1]) if args.size() >= 2 else Paths.config_dir(_name)
+	# **整个工作目录 = 一个项目**（2026-09-21）：暂存、每次试运行的产物、落盘的三份配置
+	# 全在它下面（那是工作台那边的口径，命令行工具没道理另搞一套）。
+	# 第二参仍然可以覆盖它 —— 试装 / CI / 多套配置时用（这个口子一直有，保留）。
+	# 默认从 `config/<名>` 挪到 `results/<名>`：前者是**入库目录**，而这里会写 runs/ 与哨兵。
+	_project = str(args[1]) if args.size() >= 2 else Paths.results_dir(_name)
+	_save_dir = _project
+	if Paths.write_project(_project, _name) != OK:
+		printerr("建不了项目目录：" + _project)
+		quit(2)
+		return
 	_brief = layout.process_brief
 
 	# autoload 在 `--script` 模式下不实例化 —— 自己造一个读同一份 settings.cfg。
@@ -88,10 +100,11 @@ func _initialize() -> void:
 	var cfg := {
 		"python_path": ks.python_path,
 		"repo_root": Paths.repo_root(),
-		"staging_dir": Paths.staging_dir(_name),
-		"out_dir": Paths.results_dir(_name),
+		"project_root": _project,
+		"project_name": _name,
+		"staging_dir": Paths.stage_dir(_project),
+		"runs_dir": Paths.runs_dir(_project),
 		"layout_path": ProjectSettings.globalize_path(lp),
-		"scenario_name": _name,
 		"max_tokens": ks.effective_max_tokens(),
 		"effort": ks.effort,
 		"thinking": client.supports_thinking(),
@@ -99,7 +112,7 @@ func _initialize() -> void:
 		"trial_timeout_s": 300.0,
 		"proxy": ks.proxy,
 	}
-	_s = GenerateSession.new(layout, PromptBuilder.layout_constraints(layout), client, cfg)
+	_s = GenerateSession.new(layout, PromptBuilder.layout_constraints(layout, DemandPlan.adopt_legacy(layout)), client, cfg)
 
 	print("════════ M3 命令行界面 ════════")
 	print("布局    %s（%d 个站、%d 条轨、%d 台移动体）"
@@ -108,7 +121,9 @@ func _initialize() -> void:
 	print("端点    %s" % client.endpoint())
 	print("上限    max_tokens=%d（用户设 %d ∩ 厂商上限 %d）"
 		% [ks.effective_max_tokens(), ks.max_tokens, ProviderPresets.max_tokens(ks.preset_id())])
-	print("暂存    %s" % Paths.staging_dir(_name))
+	print("项目    %s" % _project)
+	print("暂存    %s" % Paths.stage_dir(_project))
+	print("试运行  %s" % Paths.runs_dir(_project))
 	print("存档    %s" % _save_dir)
 	if _brief != "":
 		print("布局里写了工艺说明，打 `:brief` 用它开第一轮。")

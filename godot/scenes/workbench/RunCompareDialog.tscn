@@ -1,0 +1,40 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/run_compare_dialog.gd" id="1_rc"]
+
+[node name="RunCompareDialog" type="ConfirmationDialog"]
+title = "方案对比"
+size = Vector2i(1000, 520)
+min_size = Vector2i(1000, 520)
+ok_button_text = "用这份布局继续"
+cancel_button_text = "关掉"
+script = ExtResource("1_rc")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 992.0
+offset_bottom = 460.0
+theme_override_constants/separation = 8
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(960, 0)
+layout_mode = 2
+text = "这个项目里跑过的每一次，一行一条。指标来自每次运行留下的 report.json —— 那是程序读的那一份，不是给人看的 report.txt。"
+autowrap_mode = 3
+
+[node name="Table" type="Tree" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(960, 320)
+layout_mode = 2
+size_flags_vertical = 3
+columns = 7
+column_titles_visible = true
+select_mode = 1
+hide_root = true
+
+[node name="Note" type="Label" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(960, 0)
+layout_mode = 2
+autowrap_mode = 3

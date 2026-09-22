@@ -12,6 +12,7 @@ extends SceneTree
 ## `godot --headless --script res://tests/test_workbench_freeze.gd`
 
 const WB := "res://scenes/workbench/Workbench.tscn"
+const Proj := preload("res://tests/proj_fixture.gd")
 
 var _fails: PackedStringArray = []
 
@@ -66,9 +67,15 @@ func _initialize() -> void:
 			"回放按钮的灰态该跟 `can_enter_mode()` 一致")
 
 	# ── 载入夹具：后面的冻结检查要一份真场地 ────────────────────────
+	#
+	# ⚠ **"有场地"现在不够，还要有项目**（2026-09-21）：工艺配置要把三份 TOML
+	# 落进**项目**，所以 `can_enter_mode(AI)` 先看有没有项目。
+	# 这里如实把前提摆出来，而不是去改判据来迁就测试 —— 真实会话里
+	# "有场地"这件事本来就是**经由建项目**发生的（`_place_template` / `_do_load`）。
+	Proj.setup(wb, "freeze")
 	wb.call("_apply_layout", LayoutIO.load("res://tests/fixtures/example_yard.layout.json"), "")
 	await process_frame
-	_expect(not b_ai.disabled, "有场地之后「工艺配置」该能进了")
+	_expect(not b_ai.disabled, "有项目、有场地之后「工艺配置」该能进了")
 
 	# ── 正向对照（编辑态）：左键按下必须能进"铺轨"那条分支 ──────────
 	_expect(_left_press_arms_rail_preview(wb),

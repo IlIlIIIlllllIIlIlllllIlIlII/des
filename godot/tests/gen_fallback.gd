@@ -16,7 +16,7 @@ func _init() -> void:
 		return
 	if not layout.rails.is_empty():
 		GeneratorUtil.build_tracks_from_rails(layout)  # v3 直线轨 → 推导折返闭环
-	var res := ConfigFallback.build_and_save(layout, args[1])
+	var res := ConfigFallback.build_and_save(layout, DemandPlan.adopt_legacy(layout), args[1])
 	for w in res["warnings"]:
 		print("  ⚠ " + str(w))
 	# 结构自检不过：一份都没写，直接非零退出（别让调用方以为"生成好了"）

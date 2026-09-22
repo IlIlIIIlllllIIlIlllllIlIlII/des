@@ -1,6 +1,8 @@
 extends SceneTree
 ## 验证：模板放置（含拖拽释放）靠近允许轨道时应吸附成挂轨。
 
+const Proj := preload("res://tests/proj_fixture.gd")
+
 var _fails: PackedStringArray = []
 
 
@@ -9,6 +11,8 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# **落点要有项目才生效**（拖第一个资源会问项目名与位置，见 `proj_fixture.gd`）
+	Proj.setup(editor, "snap_place")
 	# 这份测试要的是**示例场地**（有 `pallet_line` 那条轨、上面还预先摆了几个资源）。
 	# 从前它靠"启动会自动造一份默认场地" —— 那个默认值已经去掉了
 	# （`PLAN_ui.md` §7「启动时给什么场地」，启动给的是**空场地**），所以这里**显式**载入。

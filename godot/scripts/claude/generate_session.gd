@@ -96,10 +96,20 @@ var saved_paths: PackedStringArray = []
 # ------------------------------------------------------------------ 依赖（调用方注入）
 
 var layout: YardLayout = null
+## **制梁计划**（需求）。属于**项目**，不属于方案 —— 从 `cfg["plan"]` 来
+##（工作台在 `_ensure_session()` 里塞的）。生成 `demand.toml` 用它，
+## **不再从 `layout` 里抠**（2026-09-21）。
+var plan: DemandPlan = DemandPlan.new()
 var constraints := ""
 var client: ChatClient = null
-var cfg: Dictionary = {}           # {python_path, repo_root, staging_dir, out_dir,
-                                   #  scenario_name, max_tokens, effort, thinking, timeout_s}
+var cfg: Dictionary = {}           # {python_path, repo_root, project_root, project_name,
+                                   #  staging_dir, runs_dir,
+                                   #  max_tokens, effort, thinking, timeout_s}
+                                   #
+                                   # **试运行产物落在 `runs_dir/<戳>/`**（2026-09-21）：
+                                   # 每跑一次留一份，回放面板在本项目内选历史。
+                                   # 从前是 `out_dir` 一个固定目录 —— 每次覆盖，
+                                   # 于是"改了方案之后跟改之前比一比"这件事根本没有依据。
 
 var _job = null                    # ChatJob 或 RunJob
 var _job_kind := ""                # "chat" | "digest" | "parse" | "trial"
@@ -111,6 +121,8 @@ func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_:
 	constraints = constraints_
 	client = client_
 	cfg = cfg_
+	var p: Variant = cfg.get("plan")
+	plan = p if p is DemandPlan else DemandPlan.new()
 	usage = {}
 	for k in USAGE_KEYS:
 		usage[k] = 0
@@ -254,7 +266,7 @@ func use_fallback() -> Dictionary:
 		return _refuse("没有布局，兜底也给不出链。")
 	if _busy():
 		return _refuse("正在忙（%s）—— 等这一步完了再来。" % stage)
-	var res := ConfigFallback.build(layout, scenario_overrides)
+	var res := ConfigFallback.build(layout, plan, scenario_overrides)
 	var errs := res["errors"] as PackedStringArray
 	if not errs.is_empty():
 		_set_failed("fallback", "兜底生成器自己的结构自检没过：\n" + "\n".join(errs))
@@ -642,8 +654,17 @@ func _on_parse(res: Dictionary) -> void:
 		stage = "后端解析没过"
 		return
 	stage = "试运行：真跑一遍仿真"
-	var out_dir := _out_dir()
-	DirAccess.make_dir_recursive_absolute(out_dir)
+	# **每次试运行现开一个 `runs/<戳>/`** —— 上一次的产物原封不动留着。
+	# ⚠ **目录名落进 `trial["run_dir"]`，`_on_trial()` 从那儿读**（不再各算一遍）：
+	# 分头算的话 trace 会落在 A、report 落在 B，而两边都不报错。
+	var out_dir := _open_run_dir()
+	if out_dir == "":
+		error_kind = "trial"
+		error_text = "没有可用的运行目录（cfg.runs_dir 是空的？）"
+		state = S_FAILED
+		stage = "试运行没跑成"
+		return
+	trial["run_dir"] = out_dir
 	var trace_path := out_dir.path_join("trace.json")
 	var staged := _staged_paths()
 	var job := RunJob.new(ParseGate.trial_argv(_py(), _repo(),
@@ -658,22 +679,22 @@ func _on_parse(res: Dictionary) -> void:
 
 
 func _on_trial(res: Dictionary) -> void:
-	var out_dir := _out_dir()
+	# **从 `trial` 读，不重算** —— `_on_parse()` 开目录时已经定死了这一次落在哪儿
+	# （见那里的注释）。各算一遍的话 trace 与 report 会落到两个目录。
+	var out_dir := str(trial.get("run_dir", ""))
 	var trace_path := out_dir.path_join("trace.json")
-	# **把这次用的布局拷到 trace 旁边** —— 让每份 trace **自带它那一版场地**。
-	# 回放要靠它回答"我现在画的是哪一版"；没有它就只能去猜
-	# （猜内存里那个活动对象的话，用户在模式一拖一下台座，
-	#  回放会在**旧轨道上跑新位置的车**，而且不报任何错）。
-	var staged_layout := str(_staged_paths().get("layout", ""))
-	if staged_layout != "" and FileAccess.file_exists(staged_layout):
-		DirAccess.copy_absolute(staged_layout, out_dir.path_join("layout.json"))
+	_stash_run(out_dir)
 	var r := ParseGate.check_trial(res, out_dir, trace_path)
 	trial["ok"] = bool(r["ok"])
 	trial["makespan"] = float(r["makespan"])          # **小时**（报告里写的是天，已换算）
 	trial["makespan_text"] = str(r.get("makespan_text", ""))
 	trial["reason"] = str(r["reason"])
 	trial["report"] = out_dir.path_join("report.txt")
+	# ★ 给程序读的那一份（对比表用）。**它可能不在** —— 老版本跑的 run 没有，
+	# 而"读不到就降级"要由消费方决定，不是这里假装有。
+	trial["report_json"] = out_dir.path_join("report.json")
 	trial["trace"] = trace_path
+	trial["run_dir"] = out_dir
 	if bool(r["ok"]):
 		state = S_PASSED
 		stage = "试运行跑通：完工 %.2f 小时" % float(r["makespan"])
@@ -717,7 +738,7 @@ func _write_staging() -> Dictionary:
 		return {"ok": false, "kind": "assembly", "reason": str(asm["reason"])}
 	# 用户的方案选择在这里生效 —— staging 是试运行与落盘**共同**的输入，
 	# 所以两条路必然用的是同一套参数（各拼一份就会漂开）。
-	var built := ConfigFallback.build(layout, scenario_overrides)
+	var built := ConfigFallback.build(layout, plan, scenario_overrides)
 	var errs := built["errors"] as PackedStringArray
 	if not errs.is_empty():
 		return {"ok": false, "kind": "fallback", "reason": "程序那半自己的自检没过：\n" + "\n".join(errs)}
@@ -765,8 +786,10 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 	if not bool(staged["ok"]):
 		return {"ok": false, "refused": false, "needs": "", "reason": str(staged["reason"])}
 
-	# 覆盖前留 .bak-<时间戳>：**绝不静默覆盖**同名产物
-	var stamp := Time.get_datetime_string_from_system().replace(":", "").replace("-", "").replace("T", "-")
+	# 覆盖前留 .bak-<时间戳>：**绝不静默覆盖**同名产物。
+	# 戳统一走 `Paths.stamp()` —— 它和 `runs/<戳>/` 是**同一个**形状，
+	# 两种净化并存的话，改一处就会漏另一处。
+	var stamp := Paths.stamp()
 	var backed := PackedStringArray()
 	for name in ["scenario.toml", "process.toml", "demand.toml"]:
 		var dst := target.path_join(name)
@@ -786,12 +809,19 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 	# 布局副本：以后要复现这份配置，得知道它是按哪个场布生成的。
 	# **从 staging 拷**（那是这次试运行真正用的那一版），不是从 `cfg.layout_path` ——
 	# 后者是外部传进来的路径，可能是另一个文件、也可能早被模式一改过。
+	#
+	# ⚠ **文件名必须是 `generated_layout.json`，不能叫 `layout.json`**（2026-09-21 改）。
+	# `target` 现在是**项目根**，而那里的 `layout.json` 正是**自动保存写的那一份** ——
+	# 叫同一个名字的话，落盘刚拷完、用户一动布局就被自动保存覆盖，**且不报任何错**，
+	# 而"生成这份配置时场地长什么样"这个信息当场就没了。
+	# 它和 `runs/<戳>/layout.json` **不是同一件事**：那个是"跑出那份 trace 时的场地"。
 	var staged_layout := str(paths.get("layout", ""))
+	var gen_layout := target.path_join(Paths.GENERATED_LAYOUT_FILE)
 	if staged_layout != "" and FileAccess.file_exists(staged_layout):
-		DirAccess.copy_absolute(staged_layout, target.path_join("layout.json"))
+		DirAccess.copy_absolute(staged_layout, gen_layout)
 	else:
 		# 没有 staging（理论上不该发生，`_write_staging()` 在上面已经成功）——
-		# **说出来**，别让一份没有 layout.json 的配置悄悄落盘
+		# **说出来**，别让一份没有布局副本的配置悄悄落盘
 		push_warning("GenerateSession.save_to：staging 里没有 layout.json，落盘会少一份布局副本")
 	# 溯源。**绝不写 key** —— 只记厂商/模型/轮数/试运行结果。
 	var gen := provenance.duplicate(true)
@@ -805,6 +835,8 @@ func save_to(config_dir_: String, allow_untested: bool = false, allow_overwrite:
 	# （能走到这里说明 `_write_staging()` 的自检过了，所以这份记录不可能是"没生效的值"。）
 	gen["scenario_overrides"] = scenario_overrides.duplicate(true)
 	gen["ai_wrote"] = "仅工序链（[[routes]] + [[parallel]]）；[tracks]/[movers]/[mover_pools]/[scenario]/[[demand]] 由程序按布局生成"
+	# 溯源要指得回来：那份布局存档就在旁边（名字与自动保存写的那份**故意不同**，见上）
+	gen["layout"] = Paths.GENERATED_LAYOUT_FILE
 	var gen_err := _write(target.path_join("generated.json"), JSON.stringify(gen, "  "))
 	if gen_err != "":
 		return {"ok": false, "refused": false, "needs": "", "reason": gen_err, "backups": backed}
@@ -833,11 +865,90 @@ static func _routes_and_parallel_only(full: String) -> String:
 	return "\n".join(out).strip_edges()
 
 
-func _out_dir() -> String:
-	var d := str(cfg.get("out_dir", ""))
-	if d != "":
-		return d
-	return str(cfg.get("staging_dir", "")).get_base_dir()
+## 开一个**新的**运行目录 `<项目根>/runs/<戳>/`，返回它的路径（`""` = 不知道项目在哪）。
+##
+## **每次试运行开一个**，不共用一个固定目录 —— 这是"每跑一次留一份历史"的全部。
+## 撞名由 `Paths.new_run_dir()` 兜（同秒连点两次试运行是常事）。
+func _open_run_dir() -> String:
+	var root := str(cfg.get("project_root", ""))
+	if root == "":
+		return ""
+	return Paths.new_run_dir(root)
+
+
+## 把这次用的布局拷到 trace 旁边 —— 让每份 trace **自带它那一版场地**。
+##
+## **回放要靠它**回答"我现在画的是哪一版"；没有它回放就只能去猜
+##（猜内存里那个活动对象的话，用户在模式一拖一下台座，
+##  回放会在**旧轨道上跑新位置的车**，而且不报任何错）。
+##
+## 2026-09-21 起这条从"最好有"升级成**没有就画不出来**：
+## `ReplayPanel._load_trace_abs()` 已经删掉那条"退回同名配置目录"的回退，
+## **只认这份副本**（删回退的理由见那里）。
+##
+## 抽成独立函数是为了**测得到** —— 塞在 `_on_trial()` 里的话，要验它就得真跑一次仿真。
+##
+## ## 2026-09-21：从"只存布局"扩成"**把这次跑的东西整个存下来**"
+##
+## 从前这里只拷一份 `layout.json`。那样一个 run 目录**认不出自己**：
+## 它没有配置、没有能读的指标，于是方案对比只能看到一串时间戳 ——
+## **分不出哪次是换了布局、哪次是换了工艺、哪次只是重跑**。
+##
+## 现在补齐成**一份完整、自描述、还能重跑**的方案快照：
+##
+##     runs/<戳>/
+##       trace.json      回放用（后端 --export-trace）
+##       report.txt      给人看的（后端永远写）
+##       report.json     ★ 给程序读的指标（后端 --export-json）
+##       layout.json     这一跑用的场地
+##       scenario.toml / process.toml / demand.toml   ★ 这一跑用的三份配置
+##       variant.json    ★ 认脸：哪一版布局、几个站、几片梁
+##
+## **拷三份 TOML 不只是为了好看**：有了它们，一个 run 目录**自己就能重跑**
+##（`python -m beamyard.main run --scenario <那三份>`），不必回头去找当时的配置。
+func _stash_run(run_dir: String) -> void:
+	var paths := _staged_paths()
+	var staged_layout := str(paths.get("layout", ""))
+	if staged_layout != "" and FileAccess.file_exists(staged_layout):
+		DirAccess.copy_absolute(staged_layout, run_dir.path_join("layout.json"))
+	else:
+		# **说出来**，别让一份"回放画不出来"的 trace 悄悄留在 runs/ 里
+		push_warning("GenerateSession：staging 里没有 layout.json，"
+			+ "这次试运行的 trace 旁边会缺一份场地副本，回放会拒绝画它")
+	for k in ["scenario", "process", "demand"]:
+		var src := str(paths.get(k, ""))
+		if src != "" and FileAccess.file_exists(src):
+			DirAccess.copy_absolute(src, run_dir.path_join("%s.toml" % k))
+	_write_variant(run_dir)
+
+
+## 写这一跑的"认脸"信息。**布局指纹那条最有用**：它一眼回答
+## "这两次是不是同一套布置" —— 而"换了布局"和"只是重跑"在时间戳上长得一模一样。
+func _write_variant(run_dir: String) -> void:
+	var digest := ""
+	var stations := 0
+	var rails := 0
+	if layout != null:
+		digest = str(JSON.stringify(layout.to_dict()).hash())
+		stations = layout.stations.size()
+		rails = layout.rails.size()
+	var v := {
+		"created": Time.get_datetime_string_from_system(false, true),
+		"scenario_name": str(cfg.get("project_name", "")),
+		"station_count": stations,
+		"rail_count": rails,
+		"beam_count": plan.beam_count() if plan != null else 0,
+		"demand_rows": plan.rows.size() if plan != null else 0,
+		# **不是校验和**，只是"同一个布局"的快速判据（哈希碰撞在这里无所谓）
+		"layout_digest": digest,
+	}
+	var f := FileAccess.open(run_dir.path_join("variant.json"), FileAccess.WRITE)
+	if f == null:
+		push_warning("GenerateSession：写不了 variant.json（%s）—— "
+			% run_dir.path_join("variant.json") + "方案对比里这一条会认不出自己")
+		return
+	f.store_string(JSON.stringify(v, "\t"))
+	f.close()
 
 
 func _py() -> PackedStringArray:

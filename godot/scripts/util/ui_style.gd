@@ -33,3 +33,5 @@ const FONT_SMALL := 11
 const FONT_BODY := 12
 const FONT_TOOL := 13
 const FONT_HEAD := 14
+## 整页标题（启动页那种）。**不是**面板里的分区标题 —— 那个用 `FONT_HEAD`。
+const FONT_TITLE := 22

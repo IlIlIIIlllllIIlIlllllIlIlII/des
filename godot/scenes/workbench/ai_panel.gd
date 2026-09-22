@@ -14,6 +14,9 @@ extends PanelContainer
 ##   · 工序链 / 报错原文是机器文本 → `CodeEdit` 只读 + **不折行** + 可选中复制；
 ##   · 状态是一句话 → 单行。
 
+## 落盘确认框的场景。**每次现起一个、用完释放** —— 它是一次性的，文案每次不同。
+const CONFIRM_SCENE := preload("res://scenes/workbench/ConfirmDialog.tscn")
+
 var _session: GenerateSession = null
 
 # 控件全部来自 `AiPanel.tscn`（几何、层级、文案在那边，编辑器里可拖）。
@@ -113,7 +116,10 @@ func _on_cancel() -> void:
 func _on_save() -> void:
 	if _session == null:
 		return
-	var dir := Paths.config_dir(str(_session.cfg.get("scenario_name", "workbench")))
+	# **落进当前项目**（不再按方案名拼 `config/<名>/`）—— 会话的 cfg 里
+	# `project_root` 是工作台在 `_ensure_session()` 里塞进去的，那是项目位置的唯一权威。
+	# 空的话让 `save_to()` 自己去撞墙（它会报"目标目录…"），别在这里静默换个地方。
+	var dir := str(_session.cfg.get("project_root", ""))
 	var r := _session.save_to(dir)
 	if bool(r.get("ok", false)):
 		_refresh()
@@ -128,19 +134,21 @@ func _on_save() -> void:
 			_error_text.text = str(r.get("reason", ""))
 
 
+## 弹的框走 `ConfirmDialog`（全仓库唯一的通用确认框，控件树在它的 `.tscn` 里）——
+## 从前这里跟 `Workbench._guard_dirty()` **各抄了一份**同样的形状，
+## 而那个形状里有一条踩过坑的硬规矩（不能用 `await confirmed`）。抄两遍就是两处会忘。
+##
+## 顺带：`text` 里那些 `**加粗**` 现在**真的会变粗**。
+## 从前走 `AcceptDialog.dialog_text`（一个普通 `Label`），星号是**原样印出来**的。
 func _confirm(dir: String, text: String, ok_text: String, untested: bool, overwrite: bool) -> void:
-	var d := ConfirmationDialog.new()
-	d.title = "要落盘吗"
-	d.dialog_text = text
-	d.ok_button_text = ok_text
-	d.cancel_button_text = "先不存"
+	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
 	add_child(d)
 	d.confirmed.connect(func() -> void:
 		_session.save_to(dir, untested, overwrite)
 		_refresh()
 		d.queue_free())
 	d.canceled.connect(d.queue_free)
-	d.popup_centered()
+	d.ask("要落盘吗", text, ok_text, "先不存")
 
 
 # ------------------------------------------------------------------ 显示

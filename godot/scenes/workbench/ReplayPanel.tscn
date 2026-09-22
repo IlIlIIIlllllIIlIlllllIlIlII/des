@@ -28,6 +28,12 @@ unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 
+[node name="CompareBtn" type="Button" parent="Root/PickRow" unique_id=1628937420]
+unique_name_in_owner = true
+layout_mode = 2
+text = "对比…"
+tooltip_text = "把本项目里跑过的每一次摆在一起看（跨方案）"
+
 [node name="Sep" type="HSeparator" parent="Root" unique_id=1763997571]
 layout_mode = 2
 

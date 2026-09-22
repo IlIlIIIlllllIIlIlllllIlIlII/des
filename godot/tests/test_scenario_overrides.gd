@@ -45,7 +45,7 @@ func _init() -> void:
 ## 这一半不能省：只断言"选了 ship 就出现 ship"是循环论证 —— 万一那份文本里
 ## 本来就有个 ship（注释里就有！见 `_field()`），断言照样通过。
 func _check_defaults(layout: YardLayout) -> void:
-	var res := ConfigFallback.build(layout)
+	var res := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))
 	var scen := str(res["scenario"])
 	_expect(_field(scen, "completion_event") == "'storage'",
 		"没选时完工口径该是出厂的 storage，实得「%s」" % _field(scen, "completion_event"))
@@ -57,7 +57,7 @@ func _check_defaults(layout: YardLayout) -> void:
 
 ## 选了 → 写进去。**三个键一起验**，免得只修通了一个。
 func _check_applied(layout: YardLayout) -> void:
-	var res := ConfigFallback.build(layout, {
+	var res := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {
 		"completion_event": "ship",
 		"dispatch": "edd",
 		"reliability": {"gantry": [120.0, 6.5]},
@@ -78,8 +78,8 @@ func _check_applied(layout: YardLayout) -> void:
 ## 方案级参数**只该动 scenario.toml** —— 工序链与需求是布局那边的事。
 ## 这条是防"顺手改了别的"的低成本哨兵。
 func _check_only_scenario_moves(layout: YardLayout) -> void:
-	var base := ConfigFallback.build(layout)
-	var with_ov := ConfigFallback.build(layout, {"completion_event": "ship"})
+	var base := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))
+	var with_ov := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {"completion_event": "ship"})
 	_expect(str(base["scenario"]) != str(with_ov["scenario"]),
 		"夹具前提：换完工口径该让 scenario.toml 真的变")
 	_expect(str(base["process"]) == str(with_ov["process"]),
@@ -90,26 +90,26 @@ func _check_only_scenario_moves(layout: YardLayout) -> void:
 
 ## 认不出的一律**报出来**，而且**不贴上去**（万一有人忽略了返回值，落盘的也该是默认值）。
 func _check_rejects(layout: YardLayout) -> void:
-	var base_n := (ConfigFallback.build(layout)["errors"] as PackedStringArray).size()
+	var base_n := (ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))["errors"] as PackedStringArray).size()
 
 	# ① 值不合法
-	var bad_val := ConfigFallback.build(layout, {"completion_event": "shipp"})
+	var bad_val := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {"completion_event": "shipp"})
 	_expect_reports(bad_val, base_n, "shipp", "完工口径写了不认得的 shipp")
 	_expect(_field(str(bad_val["scenario"]), "completion_event") == "'storage'",
 		"值不合法时**不许**把它写进去（该留默认值），实得「%s」"
 		% _field(str(bad_val["scenario"]), "completion_event"))
 
 	# ② 键本身不认得 —— 界面传错一个键名，用户的设置就**悄悄没生效**，正是这个测试要拦的
-	var bad_key := ConfigFallback.build(layout, {"completion_events": "ship"})
+	var bad_key := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {"completion_events": "ship"})
 	_expect_reports(bad_key, base_n, "completion_events", "键名写错成 completion_events")
 
 	# ③ 故障表指到一个**这份配置里不存在**的资源键 —— 后端不会报错、也不会生效
-	var bad_rk := ConfigFallback.build(layout, {"reliability": {"no_such_resource": [100.0, 5.0]}})
+	var bad_rk := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {"reliability": {"no_such_resource": [100.0, 5.0]}})
 	_expect_reports(bad_rk, base_n, "no_such_resource", "故障表指到不存在的资源键")
 
 	# ④ 故障表的值形状不对
 	for pair in [["gantry", [100.0]], ["gantry", "x"], ["gantry", [-1.0, 5.0]]]:
-		var bad_shape := ConfigFallback.build(layout, {"reliability": {str(pair[0]): pair[1]}})
+		var bad_shape := ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout), {"reliability": {str(pair[0]): pair[1]}})
 		_expect(
 			(bad_shape["errors"] as PackedStringArray).size() > base_n,
 			"故障表写成 %s 该被报出来" % str(pair[1]))

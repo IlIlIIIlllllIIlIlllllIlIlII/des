@@ -4,7 +4,7 @@ extends RefCounted
 ##
 ## 为什么不碰 autoload：① 这样它能无网单测（`tests/test_prompt_builder.gd`）；
 ## ② 更重要的 —— 布局约束只能有**一个来源**。它由调用方从
-## `AppState.hard_constraints_text()` 取来传进来，而那一份又是从 `ConfigFallback` 取的。
+## `PromptBuilder.layout_constraints()` 现算出来传进来，而数量照旧从 `ConfigFallback` 取。
 ## 在这里"顺手再算一份"就等于造了第二份会漂开的副本（见 `TODO.md` 第 17 条的不返工前提）。
 ##
 ## **两段 system，不是一段**：
@@ -39,7 +39,7 @@ static func schema_text() -> String:
 
 
 ## 出不了提示词的**原因**（空串 = 可以出）。
-## `constraints` 就是 `AppState.hard_constraints_text()` 的产物 —— 布局没打开时它是空串。
+## `constraints` 就是 `layout_constraints()` 的产物 —— 布局没打开时它是空串。
 static func blocking_reason(constraints: String) -> String:
 	if schema_text().strip_edges() == "":
 		return BLOCK_NO_SCHEMA
@@ -70,14 +70,19 @@ static func blocking_message(reason: String) -> String:
 ##
 ## **这一段原先住在 `AppState` 里。** 搬到这儿是为了让逻辑核**能在 headless 下被驱动** ——
 ## `--script` 模式下 autoload 不实例化，`GenerateSession` 拿不到 `AppState`，
-## 整个对话闭环就没法自动验。搬完 `AppState.hard_constraints_text()` 只剩一行转发。
+## 整个对话闭环就没法自动验。（搬动完成之后，`AppState` 那边那个转发口在 2026-09-21 一并删了。）
 ##
 ## 内容一个字节没改，三块都在：**资源数量 / 移动体池 / 站点 id↔类型** ——
 ## 缺了它们工序链根本写不出来（没有池，台车流水线无从下笔；没有站点类型，
 ## 不知道 `f1f`/`cure2`/`sto3` 哪个是模板位；没有数量，scenario 只能瞎编）。
 ##
 ## 数量**只能从 `ConfigFallback` 取**（与落盘同源），另算一份就会漂开。见 TODO 第 17 条。
-static func layout_constraints(layout: YardLayout) -> String:
+## ⚠ **`plan` 是需求（制梁计划），2026-09-21 起从 `layout` 里分出来了**。
+##
+## **它是必填的，故意不给默认值** —— 漏了它，提示词里就**一条 demand 行都没有**，
+## 而 AI 会照样编出一条链来（不报错、跑得通、数字全错）。那正是 `TODO.md` §16
+## 记着的那类假绿灯。宁可让调用方在编译期就被挡一下。
+static func layout_constraints(layout: YardLayout, plan: DemandPlan) -> String:
 	if layout == null:
 		return ""
 	GeneratorUtil.ensure_derived(layout)
@@ -90,10 +95,12 @@ static func layout_constraints(layout: YardLayout) -> String:
 	# **认不出"布局在、但是空的"** —— 而"启动给空场地"这一批刚把它变成了常规状态。
 	if layout.stations.is_empty():
 		return ""
-	return _constraints_text(layout)
+	return _constraints_text(layout, plan)
 
 
-static func _constraints_text(layout: YardLayout) -> String:
+## 真正拼文本的那一半。**它也要 `plan`** —— 需求行是硬约束的一部分，
+## 而需求 2026-09-21 起属于**项目**（见 `layout_constraints()` 的注释）。
+static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 	var lines := PackedStringArray()
 	lines.append("## 布局硬约束（禁止改动）")
 	lines.append("## 工序可用的资源键（数量照抄；**列出顺序 = 全局锁序**，acquire 按此递增）")
@@ -142,7 +149,7 @@ static func _constraints_text(layout: YardLayout) -> String:
 	lines.append("## 站点（id → 类型；工序里 occupy/位置名用的是这些 id）")
 	for ty in types:
 		lines.append("  %s: %s" % [str(ty), ", ".join(PackedStringArray(by_type[ty]))])
-	for dr in layout.demand:
+	for dr in plan.rows:
 		var row := dr as DemandRow
 		var extra := ""
 		if row.beam_id != "":

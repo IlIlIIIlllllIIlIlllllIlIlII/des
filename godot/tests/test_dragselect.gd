@@ -2,6 +2,8 @@ extends SceneTree
 ## 回归：拖拽并释放后，点击站点应能再次选中（覆盖用户报告）。
 ## `godot --headless --script res://tests/test_dragselect.gd`
 
+const Proj := preload("res://tests/proj_fixture.gd")
+
 var _fails: PackedStringArray = []
 
 
@@ -10,6 +12,8 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# **落点要有项目才生效**（拖第一个资源会问项目名与位置，见 `proj_fixture.gd`）
+	Proj.setup(editor, "dragselect")
 
 	await _check(editor)   # _check 内有 await：必须等它跑完再释放 editor，否则协程恢复时对象已释放
 	editor.queue_free()

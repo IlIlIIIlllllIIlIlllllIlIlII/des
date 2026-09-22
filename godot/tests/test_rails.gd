@@ -55,7 +55,7 @@ func _initialize() -> void:
 		editor.call("_select_rail", {})
 		_expect(editor.call("_try_pick_rail", mid), "点在中心线上也能选中")
 	# 兜底配置关键内容
-	var res: Dictionary = ConfigFallback.build(layout)
+	var res: Dictionary = ConfigFallback.build(layout, DemandPlan.adopt_legacy(layout))
 	_expect(str(res["process"]).contains("[mover_pools.pallet]"), "兜底配置含移动体池段")
 	_expect(str(res["scenario"]).contains("beds = 1"), "台车槽位 beds=1")
 

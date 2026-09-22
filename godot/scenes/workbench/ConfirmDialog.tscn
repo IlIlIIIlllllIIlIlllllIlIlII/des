@@ -1,0 +1,23 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/confirm_dialog.gd" id="1_cd"]
+
+[node name="ConfirmDialog" type="ConfirmationDialog"]
+size = Vector2i(520, 220)
+min_size = Vector2i(520, 220)
+script = ExtResource("1_cd")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 512.0
+offset_bottom = 160.0
+theme_override_constants/separation = 10
+
+[node name="Msg" type="RichTextLabel" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(480, 0)
+layout_mode = 2
+bbcode_enabled = true
+fit_content = true
+scroll_active = false

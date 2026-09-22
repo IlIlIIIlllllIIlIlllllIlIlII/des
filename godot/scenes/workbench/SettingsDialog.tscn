@@ -1,0 +1,160 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/settings_dialog.gd" id="1_sd"]
+
+[node name="SettingsDialog" type="ConfirmationDialog"]
+title = "设置"
+size = Vector2i(620, 480)
+min_size = Vector2i(620, 480)
+ok_button_text = "保存"
+cancel_button_text = "取消"
+script = ExtResource("1_sd")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 612.0
+offset_bottom = 420.0
+theme_override_constants/separation = 8
+
+[node name="Row1" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ProviderLabel" type="Label" parent="Body/Row1"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "厂商"
+
+[node name="ProviderOpt" type="OptionButton" parent="Body/Row1"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(180, 0)
+layout_mode = 2
+
+[node name="PresetLabel" type="Label" parent="Body/Row1"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "预设"
+
+[node name="PresetOpt" type="OptionButton" parent="Body/Row1"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(220, 0)
+layout_mode = 2
+
+[node name="BaseUrlRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="BaseUrlLabel" type="Label" parent="Body/BaseUrlRow"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "端点"
+
+[node name="BaseUrlEdit" type="LineEdit" parent="Body/BaseUrlRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "完整 URL。国内直连 DeepSeek 不用填代理；连墙外的要走代理"
+
+[node name="ModelRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ModelLabel" type="Label" parent="Body/ModelRow"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "模型"
+
+[node name="ModelEdit" type="LineEdit" parent="Body/ModelRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "照厂商文档写，例如 deepseek-chat"
+
+[node name="KeyRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="KeyLabel" type="Label" parent="Body/KeyRow"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "API Key"
+
+[node name="KeyEdit" type="LineEdit" parent="Body/KeyRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+secret = true
+tooltip_text = "按厂商分开存 —— 切厂商不会把 A 家的 key 发给 B 家"
+
+[node name="ProxyRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ProxyLabel" type="Label" parent="Body/ProxyRow"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "代理"
+
+[node name="ProxyEdit" type="LineEdit" parent="Body/ProxyRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "形如 http://127.0.0.1:7890（端口必须写）。留空 = 不走代理"
+
+[node name="PythonRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="PythonLabel" type="Label" parent="Body/PythonRow"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "Python 路径"
+
+[node name="PythonEdit" type="LineEdit" parent="Body/PythonRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "留空 = 自动探测 python / py -3"
+
+[node name="Row2" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MaxTokensLabel" type="Label" parent="Body/Row2"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "max_tokens"
+
+[node name="MaxTokensSpin" type="SpinBox" parent="Body/Row2"]
+unique_name_in_owner = true
+layout_mode = 2
+min_value = 256.0
+max_value = 200000.0
+step = 256.0
+
+[node name="TimeoutLabel" type="Label" parent="Body/Row2"]
+custom_minimum_size = Vector2(78, 0)
+layout_mode = 2
+text = "超时（秒）"
+
+[node name="TimeoutSpin" type="SpinBox" parent="Body/Row2"]
+unique_name_in_owner = true
+layout_mode = 2
+min_value = 10.0
+max_value = 900.0
+step = 10.0
+
+[node name="EffNote" type="Label" parent="Body/Row2"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(200, 0)
+layout_mode = 2
+
+[node name="Sep" type="HSeparator" parent="Body"]
+layout_mode = 2
+
+[node name="Notes" type="VBoxContainer" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(560, 0)
+layout_mode = 2
+theme_override_constants/separation = 6

@@ -4,6 +4,7 @@ extends SceneTree
 ## 唯一例外 —— 移动台座可以从模板/养护棚上穿过去（它沿轨道经过它们，见 DEVELOPMENT.md §3A）。
 
 const USER_LAYOUT := "res://../config/raceway_demo/layout.json"
+const Proj := preload("res://tests/proj_fixture.gd")
 
 var _fails: PackedStringArray = []
 
@@ -13,6 +14,8 @@ func _initialize() -> void:
 	root.add_child(editor)
 	await process_frame
 	await process_frame
+	# **落点要有项目才生效**（拖第一个资源会问项目名与位置，见 `proj_fixture.gd`）
+	Proj.setup(editor, "overlap")
 	await _check(editor)
 	editor.queue_free()
 	await process_frame

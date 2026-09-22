@@ -50,6 +50,19 @@ const TEMPLATES := [
 
 var _layout: YardLayout = null
 
+## **当前项目的制梁计划（需求）。** 属于**项目**，不属于方案 —— 所有方案共用一份。
+##
+## 从前它是 `_layout.demand`（住在 `layout.json` 里）。搬出来的理由见 `DemandPlan`：
+## 制梁计划是工程的属性，换个布置不该换需求；而两个布置方案要在**同一份需求**下比
+## 才有意义。
+##
+## 没有项目时它是一份空计划（不是 null）—— 界面据此把那一栏灰掉并说清原因。
+var _plan: DemandPlan = DemandPlan.new()
+
+## 需求行有几列（梁型 / 数量 / 放行h / 架梁h / 截止h / ✕）。
+## **改它要连 `Workbench.tscn` 的 `DemandHead` 一起改** —— 那条断言在 `_demand_col_widths()` 里。
+const DEMAND_COLS := 6
+
 # ------------------------------------------------------------------ 模式
 #
 # **画布是宿主的**，模式只是视图（`PLAN_ui.md` §4 D1）。所以模式状态存在这里，
@@ -84,8 +97,34 @@ var _edit_only: Array[Control] = []
 @onready var _top_bar: Control = %TopBar
 ## 模式切换那一条（浮层）。**它不进 `_edit_only`** —— 三种模式都得看得见。
 @onready var _mode_bar: Control = %ModeBar
-## 设置对话框。懒建一次、留着复用 —— 它是**模态**的，画布在下面一直活着。
+## 设置对话框的场景（控件树在那边）。懒建一次、留着复用 —— 它是**模态**的，画布在下面一直活着。
+const SETTINGS_SCENE := preload("res://scenes/workbench/SettingsDialog.tscn")
+## 通用确认框的场景。**每次现起一个、用完释放**（它是一次性的，文案也每次不同）。
+const CONFIRM_SCENE := preload("res://scenes/workbench/ConfirmDialog.tscn")
+## 「打开项目」框的场景。同上，一次性。
+const OPEN_PROJECT_SCENE := preload("res://scenes/workbench/OpenProjectDialog.tscn")
+## 选择页。**换场景**（不是切模式）—— 见 `_on_back_to_picker()`。
+const PICKER_SCENE := "res://scenes/picker/ProjectPicker.tscn"
+## 新建项目时，第一个方案的默认名。
+##
+## **为什么是"方案1"而不是"默认方案"**：这个方案是要**被比较**的那些之一，
+## 它的名字会出现在对比表里 —— "默认"是个没有信息量的词，而"方案1"至少能编号。
+## 切片 3 的「加号新建」会让用户自己起名。
+const DEFAULT_SCHEME_NAME := "方案1"
+## 设置对话框实例。**从场景实例化**，见 `_on_settings()`。
 var _settings: SettingsDialog = null
+## 「新建项目」对话框的场景。**控件树在 .tscn 里，代码只接线**（见 `_ensure_project()`）。
+const NEW_PROJECT_SCENE := preload("res://scenes/workbench/NewProjectDialog.tscn")
+## 「新建项目」对话框。**懒建一次**（跟 `_settings` 一个道理）——
+## 它只在**拖下第一个资源**时弹一次，之后项目就存在了。
+var _new_project: NewProjectDialog = null
+## 建项目**成功之后**要做的那件事（回调用）。见 `_ensure_project()`。
+var _pending_after_project := Callable()
+## 上面那件事的人话名字，只用来拼"没有建项目，XX 没有做"。
+var _pending_what := ""
+## 自动保存最近一次的失败原因。空 = 一切正常。**非空时顶栏常驻显示** ——
+## 写不进去是"用户的劳动正在丢"，只弹一条会消失的 toast 是不够的。
+var _auto_err := ""
 ## 模式三那块面板。**跟随场景实例化，不再懒建** —— 它是 `Workbench.tscn` 里的一个节点了，
 ## 图层仍然向画布借（销毁了下次还得重建，所以也**不许**在切模式时 free 它）。
 @onready var _replay: ReplayPanel = %ReplayPanel
@@ -195,6 +234,20 @@ var _insp_anchor_ro: Label = null
 var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个 SpinBox
 var _insp_rail_len: SpinBox = null
 @onready var _demand_box: VBoxContainer = %DemandBox
+## 需求那张表的**表头**（梁型/数量/放行h/架梁h/截止h）。在 `Workbench.tscn` 里，
+## 而且**列宽由它说了算** —— `_demand_col_widths()` 从这里读，代码不另抄一份。
+@onready var _demand_head: HBoxContainer = %DemandHead
+## 空态那两句：`_demand_empty` = 有项目但还没写需求；`_demand_note` = 连项目都没有。
+@onready var _demand_empty: Label = %DemandEmpty
+@onready var _demand_note: Label = %DemandNote
+@onready var _demand_title: Label = %DemandTitle
+@onready var _add_demand_btn: Button = %AddDemandBtn
+## 架梁节奏那两个 + 它们的说明。**都属于项目**（跟需求同一份计划）。
+@onready var _rhythm_row: HBoxContainer = %RhythmRow
+@onready var _rhythm_title: Label = %RhythmTitle
+@onready var _rhythm_start: SpinBox = %RhythmStartSpin
+@onready var _rhythm_per_day: SpinBox = %RhythmPerDaySpin
+@onready var _rhythm_note: Label = %RhythmNote
 @onready var _brief_edit: TextEdit = %BriefEdit
 @onready var _scenario_label: Label = %ScenarioLabel
 var _ui_building := false
@@ -205,6 +258,21 @@ func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_PASS
 	_bind_ui()
 	_session = WorkbenchMode.CanvasSession.new(_canvas)
+	# **两条入口，行为分得清清楚楚**（2026-09-21 的选择页）：
+	#
+	#   ① **从选择页进来** —— `AppState` 里已经指好了项目与方案。完整地打开它
+	#      （连布局带制梁计划，走的是与"打开项目"完全相同的那条路）。
+	#   ② **直接实例化** —— `AppState` 里什么都没有。给一份空场地，
+	#      **行为与加选择页之前一个字不差**。
+	#
+	# ② 不是"兼容残留"，是**结构上必须有的一条**：18 个测试/工具脚本直接
+	# `load("Workbench.tscn")`，它们不该被启动流程绑架。这也正是选择页做成
+	# **独立场景**而不是工作台里一个浮层的理由（见 `project_picker.gd` 头注释）。
+	if AppState.scheme_root != "" and Paths.is_scheme(AppState.scheme_root):
+		_open_scheme_in(AppState.project_dir, AppState.scheme_root, false)
+		# `_open_scheme_in()` 已经把布局、计划、指纹基线都办好了 —— 别在这里再走一遍
+		_apply_mode()
+		return
 	if AppState.current_layout != null:
 		_layout = AppState.current_layout
 	else:
@@ -284,11 +352,22 @@ func can_enter_mode(want: int) -> Dictionary:
 		WorkbenchMode.M.EDIT:
 			return {"ok": true, "reason": ""}
 		WorkbenchMode.M.AI:
+			# **没有项目也进不去**（2026-09-21 补）。
+			#
+			# 原以为这条是多余的 —— "空场地拦在前面，而空场地不能有项目"。
+			# **实测不成立**：`_apply_layout()` 能造出"布局非空、却没有项目"的状态
+			# （测试直接调它；将来任何新的调用点也会）。而那种状态下
+			# `_ensure_session()` 无处落盘（staging / runs 都在项目里），
+			# 只能报错 —— 一句**看不见的 push_error**。
+			# 与其让控制台喊，不如跟另外两件"前置条件不满足"一样：**按钮是灰的、悬停说清**。
+			if not Paths.is_scheme(AppState.scheme_root):
+				return {"ok": false, "reason":
+					"还没有项目 —— 配置没地方存。\n（先在「布局编辑」态拖一个资源，会问你项目名与存到哪儿。）"}
 			# **空场地进不去** —— 逻辑核本来也会拒（`PromptBuilder.blocking_reason`
 			# 在 `GenerateSession._init` 里给 `S_NO_LAYOUT`），但那是进去之后才知道。
 			# 在这里先拦，是为了**按钮直接是灰的**（拒绝要看得见、常驻），
 			# 而不是"点一下、弹一句、再退回来"。
-			var why := PromptBuilder.blocking_reason(PromptBuilder.layout_constraints(_layout))
+			var why := PromptBuilder.blocking_reason(PromptBuilder.layout_constraints(_layout, _plan))
 			if why != "":
 				return {"ok": false, "reason": why + "\n（先在「布局编辑」态摆几个资源）"}
 			# **"Key 没配好"不拦在这里。** 它跟"场地是空的"是两类问题：
@@ -298,12 +377,22 @@ func can_enter_mode(want: int) -> Dictionary:
 			# 只能靠悬停才知道为什么，而且**测试也会跟着依赖机器上的 settings.cfg**。
 			return {"ok": true, "reason": ""}
 		WorkbenchMode.M.REPLAY:
-			# **有 trace 才进得去。** 没有的话画面是空的，进去只会让人以为坏了 ——
-			# 灰着 + 说清"先去跑一次试运行"，比进去看一片黑好。
-			if _latest_trace() == "":
+			# **先看有没有项目、再看有没有跑过。** 顺序有讲究：没项目时说
+			# "去跑一次试运行"是指错方向 —— 用户连项目都没有，跑哪儿去。
+			# （跟上面"场地空 vs 没 Key 是两类问题"同一条道理。）
+			if not Paths.is_scheme(AppState.scheme_root):
 				return {"ok": false, "reason":
-					"还没有可以回放的 trace。
-先在「工艺配置」里跑一次试运行 —— 跑完就有了。"}
+					"还没有项目。\n（先在「布局编辑」态拖一个资源 —— 会问你项目名与存到哪儿。）"}
+			# **本项目有 trace 才进得去。** 没有的话画面是空的，进去只会让人以为坏了 ——
+			# 灰着 + 说清"先去跑一次试运行"，比进去看一片黑好。
+			#
+			# ⚠ **判据是"本项目跑过"，不是"磁盘上哪儿有一份 trace"**（2026-09-21 改）。
+			# 从前它走 `_latest_trace()` 的兜底，于是**打开一个空项目也能回放别人的历史**
+			# —— 用户报的就是这个（"空白画布时 ai 用不了，为什么回放可以？"）。
+			if _latest_run_trace() == "":
+				return {"ok": false, "reason":
+					"这个项目还没有跑过试运行。
+先在「工艺配置」里跑一次 —— 每跑一次都会在项目里留一份产物。"}
 			return {"ok": true, "reason": ""}
 		_:
 			return {"ok": false, "reason": "不认识的模式：%d" % want}
@@ -362,7 +451,7 @@ func _enter_ai() -> void:
 	_ai_panel.bind(s)
 
 
-## 进模式三：把**最近一次试运行**（或 `results/` 里最新那份）的 trace 交给回放面板。
+## 进模式三：把**本项目最近一次试运行**的 trace 交给回放面板。
 ##
 ## **布局取工作台当前这份的快照**：试运行就是在它上面跑的，而且模式一改过之后
 ## `GenerateSession.set_layout()` 已经把试运行作废了 ——
@@ -370,50 +459,42 @@ func _enter_ai() -> void:
 func _enter_replay() -> void:
 	if _replay == null:
 		return
-	_replay.bind(WorkbenchMode.CanvasSession.new(_canvas), snapshot_layout(_layout), _latest_trace())
+	_replay.bind(WorkbenchMode.CanvasSession.new(_canvas), snapshot_layout(_layout),
+		_latest_run_trace(), AppState.scheme_root)
 	_replay.set_active(true)
 
 
 ## 默认给哪一份 trace —— **按这个顺序，第一条能中就中**：
 ##   ① 这次会话刚跑出来的那份（`trial["trace"]`）；
-##   ② **当前方案自己那个目录**（`results/<方案名>/trace.json`）；
-##   ③ 兜底：`results/` 里**不以 `_` 开头**的目录中最新的一份。
+##   ② **本项目的 `runs/` 里最新的一个戳**；
+##   ③ 没有（空串）。
 ##
-## 第 ③ 条特意跳过 `_` 开头的目录：那些是**测试与调试的暂存**（`_m3e2e` / `_m2tail`…），
-## 它们的 trace 时间戳往往最新 —— 按"最新"选的话，**用户一进回放看到的是测试数据**。
-## （实测就是这么栽的：`results/_m3e2e/trace.json` 把 `raceway_demo` 挤掉了。）
-func _latest_trace() -> String:
+## ⚠ **从前第 ③ 条是"`results/` 里最新的一个目录"**（跳过 `_` 开头的测试暂存），
+## 2026-09-21 删掉了。它是"回放能用，不是因为这份项目有东西，而是别人的历史产物
+## 恰好躺在全局目录里"——用户报的那个不一致的病根。
+## 回放**只认当前项目**，跟工艺配置一样；没项目 / 没跑过就如实说（`can_enter_mode()` 拦在前面）。
+##
+## 顺带也把 `replay_panel._refresh_picker()` 里那份**同样的扫描**一起删了 ——
+## 同一件事在文件里有两个副本，正是 `TODO.md` 第 13 条说的那种"会被反推导致的过期"。
+func _latest_run_trace() -> String:
+	# ① 刚跑完那次 —— 会话手里的 `trial` 是**最权威**的（它知道刚刚跑的是哪一份）
 	if _gen != null and bool(_gen.trial["ran"]):
 		var t := str(_gen.trial.get("trace", ""))
 		if t != "" and FileAccess.file_exists(t):
 			return t
-	var nm := _layout.name if _layout != null else ""
-	if nm != "":
-		var own := Paths.results_dir(nm).path_join("trace.json")
-		if FileAccess.file_exists(own):
-			return own
-	return _newest_trace_in_results()
-
-
-static func _newest_trace_in_results() -> String:
-	var root := Paths.results_dir()
+	# ② 本项目 runs/ 里最新的那个戳（`stamp()` 保证字典序 = 时间序，直接比字符串）
+	var root := Paths.runs_dir(AppState.scheme_root)
 	var d := DirAccess.open(root)
 	if d == null:
 		return ""
 	var best := ""
-	var best_t := 0
 	for sub in d.get_directories():
 		var n := str(sub)
-		if n.begins_with("_"):
-			continue          # 测试/调试的暂存，不是用户的东西
-		var tp := root.path_join(n).path_join("trace.json")
-		if not FileAccess.file_exists(tp):
+		if not FileAccess.file_exists(root.path_join(n).path_join("trace.json")):
 			continue
-		var mt := FileAccess.get_modified_time(tp)
-		if mt > best_t:
-			best_t = mt
-			best = tp
-	return best
+		if n > best:
+			best = n
+	return "" if best == "" else root.path_join(best).path_join("trace.json")
 
 
 ## 布局的**快照**（不是那个活动对象）。
@@ -439,14 +520,25 @@ func _ensure_session() -> GenerateSession:
 	var client := ChatClient.create(KeyStore.provider, KeyStore.profile())
 	if client == null:
 		return null
-	var nm := _layout.name if _layout.name != "" else "workbench"
-	_gen = GenerateSession.new(_layout, PromptBuilder.layout_constraints(_layout), client, {
+	if not Paths.is_scheme(AppState.scheme_root):
+		# **兜底断言，不是常规路径。** 能进模式二就必然已经有项目：空场地进不了模式二
+		#（`can_enter_mode()` 那道闸），而项目是在拖下第一个资源时建的 ——
+		# 所以"布局非空 且 没有项目"这个组合本身就不该出现。
+		# 真出现时**明确报错，不许拿空路径去拼 staging**（那样会落到仓库根，静默写错地方）。
+		push_error("_ensure_session()：当前没有项目，AI 会话无处落盘（project_root 是空的）")
+		return null
+	var root := AppState.scheme_root
+	_gen = GenerateSession.new(_layout, PromptBuilder.layout_constraints(_layout, _plan), client, {
 		"python_path": KeyStore.python_path,
 		"repo_root": Paths.repo_root(),
-		"staging_dir": Paths.staging_dir(nm),
-		"out_dir": Paths.results_dir(nm),
-		"layout_path": "",
-		"scenario_name": nm,
+		"staging_dir": Paths.stage_dir(root),
+		"runs_dir": Paths.runs_dir(root),
+		"project_root": root,
+		"project_name": AppState.scheme_name,
+		# 制梁计划**属于项目**，不属于这个方案（2026-09-21）——
+		# 会话要拿它去生成 `demand.toml`（从前是 `ConfigFallback` 从 layout 里抠的）。
+		"plan": _plan,
+		"layout_path": Paths.layout_file(root),
 		"max_tokens": KeyStore.effective_max_tokens(),
 		"effort": KeyStore.effort,
 		"thinking": client.supports_thinking(),
@@ -514,22 +606,38 @@ func _update_empty_hint() -> void:
 		and _mode == WorkbenchMode.M.EDIT
 
 
+## **"用户手上正按着"这件事的判据。**
+##
+## 自动保存（`_autosave_tick()`）与"清手势"（`_clear_inflight_gestures()`）**共用这一份** ——
+## 各写一份的话迟早漂开，而漂开的后果很具体：拖动过程中每帧落一次盘。
+##
+## ⚠ **下面这三类状态有意不在名单里**，它们不是"手势"：
+##   · **`_panning`** —— 平移不改 `_layout`，指纹根本不会变，拦它是没有意义的动作；
+##   · **`_rail_drawing` / `_matrix_arm`** —— 那是**工具已上膛**，不是"正在画"：
+##     上膛之后可能停很久才点下一笔，拦着的话这段时间的改动一次都不落盘。
+## 前两个由 `_clear_inflight_gestures()` 单独清（切模式时工具必须收回）。
+func _gesture_in_flight() -> bool:
+	return _drag_node != null or _g_drag or _marqueeing or not _template_drag.is_empty()
+
+
 ## 把"进行中的手势"清干净。切模式时不清，回来那句 `_drag_exceeded()` 会对着过期节点跑。
 func _clear_inflight_gestures() -> void:
-	_drag_node = null
-	_drag_press = Vector2.ZERO
-	_drag_origin = []
-	_marqueeing = false
+	if _gesture_in_flight():
+		_drag_node = null
+		_drag_press = Vector2.ZERO
+		_drag_origin = []
+		_marqueeing = false
+		_g_drag = false
+		_g_defs = []
+		_g_rails = []
+	# 下面几条是**工具与视觉**的清理，与"有没有手势"无关 —— 永远做。
+	_rail_drawing = false
+	_matrix_arm = false
+	_panning = false
 	if _marquee_rect != null:
 		_marquee_rect.visible = false
-	_g_drag = false
-	_g_defs = []
-	_g_rails = []
-	_panning = false
-	_rail_drawing = false
 	if _rail_preview != null:
 		_rail_preview.visible = false
-	_matrix_arm = false
 
 
 ## 按当前状态同步三个模式按钮：按下态 + **进不去的置灰、并把原因挂到悬停上**。
@@ -564,10 +672,57 @@ func _assert_canvas_intact() -> void:
 			+ "（`PLAN_ui.md` §4 D1 的不变量被破坏；视角与图层已经丢了。）")
 
 
+## 顶栏那句状态 —— **收成一个口子**。
+##
+## 从前它是**三处手写同一句**（`_refresh_from_layout()` / `_place_template()` /
+## `_place_storage_matrix()`，一字不差），加一样东西就要改三处、漏一处就是
+## "有时候显示有时候不显示"。现在只剩这里。
+##
+## ⚠ **节点名 `%ScenarioLabel` 与字段名 `_scenario_label` 都不许改** ——
+## 测试是按 `wb.get("_字段名")` 取东西的（见字段名那段注释）。
+func _refresh_scenario_label() -> void:
+	if _scenario_label == null:
+		return
+	# ⚠ **`_layout` 可能是 null**：从选择页进来时，`_ready()` 先 `_open_scheme_in()`
+	# （它里头会调到这里），而布局要再往后一步才载入。上一版在这里直接
+	# `_layout.stations` —— 实测**当场报错**，而且是每次从选择页启动都报。
+	var counts := "0 站 · 0 梁"
+	if _layout != null:
+		counts = "%d 站 · %d 梁" % [_layout.stations.size(), _count_beams()]
+	# **"还没有项目"这条要常驻。** 用户点了「建项目」又取消时，唯一还站得住的提示
+	# 就是这一句 —— 靠一条会消失的 toast 说"没建成"是不够的。
+	#
+	# **两层都显示**（2026-09-21）：`项目 / 方案`。只显示方案名的话，
+	# 用户在一堆同名方案（每个项目都有个"方案1"）之间**分不清自己在哪个工程里**。
+	var head := AppState.scheme_name
+	var tail := ""
+	if AppState.scheme_root == "":
+		# 只说结论，**不在这里教怎么建项目** —— 顶栏这一条得短（HFlowContainer 里太长会把
+		# 右边那排按钮挤到第二行），"拖一个资源就会问你"那句归画布上的空态提示。
+		head = "还没有项目"
+		tail = "改动不会存"
+	else:
+		if AppState.project_name != "":
+			head = "%s / %s" % [AppState.project_name, AppState.scheme_name]
+		# ⚠ **写失败的提示必须压过一切** —— 它是"用户的劳动正在丢"。
+		# （切片 1 里这条曾经被上面那个"显示项目名"的分支**吞掉**过：有项目名时不显示错误。
+		#  所以这里写成一个 `if` 而不是 `elif` —— 顺序再调也不能把它盖住。）
+		tail = "⚠ 自动保存失败：%s" % _auto_err if _auto_err != "" else "已保存"
+	_scenario_label.text = "%s  （%s）  ·  %s" % [head, counts, tail]
+	_scenario_label.add_theme_color_override("font_color",
+		Color(0.95, 0.5, 0.45) if _auto_err != "" else Color(0.62, 0.65, 0.72))
+
+
+## 布局 + 计划的**合成指纹**。
+##
+## ⚠ **计划必须算进来**（2026-09-21）。需求从 `layout.json` 搬出去之后，
+## 只算 `layout.to_dict()` 的话 —— **改需求不会让指纹变** ——
+## 于是自动保存永远不动，用户改了半天需求，一个字节都没落盘。**而且不报错。**
+## 这正是自动保存那一整套（"指纹要算出来、不能记出来"）要防的那类静默失败。
 func _fingerprint() -> String:
 	if _layout == null:
 		return ""
-	return JSON.stringify(_layout.to_dict())
+	return JSON.stringify(_layout.to_dict()) + "|" + JSON.stringify(_plan.to_dict())
 
 
 ## 有没有未保存的改动。**算出来的**，不是记出来的 —— 见 `_saved_fingerprint` 的注释。
@@ -756,18 +911,22 @@ func _bind_ui() -> void:
 		%GenRingBtn, %RailKindOpt, %DrawRailBtn,
 		%MatrixLabel, %MatrixRows, %MatrixX, %MatrixCols, %MatrixBtn,
 		%AutoXferBtn, %ToolLabel,
-		%NewEmptyBtn, %LoadBtn, %SaveBtn,
+		%NewEmptyBtn, %OpenProjectBtn, %LoadBtn, %SaveBtn,
 		%LeftPanel,
 	])
+	# 「回选择页」**不进 `_edit_only`** —— 它不是编辑动作，三个模式里都该看得见
+	#（跟 `%SettingsBtn` 一个道理）。
 
 	# 顶栏接线**全收在这一处** —— 从前是 `_make_button()` 顺手连的，
 	# 那让"哪个按钮连了什么"散在几十行里，加一个按钮就得读一遍整段。
 	_top_bar.resized.connect(_sync_panel_tops)
 	(%GenRingBtn as Button).pressed.connect(_on_gen_ring)
 	(%NewEmptyBtn as Button).pressed.connect(_on_new_empty)
+	(%OpenProjectBtn as Button).pressed.connect(_on_open_project)
 	(%LoadBtn as Button).pressed.connect(_on_load)
 	(%SaveBtn as Button).pressed.connect(_on_save)
 	(%SettingsBtn as Button).pressed.connect(_on_settings)
+	(%PickerBtn as Button).pressed.connect(_on_back_to_picker)
 
 	# 轨型的条目留在代码里：这是**领域数据**（五种轨型 → 落到哪个 `rail.kind`，
 	# 见 `_on_rail_kind_changed()`），不是版面。
@@ -841,6 +1000,12 @@ func _bind_ui() -> void:
 	prop_hint.add_theme_color_override("font_color", UiStyle.MUTED)
 	prop_hint.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	(%AddDemandBtn as Button).pressed.connect(_on_add_demand)
+	# 架梁节奏：**改完当场落盘**（跟增删需求行一个道理 —— 一个动作一个结果，
+	# 等轮询的话手快连改两下中间那一下会丢）
+	_rhythm_start.value_changed.connect(_on_rhythm_changed)
+	_rhythm_per_day.value_changed.connect(_on_rhythm_changed)
+	_rhythm_note.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	_rhythm_note.add_theme_color_override("font_color", UiStyle.MUTED)
 	_brief_edit.text_changed.connect(_on_brief_changed)
 
 	# ── 模式三：底部的回放时间轴 ──────────────────────────────────────
@@ -850,6 +1015,9 @@ func _bind_ui() -> void:
 	# 从前这里是把 `replay_panel.gd` 现造的时间轴**抢过来挂上**再 `_anchor_rect()`。
 	# 现在不用了：节点本来就在正确的父节点下、锚点也写好了，这里只剩"把句柄给它"。
 	_replay.attach_timeline(%ReplayTimeline)
+	# 对比表里「用这份布局继续」→ **工作台去换**（换布局要动指纹与自动保存，
+	# 那是本文件的知识，不是回放面板的）。
+	_replay.restore_layout_requested.connect(_restore_layout_from_run)
 
 	# ── 空态提示 ────────────────────────────────────────────────────────
 	# **画布上一句话都不说的时候，得有人告诉用户下一步做什么。**
@@ -947,6 +1115,11 @@ func _set_tool(text: String = "", color := Color.WHITE) -> void:
 
 
 func _finish_rail(world: Vector2) -> void:
+	# 跟 `_place_template()` 同一道闸。**闸在"画完一条轨"这一下**，
+	# 不在「铺轨」按钮上 —— 按钮只是个上膛开关，真正改布局的是松开鼠标这一下。
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("铺设轨道", _finish_rail.bind(world))
+		return
 	if _rail_draw_from.distance_to(world) < 8.0:
 		_rail_preview.visible = false
 		_rail_drawing = false
@@ -1032,6 +1205,11 @@ func _unique_rail_id(base: String) -> String:
 
 
 func _place_storage_matrix(origin: Vector2) -> void:
+	# 跟 `_place_template()` 同一道闸（理由见那里）。**闸在这里而不是在「布置」按钮上**：
+	# 按钮只是个上膛开关，真正改布局的是这一下点击。
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("布置存梁矩阵", _place_storage_matrix.bind(origin))
+		return
 	var rows := int(_matrix_rows.value)
 	var cols := int(_matrix_cols.value)
 	if rows < 1 or cols < 1:
@@ -1072,7 +1250,7 @@ func _place_storage_matrix(origin: Vector2) -> void:
 		node.setup(sd, _layout.scale_m_per_px)
 		_stations_layer.add_child(node)
 	_show_toast("已布置 %d×%d 个存梁台座" % [rows, cols])
-	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
+	_refresh_scenario_label()
 
 
 func _make_template_button(t: Dictionary) -> Button:
@@ -1146,7 +1324,7 @@ func _default_plan(type: String) -> Vector2:
 
 func _refresh_from_layout() -> void:
 	_ui_building = true
-	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
+	_refresh_scenario_label()
 	# 网格刻度 + 轨道层一起刷（原来分两句，现在由画布统一管 —— 这两件事永远同进同退）
 	_canvas.set_layout(_layout)
 	_rebuild_rail_nodes()
@@ -1197,61 +1375,175 @@ func _rebuild_station_nodes() -> void:
 	_sync_selection_visuals()   # 选中集存的是模型对象，所以重建节点后选中不丢
 
 
+## 需求行的列宽。**从表头那 6 个 Label 上读** —— 表头在 `Workbench.tscn` 里，
+## 所以"想调列宽就拖表头"这件事成立，而代码这边**不会另抄一份宽度**（抄了就会漂）。
+## 表头不在了就退回一套默认值（那是"有人把 .tscn 改坏了"，不是正常运行路径）。
+func _demand_col_widths() -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	if _demand_head != null and _demand_head.get_child_count() == DEMAND_COLS:
+		for c in _demand_head.get_children():
+			out.append((c as Control).custom_minimum_size.x)
+	if out.size() != DEMAND_COLS:
+		out = PackedFloat32Array([56.0, 78.0, 70.0, 70.0, 70.0, 30.0])
+	return out
+
+
+## 重建需求行。
+##
+## ## 这一栏**属于项目，不属于方案**（2026-09-21）
+##
+## 制梁计划是**工程**的属性 —— 换个布置不该换需求，而且两个布置方案要在同一份需求下
+## 比才有意义。所以它读写的是 `_plan`（`<项目>/demand.json`），**不是** `_layout`。
+##
+## ## 三块"看得见"的东西（都是用户当场指出来的）
+##
+## 从前这里只有 5 个**没有表头**的裸数字框、空场地时整块空白、默认还停在「属性」页签 ——
+## 用户的原话是"当前界面中没有任何能够输入需求的地方"。控件在，但**够不着、看不懂**，
+## 那跟没有是一个效果。所以：表头 + 空态提示 + 没有项目时说清为什么。
 func _rebuild_demand_ui() -> void:
 	for c in _demand_box.get_children():
 		c.queue_free()
 	_demand_box.get_children().clear()
-	for i in _layout.demand.size():
-		var dr := _layout.demand[i] as DemandRow
+
+	var has_project := Paths.is_project(AppState.project_dir)
+	var n := _plan.rows.size()
+
+	_demand_head.visible = has_project and n > 0
+	_demand_empty.visible = has_project and n == 0
+	_demand_note.visible = not has_project
+	_add_demand_btn.disabled = not has_project
+	_demand_title.visible = true
+
+	# 架梁节奏：**跟着需求一起灰**（同一份计划、同一个前提）
+	_rhythm_title.visible = has_project
+	_rhythm_row.visible = has_project
+	_rhythm_note.visible = has_project
+	_rhythm_start.editable = has_project
+	_rhythm_per_day.editable = has_project
+	if has_project:
+		_sync_rhythm_ui()
+	# 页签标题也说明归属 —— 用户在一堆"方案1/方案2"之间不该猜这份需求是谁的
+	_demand_title.text = "制梁计划（属于项目，所有方案共用一份）" if has_project \
+		else "制梁计划"
+
+	if not has_project:
+		return
+	var w := _demand_col_widths()
+	for i in n:
+		var dr := _plan.rows[i] as DemandRow
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
+
 		var type_edit := LineEdit.new()
 		type_edit.text = dr.beam_type
-		type_edit.custom_minimum_size = Vector2(56, 0)
+		type_edit.custom_minimum_size = Vector2(w[0], 0)
+		type_edit.tooltip_text = "梁型。**必须与 process.toml 里的 [[routes.梁型]] 对应**"
 		type_edit.text_changed.connect(func(t): dr.beam_type = t)
 		row.add_child(type_edit)
-		var qty := SpinBox.new()
-		qty.min_value = 1
-		qty.max_value = 999
-		qty.value = dr.qty
-		qty.custom_minimum_size = Vector2(64, 0)
-		qty.value_changed.connect(func(v): dr.qty = int(v))
+
+		# **「数量」这一格是"数字或梁号"**，跟 `demand.toml` 自己的语义一致：
+		#     `# 要逐片单独指定：把 qty 换成 beam_id 即可（优先级高于批量编号）`
+		# 所以它**不是两列** —— 那是把配置里的一句话拆成两半，还得让人自己保证"只填一个"。
+		# 填数字 = 这一批几片；填名字 = 单独一片、用这个名字。
+		# 用 `LineEdit` 而不是 `SpinBox`：梁号是文本，`SpinBox` 表达不了。
+		var qty := LineEdit.new()
+		qty.text = dr.beam_id if dr.beam_id != "" else str(dr.qty)
+		qty.custom_minimum_size = Vector2(w[1], 0)
+		qty.tooltip_text = "填数字 = 这一批几片；填梁号（如 B32-007）= 单独一片、用这个名字"
+		qty.text_changed.connect(func(t): _apply_qty_cell(dr, t))
 		row.add_child(qty)
+
 		var rel := SpinBox.new()
 		rel.min_value = 0
 		rel.max_value = 5000
 		rel.value = dr.release_time
-		rel.custom_minimum_size = Vector2(80, 0)
+		rel.custom_minimum_size = Vector2(w[2], 0)
+		rel.tooltip_text = "最早可开工时刻(h)。0 = 一开始就全力生产"
 		rel.value_changed.connect(func(v): dr.release_time = float(v))
 		row.add_child(rel)
+
 		var inst := SpinBox.new()
 		inst.min_value = -1
 		inst.max_value = 5000
 		inst.value = dr.install_h
-		inst.tooltip_text = "架梁时刻(h)；-1=不指定"
-		inst.custom_minimum_size = Vector2(76, 0)
+		inst.custom_minimum_size = Vector2(w[3], 0)
+		inst.tooltip_text = "架梁/放行时刻(h)；-1 = 不指定（移梁后立即放行）"
 		inst.value_changed.connect(func(v): dr.install_h = float(v))
 		row.add_child(inst)
+
 		var due := SpinBox.new()
 		due.min_value = -1
 		due.max_value = 5000
 		due.value = dr.due_h
-		due.tooltip_text = "截止(h)；-1=不考核"
-		due.custom_minimum_size = Vector2(76, 0)
+		due.custom_minimum_size = Vector2(w[4], 0)
+		due.tooltip_text = "工期截止(h)；-1 = 不考核"
 		due.value_changed.connect(func(v): dr.due_h = float(v))
 		row.add_child(due)
+
 		var rm := Button.new()
 		rm.text = "✕"
+		rm.custom_minimum_size = Vector2(w[5], 0)
+		rm.tooltip_text = "删掉这一行"
 		rm.pressed.connect(_remove_demand.bind(i))
 		row.add_child(rm)
+
 		_demand_box.add_child(row)
 
 
+## 总片数 —— 顶栏那句"几梁"就是它。**数的是项目的计划**，不是某个方案的布局。
 func _count_beams() -> int:
-	var n := 0
-	for dr in _layout.demand:
-		n += (dr as DemandRow).qty
-	return n
+	return _plan.beam_count()
+
+
+## 把架梁节奏摆上控件 + 说清"现在这份节奏有没有生效"。
+##
+## **"只填了一个"是这里最要紧的一句话**：引擎那边要求 `start_h` 与 `per_day` 成对，
+## 而界面上两个都是 -1 起步 —— 用户很容易只填一个，然后以为排产按它走了。
+## 所以下面那句 `RhythmNote` 直接说结论，而不是让他去猜。
+func _sync_rhythm_ui() -> void:
+	_rhythm_start.set_value_no_signal(_plan.install_start)
+	_rhythm_per_day.set_value_no_signal(_plan.install_per_day)
+	if _plan.has_rhythm():
+		_rhythm_note.text = "✔ 已生效：自 %.0f h 起、每天 %.2f 片" % [
+			_plan.install_start, _plan.install_per_day]
+	elif _plan.install_start >= 0.0 or _plan.install_per_day > 0.0:
+		# 只填了一个 —— **明说它不生效**（引擎那边要成对）
+		_rhythm_note.text = "⚠ 两个都要填才生效（现在填了一个）。"
+	else:
+		_rhythm_note.text = "没设 = 不考核架梁：逐片没填「架梁h」的行移梁后立即放行。"
+
+
+func _on_rhythm_changed(_v: float = 0.0) -> void:
+	_plan.install_start = _rhythm_start.value
+	_plan.install_per_day = _rhythm_per_day.value
+	_auto_err = _write_now()
+	_sync_rhythm_ui()
+
+
+## 解析「数量/梁号」那一格。
+##
+## **全是数字 = 批量**（`qty`，`beam_id` 清空）；
+## **其它 = 单片**（`beam_id` = 那个名字，`qty` 归 1）。
+##
+## 这条规则不是这里发明的 —— `config/demand.toml` 的注释就是这么写的
+## （"要逐片单独指定：把 qty 换成 beam_id"），`DemandRow.to_dict()` 也是这么写的
+## （`beam_id` 非空才写出那个键）。界面照抄它，是为了**别让人在两处学到两种规矩**。
+##
+## ⚠ 空串按**批量 1 片**处理（不是"删掉这行"）—— 用户把格子清空多半是在改写，
+## 而"清空 = 整行消失"这种事**不报错**，只会让人以为手滑丢了数据。
+func _apply_qty_cell(dr: DemandRow, raw: String) -> void:
+	var t := raw.strip_edges()
+	if t != "" and t.is_valid_int():
+		dr.qty = maxi(1, int(t))
+		dr.beam_id = ""
+	elif t != "":
+		dr.beam_id = t
+		dr.qty = 1
+	else:
+		dr.qty = 1
+		dr.beam_id = ""
+	_auto_err = _write_now()
+	_refresh_scenario_label()
 
 
 func _place_template(t: Dictionary, world_pos: Vector2) -> void:
@@ -1291,11 +1583,26 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	if hit != null:
 		_show_toast("%s，无法放置（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
 		return
+	# **建项目这道闸在这里，不在函数开头**（两种放错都试过理由）：
+	#   · 放**按压分支**（`_on_template_gui_input`）—— 那时只是"手上拖着"，
+	#     拖到画布外松手什么都不该发生，弹窗就成了幽灵；
+	#   · 放**函数最前** —— 上面那句 overlap 会 return，于是"先弹窗、再因为重叠不落"，
+	#     用户看到的是"建了项目怎么还是空的"。
+	# 放在这里，**"拖到一半撤销"不需要处理** —— 这个落点本身就是一个确定的动作。
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("放置资源", _commit_placement.bind(sd))
+		return
+	_commit_placement(sd)
+
+
+## 落点已成定局：进模型 + 建节点 + 刷顶栏 + 选中它。
+func _commit_placement(sd: StationDef) -> void:
 	_layout.stations.append(sd)
 	var node := StationNode.new()
 	node.setup(sd, _layout.scale_m_per_px)
 	_stations_layer.add_child(node)
-	_scenario_label.text = "方案：%s  （%d 站 · %d 梁）" % [_layout.name, _layout.stations.size(), _count_beams()]
+	_refresh_scenario_label()
+	_update_empty_hint()
 	_select_station(node)
 
 
@@ -1750,6 +2057,10 @@ func _process(_delta: float) -> void:
 	# **与模式无关**：正在飞的请求不该因为用户切回布局态就停住。
 	if _gen != null:
 		_gen.tick()
+	# **自动保存在这里**：这是全文件唯一"每帧都跑、不受模式影响"的地方
+	# （下面那句冻结 `return` 之后就跑不到了，而模式二/三里改布局的路
+	#  ——比如 AI 落盘——也是要存下来的）。**必须在 `return` 之前**。
+	_autosave_tick(_delta)
 	# **冻结时只留平移轮询** —— 拖拽/幽灵/框选在非编辑态本来就不可达
 	# （输入入口已经拦掉了），但显式写在这里，是为了不依赖"上面已经拦住了"这件事。
 	if not _canvas.is_editable() and not _panning:
@@ -2060,6 +2371,11 @@ func _zoom(factor: float) -> void:
 # ---------------------------------------------------------------------------
 
 func _on_gen_ring() -> void:
+	# 它不直接改 rails，但 `_rebuild_tracks()` 会**把站点位置写回去**
+	#（`pos_px` 由 `GeneratorUtil` 派生并写回 `StationDef`）—— 那是用户数据，所以同样要闸。
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("生成轨道", _on_gen_ring)
+		return
 	if _layout.rails.is_empty() and _layout.stations.size() < 2:
 		_show_toast("至少需要 2 个场站才能生成轨道")
 		return
@@ -2068,15 +2384,273 @@ func _on_gen_ring() -> void:
 
 
 # ---------------------------------------------------------------------------
+# 项目
+# ---------------------------------------------------------------------------
+#
+# 一个项目 = 一个文件夹（`<根>/project.json` 是它的哨兵），布局、配置、每次试运行的
+# 产物全在里面。**从前它们分散在 `config/<名>/` 与 `results/<名>/`**，只靠一个字符串
+# `layout.name` 维系 —— 而那个名字界面上根本没有编辑入口，点一次「保存布局」
+# 磁盘上就悄悄多一个目录。
+
+## **打开一个项目 + 它下面的一个方案**（2026-09-21 的两层拆分）。
+##
+## 「布局 + 配置 + 回放产物」那一捆 = **一个方案**；方案装在**项目**里，一个项目可以有多个。
+## 用户要的比较就是方案之间比。
+##
+## 它只做两件事：把 `AppState` 的**项目**那一层指过去，然后调 `_apply_scheme()`。
+## **方案的活儿一行没变** —— 那正是这次拆分的性质：整体下移一层，不是重新设计。
+func _open_project(project: String, scheme: String) -> void:
+	# ⚠ **计划读不出来就直接不打开这个项目**（跟 `_open_project_dir()` 拒绝坏哨兵同一条规矩）。
+	#
+	# 只"换成空计划 + 弹一句"是不够的：`AppState.project_dir` 一落上，
+	# **自动保存下一次轮询就会拿一份空计划把那文件覆盖掉** ——
+	# 那份文件也许还能救，而用户看到的是"我的需求没了"。
+	if not _load_plan(project):
+		return
+	AppState.project_dir = project
+	AppState.project_name = Paths.project_name(project)
+	_apply_scheme(scheme)
+
+
+## 读项目的制梁计划。**返回 false = 读不出来，别打开这个项目。**
+##
+## **文件不在 = 新项目**（正常的空计划，返回 true）；
+## **文件在、但读不出来**（版本认不出 / 坏了）是另一回事 —— 见 `_open_project()` 那条注释。
+func _load_plan(project: String) -> bool:
+	if project == "" or not Paths.is_project(project):
+		_plan = DemandPlan.new()
+		return true
+	var p := DemandPlan.load_file(Paths.demand_file(project))
+	if p == null:
+		_show_toast("这个项目的制梁计划读不出来（版本认不出，或者文件坏了）：\n%s\n"
+			% Paths.demand_file(project)
+			+ "**没有打开这个项目** —— 打开会让自动保存拿一份空计划把它覆盖掉。")
+		return false
+	_plan = p
+	return true
+
+
+## 把**老布局里那份需求**收编进项目（2026-09-21 的搬家）。
+##
+## 拆分之前需求住在 `layout.json` 里。`YardLayout.from_dict()` 会把它读进
+## `legacy_demand` 并**挂一条告警**（所以用户看得见"你的需求没丢"）。
+## 这里把它并进项目的计划 —— **问一句再动**，因为那是在改用户的文件。
+##
+## 只在**项目那一份还是空的**时候问：已经有计划了还问，就是在诱导用户覆盖自己写过的东西。
+func _offer_adopt_legacy_demand() -> void:
+	if _layout == null or _layout.legacy_demand.is_empty():
+		return
+	if not Paths.is_project(AppState.project_dir):
+		return
+	if not _plan.is_empty():
+		# 项目里已经有计划了 —— **不动**，只如实说一声（两份需求必漂，所以不合并）
+		_show_toast("这份布局里带着 %d 行旧位置的需求，而项目里已经有一份计划了"
+			% _layout.legacy_demand.size() + " —— **没有动**（需求以项目那份为准）。")
+		return
+	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
+	add_child(d)
+	d.confirmed.connect(func() -> void:
+		_plan.rows.assign(_layout.legacy_demand)
+		_auto_err = _write_now()
+		_rebuild_demand_ui()
+		_refresh_scenario_label()
+		d.queue_free())
+	d.canceled.connect(d.queue_free)
+	d.ask("这份布局里带着一份旧需求",
+		"需求已经搬到**项目**那一层了（所有方案共用一份）。\n\n"
+		+ "这份布局里还留着 %d 行（拆分之前写的），项目里现在还没有计划。\n"
+		% _layout.legacy_demand.size()
+		+ "要不要把它并进这个项目？",
+		"并进去", "先不动")
+
+
+## **换一个方案** —— "整份换掉"的唯一入口。
+##
+## 形状照 `_apply_layout()`：收成一个口子，是因为**新建 / 打开 / 认领**三处都要做
+## 这同一串事，各写一遍迟早有一处漏 —— 而漏了不报错。
+##
+## ⚠ **必须在 `_apply_layout()` 之前调。** `_process` 里的自动保存每 0.5 秒就可能跑一次，
+## 而它写的是 `AppState.scheme_root`。顺序反了，同帧就会把刚载入的布局
+## 写进**上一个**方案。
+##
+## ⚠ **`_gen = null` 不能省。** 会话是懒建一次、跨模式活着的（`PLAN_ui.md` §4 D4），
+## 它手里的 `staging_dir` / `runs_dir` 在构造那一刻就定死了 —— 不丢就会把这一轮的东西
+## 写进上一个方案的目录，而那两个目录都真实存在，所以**不会报错**。
+##
+## **它不碰项目那一层** —— 那归 `_open_project()`。传空串 = 回到"没有方案"的状态
+## （屏幕上仍然是空画布，自动保存会停手）。
+func _apply_scheme(root: String) -> void:
+	AppState.scheme_root = root
+	AppState.scheme_name = Paths.scheme_name(root)
+	_gen = null
+	if _replay != null:
+		_replay.unbind()
+	_auto_err = ""
+	_auto_failed_fp = ""
+	_refresh_scenario_label()
+	# **换方案会改变"哪些模式进得去"**（工艺配置要方案、施工回放要方案里有 trace），
+	# 所以按钮的灰态必须跟着重算 —— 不重算的话，新建空方案之后
+	# 那两个按钮还亮着，点下去才被拒（而"点了没反应"正是这套灰态要消灭的东西）。
+	_apply_mode_buttons()
+
+
+## **要有项目才能做某件事** —— 没有就弹一次「给项目起名」，建好了再做。
+##
+## 回调式的写法是**照抄 `_guard_dirty()`** 的，那里的注释（"不能用 `await d.confirmed`"）
+## 同样适用于这里 —— 别再踩一遍。
+##
+## `what` 是这件事的人话名字，只用来拼"没有建项目，XX 没有做"。
+func _ensure_project(what: String, then_call: Callable, default_name: String = "") -> void:
+	if Paths.is_scheme(AppState.scheme_root):
+		then_call.call()
+		return
+	if _new_project == null or not is_instance_valid(_new_project):
+		# ⚠ **必须从场景实例化，不能 `NewProjectDialog.new()`** —— 控件树现在在
+		# `NewProjectDialog.tscn` 里，裸 `.new()` 拿到的是一个**没有子节点**的空对话框，
+		# `@onready` 那些 `%名` 全部取空。跟 `AiPanel` 那条是同一个坑（见 `test_ai_panel.gd`）。
+		_new_project = NEW_PROJECT_SCENE.instantiate()
+		add_child(_new_project)
+		_new_project.submitted.connect(_on_new_project)
+		_new_project.canceled.connect(_on_new_project_canceled)
+	_pending_after_project = then_call
+	_pending_what = what
+	var dflt := default_name if default_name.strip_edges() != "" else _default_project_name()
+	_new_project.open_with(dflt, Paths.projects_root())
+
+
+## 默认项目名：拿布局自己的名字（载入一份旧 `layout.json` 时它就是最好的提示），
+## 没有就用"未命名项目"。**空场地的 `name` 是 `""`**（有意不设名，见 `_make_empty_layout()`）。
+func _default_project_name() -> String:
+	return "未命名项目" if _layout.name.strip_edges() == "" else _layout.name
+
+
+## 新建：**建项目 + 建它下面第一个方案**。
+##
+## 两层的拆分是 2026-09-21 才做的，而"选项目 / 选方案"那两个选择页（切片 3）还没做 ——
+## 所以这一步先**代劳**：对话框仍然只问项目名与位置，方案用默认名。
+## 切片 3 会把方案名交回给用户。
+func _on_new_project(project_name: String, parent_dir: String) -> void:
+	var project := parent_dir.path_join(project_name)
+	# **先写哨兵、再写别的**（顺序的理由见 `Paths.write_project()`）。
+	var err := Paths.write_project(project, project_name)
+	if err != OK:
+		# **不动 `_pending_after_project`** —— 用户换个名字再试就行，别把待办弄丢
+		_show_toast("建不了项目：%s（错误 %d）" % [project, err])
+		return
+	var scheme := Paths.scheme_dir(project, DEFAULT_SCHEME_NAME)
+	err = Paths.write_scheme(scheme, DEFAULT_SCHEME_NAME)
+	if err != OK:
+		_show_toast("项目建好了，但建不了方案目录：%s（错误 %d）" % [scheme, err])
+		return
+	_new_project.hide()
+	_open_project(project, scheme)
+	var cb: Callable = _pending_after_project
+	_pending_after_project = Callable()
+	if cb.is_valid():
+		cb.call()
+	# **建项目就把它写全。** 不等轮询（最长 0.5 秒）—— 那段时间里用户要是直接关掉窗口，
+	# 方案文件夹会是一个**没有 layout.json 的空壳**，而他刚刚才"存过"。
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	_show_toast("项目已建：%s" % project)
+
+
+func _on_new_project_canceled() -> void:
+	_pending_after_project = Callable()
+	_show_toast("没有建项目，%s没有做。\n（项目建好之后，每次改动都会自动存盘。）" % _pending_what)
+	_pending_what = ""
+
+
+## 把当前这一份（**布局 + 计划**）写进磁盘。返回 `""` 或**人话的错误原因**。
+##
+## **两个落点，两层各一个**（2026-09-21）：布局 → `<方案>/layout.json`；
+## 计划 → `<项目>/demand.json`。它们**不是一个地方**，所以两道闸都要过。
+##
+## 三条 `_check_*` 是**告警不是拒写**（`_check_overlap_all` 只 toast + printerr）——
+## 自动保存照样得把"资源重叠"喊出来，所以保留。
+func _write_now() -> String:
+	if not Paths.is_scheme(AppState.scheme_root):
+		# ★ **硬规矩：只往认得出来是方案的地方写。**
+		# 这条挡的是"把 `godot/tests/fixtures/example_yard.layout.json` 当成方案改写掉"
+		# —— 那件事**不报任何错**，测试基准被自己的功能吃掉也看不出来。
+		return "这不是一个方案目录：%s" % AppState.scheme_root
+	if not Paths.is_project(AppState.project_dir):
+		# 计划要写到项目那一层，而那一层现在指不出一个**认得出来的**项目 ——
+		# 宁可不写，也不往一个猜出来的目录里放东西。
+		return "找不到项目的根（制梁计划要写在那儿）：%s" % AppState.project_dir
+	_check_template_invariant()
+	_check_rail_constraints()
+	_check_overlap_all()
+	_rebuild_tracks()
+	var err := LayoutIO.save(Paths.layout_file(AppState.scheme_root), _layout)
+	if err != OK:
+		return "布局写盘失败（%d）" % err
+	# 计划：**先写布局再写计划**。反过来的话，布局写失败时计划已经落地了 ——
+	# 而"需求变了、布局没变"这种半截状态没有任何提示。
+	var perr := _plan.save_file(Paths.demand_file(AppState.project_dir))
+	if perr != OK:
+		return "制梁计划写盘失败（%d）" % perr
+	# 写成功 = 这一刻起"没有未保存改动"（指纹基线跟着往前走）
+	_saved_fingerprint = _fingerprint()
+	return ""
+
+
+## 自动保存的轮询周期。**不是每帧算指纹** —— 那是每帧一次
+## `JSON.stringify(整个布局)`，而拖一个资源本来就会改几十次。
+const AUTOSAVE_POLL_S := 0.5
+var _auto_t := 0.0
+## 已经写失败过的那个指纹。用来避免"同一个版本每 0.5 秒重试一遍"。
+var _auto_failed_fp := ""
+
+
+## **自动保存：挂载点是 `_process()`，不是"每个改布局的地方喊一声"。**
+##
+## 这条是从 `_saved_fingerprint` 那句注释直接推出来的：**指纹要算出来、不能记出来**，
+## 因为"漏掉一处"是迟早的事（拖拽收尾、矩阵布置、铺轨、属性面板、删除、需求行…十几处）。
+## 写盘同理 —— 记出来的话，某一条路径上的改动就**永远不落盘**，而且不报错。
+##
+## 所以这里只做一件事：**观察到指纹变了就写**。
+func _autosave_tick(delta: float) -> void:
+	_auto_t += delta
+	if _auto_t < AUTOSAVE_POLL_S:
+		return
+	_auto_t = 0.0
+	if AppState.scheme_root == "":
+		return                      # 还没有项目 —— 顶栏那句「（还没有项目）」就是这条
+	if _gesture_in_flight():
+		return                      # 手势中不写：一次拖动会改几十次，松手后落一次就够
+	var fp := _fingerprint()
+	if fp == _saved_fingerprint:
+		return                      # 没变
+	if fp == _auto_failed_fp:
+		return                      # 这个版本已经写失败过，等它再变
+	var err := _write_now()
+	if err == "":
+		_auto_err = ""
+		_auto_failed_fp = ""
+	else:
+		_auto_err = err
+		_auto_failed_fp = fp
+		# 写不进去是"用户的劳动正在丢" —— 除了顶栏那句常驻提示，也要进日志
+		push_error("自动保存失败：%s" % err)
+	_refresh_scenario_label()
+
+
+# ---------------------------------------------------------------------------
 # 保存 / 载入
 # ---------------------------------------------------------------------------
 
+## 「另存布局…」—— **导出**一份到任选路径（项目里那份不受影响）。
+##
+## ⚠ **本函数不许动 `_saved_fingerprint`**（`_do_save()` 里那句"存盘成功 = 没有未保存改动"
+## 已经删掉了）。动了的话：另存之后 `is_dirty()` 变假，**项目里那份 `layout.json`
+## 就永远不再更新了** —— 而用户以为自己刚存过，那是最坏的一种静默。
 func _on_save() -> void:
 	var dlg := FileDialog.new()
 	dlg.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	dlg.access = FileDialog.ACCESS_FILESYSTEM
 	dlg.add_filter("*.json", "梁场布局")
-	var default_dir := Paths.config_dir(_layout.name)
+	var default_dir := AppState.scheme_root if AppState.scheme_root != "" else Paths.projects_root()
 	DirAccess.make_dir_recursive_absolute(default_dir)
 	dlg.current_dir = default_dir
 	dlg.current_file = "layout.json"
@@ -2095,11 +2669,9 @@ func _do_save(path: String) -> void:
 	var err := LayoutIO.save(path, _layout)
 	if err == OK:
 		AppState.set_layout(_layout, path)
-		# 存盘成功 = 这一刻起"没有未保存改动"（指纹基线跟着往前走）
-		_saved_fingerprint = _fingerprint()
-		_show_toast("已保存布局 → " + path)
+		_show_toast("已导出到 %s\n（项目里那份照旧自动更新，这份只是一个副本）" % path)
 	else:
-		_show_toast("保存失败：%d" % err)
+		_show_toast("导出失败：%d" % err)
 
 
 ## 换一份布局的**唯一入口**：重建 + 刷界面 + 自适应视野 + **重置指纹基线**。
@@ -2107,6 +2679,8 @@ func _do_save(path: String) -> void:
 ## 收成一个口子是有原因的：新建空场地 / 打开文件两处都要做这同一串事，
 ## 各写一遍的话迟早有一处忘了重置基线 —— 于是"刚载入就显示成有未保存改动"，
 ## 而那种错**不报错**，只是让人不敢关窗口。
+##
+## ⚠ **调它之前必须先 `_apply_scheme()`** —— 见 `_apply_scheme()` 那条注释。
 func _apply_layout(l: YardLayout, path: String) -> void:
 	_layout = l
 	_rebuild_tracks()
@@ -2117,12 +2691,21 @@ func _apply_layout(l: YardLayout, path: String) -> void:
 
 
 func _on_new_empty() -> void:
-	_guard_dirty("新建空场地", _do_new_empty)
+	_guard_dirty("新建空项目", _do_new_empty)
 
 
+## 回到空白工作台。**不删任何目录** —— 当前方案已经自动存过了，只是从这里"离开"它；
+## 下一个项目会在拖下第一个资源时问你名字与位置。
+##
+## **项目那一层也一起松开**（`project_dir` = ""）—— 否则顶栏会显示着上一个项目的名字，
+## 而画布上是一片空白，那是"两处各说各话"。切片 3 的选择页会接管这件事。
 func _do_new_empty() -> void:
+	AppState.project_dir = ""
+	AppState.project_name = ""
+	_apply_scheme("")
 	_apply_layout(_make_empty_layout(), "")
-	_show_toast("新建了空场地 —— 从左边的资源模板拖一个开始。")
+	_show_toast("新建了空项目 —— 从左边的资源模板拖一个开始。")
+	_update_empty_hint()
 
 
 func _on_load() -> void:
@@ -2139,18 +2722,263 @@ func _pick_layout_file() -> void:
 	dlg.popup_centered_ratio(0.6)
 
 
+## 载入一份 `layout.json`。**分两条路，判据是它所在的那个目录是不是「方案」**
+## （`Paths.is_scheme()`，全仓库唯一一处判据）。
+##
+## ① **就在一个方案里** → **认领**：把那个方案连同它的配置、回放产物一起打开。
+##    这是"换一个方案打开"的常规路，不弹窗、不建目录。
+## ② **不在方案里**（旧的 `config/<名>/`、`tests/fixtures/`、桌面上的散件）→
+##    **把这份布局拷进一个新方案**。**绝不把源目录当方案** ——
+##    否则第一次自动保存就把源文件改写了，而 `tests/fixtures/` 里躺着测试基准。
 func _do_load(path: String) -> void:
 	var l := LayoutIO.load(path)
 	if l == null:
 		_show_toast("载入失败（版本/格式不匹配）")
 		return
-	_apply_layout(l, path)
-	# 老文件带来的口径告警要**看得见**（如"一个站带 6 个容量被按 1 个处理"= 资源少 6 倍）。
-	# 只 push_warning 是没用的：那只进 Godot 控制台，跑起来的用户永远看不到。
+	var dir := path.get_base_dir()
+	if Paths.is_scheme(dir):
+		# 方案认得出来，但项目那一层要从它的爹往上认 —— 认不出就只当"没有项目"
+		# （`_open_project` 只在**爹确实是项目**时才设；否则留空，顶栏如实说）。
+		var parent := dir.get_base_dir()
+		_open_project(parent if Paths.is_project(parent) else "", dir)
+		_apply_layout(l, path)
+		_report_load_warnings()
+		_show_toast("已打开方案「%s」" % AppState.scheme_name)
+		return
+	var dflt := l.name if l.name.strip_edges() != "" else dir.get_file()
+	_ensure_project("载入布局", _adopt_layout.bind(l), dflt)
+
+
+## 把一份**不在方案里**的布局认领进一个刚建好的方案（`_ensure_project` 的回调）。
+func _adopt_layout(l: YardLayout) -> void:
+	l.name = AppState.scheme_name
+	_apply_layout(l, Paths.layout_file(AppState.scheme_root))
+	# **认领 = 当场抄一份进新方案。** 不能只等自动保存 —— 那条路要"指纹变了"才动，
+	# 而 `_apply_layout()` 刚把指纹基线重置到当前值，于是它不脏、也就**永远不写**，
+	# 方案里会是一份没有 layout.json 的空壳。
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	_report_load_warnings()
+
+
+## 老文件带来的口径告警要**看得见**（如"一个站带 6 个容量被按 1 个处理"= 资源少 6 倍）。
+## 只 push_warning 是没用的：那只进 Godot 控制台，跑起来的用户永远看不到。
+func _report_load_warnings() -> void:
 	if not _layout.load_warnings.is_empty():
 		_show_toast("⚠ " + _layout.load_warnings[0])
 		return                               # 别让"已载入"把它顶掉
-	_show_toast("已载入布局 → " + path)
+	_show_toast("已载入布局（%d 个资源）" % _layout.stations.size())
+
+
+# ---------------------------------------------------------------------------
+# 打开项目
+# ---------------------------------------------------------------------------
+
+## 「打开项目…」。**列出已建过的项目**：上次那个 + `projects/` 下的目录。
+##
+## ⚠ **启动时绝不自动打开上次那个**（所以这段只在用户点了按钮之后跑）。
+## 理由有两条，都硬：① 十几个测试直接实例化 `Workbench.tscn`，自动打开会让它们
+## 依赖跑测机器上的 `settings.cfg`（`can_enter_mode()` 那段注释特意躲开的就是这个）；
+## ② 自动打开就意味着自动保存 —— **会把开发者的真项目改写掉**。
+func _on_open_project() -> void:
+	var roots := _project_candidates()
+	if roots.is_empty():
+		_show_toast("还没有任何项目。\n从左边拖一个资源，就会问你项目名与位置。")
+		return
+	# 列表文案在**这里**拼（它带着项目名与路径，是数据），框本身在 `.tscn` 里。
+	var labels := PackedStringArray()
+	for r in roots:
+		# 读不出名字的也照列（**那地盘还是项目的**），只是标出来 ——
+		# 列表里空一格比"这个项目凭空消失"好；点开时 `_open_project_dir()` 会拒绝并说清原因。
+		var nm := Paths.project_name(str(r))
+		labels.append("%s    ——  %s" % [nm if nm != "" else "（project.json 读不出来）", str(r)])
+	var dlg: OpenProjectDialog = OPEN_PROJECT_SCENE.instantiate()
+	add_child(dlg)
+	dlg.chosen.connect(func(root: String) -> void:
+		_open_project_dir(root)
+		dlg.queue_free())
+	dlg.canceled.connect(dlg.queue_free)
+	dlg.offer(labels, roots)
+
+
+## 候选项目根：`<仓库>/projects/*` 下**认得出来是项目**的目录。
+## 判据仍然是 `Paths.is_project()` 一处 —— 这里**不许**自己拼 `layout.json` 去猜。
+func _project_candidates() -> PackedStringArray:
+	var out := PackedStringArray()
+	var d := DirAccess.open(Paths.projects_root())
+	if d == null:
+		return out
+	var names: Array = []
+	for sub in d.get_directories():
+		names.append(str(sub))
+	names.sort()
+	for n in names:
+		var root := Paths.projects_root().path_join(str(n))
+		if Paths.is_project(root):
+			out.append(root)
+	return out
+
+
+## 打开一个**项目**：选它下面的一个方案、载入、打开。
+##
+## 切片 3 的选择页会把"选哪个方案"交给用户；**在那之前**先取第一个，
+## 并把方案名显示在顶栏上（用户至少知道自己在哪个方案里）。
+func _open_project_dir(project: String) -> void:
+	# ⚠ **两个判据都要过，缺一不可**（2026-09-21，`test_project_dialog.gd` 当场抓出来的）：
+	#   · `is_project()` = **地盘归属**（哨兵在不在）；
+	#   · `read_project()` = **能不能打开**。
+	# 只看前者的话，一个 version 认不出的项目会被"打开"成一个**没有名字**的项目 ——
+	# 而 `AppState.scheme_root` 一旦落上，**自动保存立刻开始往里写**。
+	# 用户看到的是"我打开自己的项目，它怎么是空的"，然后就真的被覆盖成空的了。
+	if not Paths.is_project(project):
+		_show_toast("这不是一个项目目录（没有 project.json）：\n%s" % project)
+		return
+	if Paths.read_project(project).is_empty():
+		_show_toast("这个项目的 project.json 读不出来（版本认不出，或者文件坏了）：\n%s\n"
+			% Paths.project_file(project)
+			+ "**没有打开它** —— 打开会显示成一个没有名字的项目，之后每次改动还会往里写。")
+		return
+	var schemes := Paths.list_schemes(project)
+	if schemes.is_empty():
+		if Paths.looks_like_legacy_project(project):
+			# **旧结构**：两层拆分之前，一个"项目"就是那个捆绑组 ——
+			# 它的布局/配置/产物直接躺在项目根下，一个方案目录都没有。
+			_ask_migrate_legacy(project)
+			return
+		# 一个方案都没有（新建的项目还没进去过）—— 如实说，别静默造一个
+		_show_toast("这个项目下一个方案都没有。\n（切片 3 的「加号新建方案」还没做，"
+			+ "现在只能经「新建空项目 → 拖资源」那条路。）")
+		return
+	_open_scheme_in(project, str(schemes[0]))
+
+
+## 打开项目里某个**方案**：载入它的布局。
+##
+## 顺序不能反（`_apply_scheme` 必须在 `_apply_layout` 之前）—— 见 `_apply_scheme()`。
+## `announce` = 要不要弹那句"已打开"。**启动那次不要** —— 进工作台第一眼看到的
+## 应该是我选的那个场地，而不是一句提醒我刚才选了什么的提示。
+func _open_scheme_in(project: String, scheme: String, announce: bool = true) -> void:
+	_open_project(project, scheme)
+	var lp := Paths.layout_file(scheme)
+	if not FileAccess.file_exists(lp):
+		_apply_layout(_make_empty_layout(), "")
+		if announce:
+			_show_toast("打开了方案「%s」—— 它里面还没有布局，从左边拖一个开始。"
+				% AppState.scheme_name)
+		return
+	var l := LayoutIO.load(lp)
+	if l == null:
+		_show_toast("方案里的 layout.json 读不出来：%s" % lp)
+		return
+	_apply_layout(l, lp)
+	if announce:
+		_show_toast("已打开 %s / %s" % [AppState.project_name, AppState.scheme_name])
+	# 老布局里可能还带着"需求"（拆分之前在 `layout.json` 里）——
+	# `YardLayout.from_dict()` 已经把它读进 `legacy_demand` 并挂了一条告警，
+	# 这里负责**问一句要不要并进项目的计划**。只在项目那边还是空的时问。
+	_offer_adopt_legacy_demand()
+
+
+## **「用这份布局继续」** —— 把某次跑过的场地换回画布上。
+##
+## 这是"一个项目下多个方案"最实际的一个用途：比完发现第一套更好，**切回去**。
+##
+## ⚠ **动之前先留后路**：它会**不可逆地覆盖**当前 `layout.json`，
+## 而当前这份**可能从没跑过** —— 也就是说，它是这份场地在磁盘上**唯一的一份**。
+## 所以先把它抄成 `layout.bak-<戳>.json`（跟 TOML 的 `.bak-<戳>` 一个惯例、同一个戳）。
+## 不留这一手，就是"切个方案把自己刚才的活吃了"。
+##
+## 它**不走** `_guard_dirty()`：那条路是"问一句要不要丢"，而这里**不丢**（有 .bak），
+## 拿一个已经处理掉的风险去烦人，跟静默丢改动一样坏。
+func _restore_layout_from_run(run_dir: String) -> void:
+	var src := run_dir.path_join(Paths.LAYOUT_FILE)
+	if not FileAccess.file_exists(src):
+		_show_toast("这次运行里没有 layout.json —— 换不了。\n%s" % src)
+		return
+	var l := LayoutIO.load(src)
+	if l == null:
+		_show_toast("这次运行里的 layout.json 读不出来：\n%s" % src)
+		return
+	if Paths.is_scheme(AppState.scheme_root):
+		var cur := Paths.layout_file(AppState.scheme_root)
+		if FileAccess.file_exists(cur):
+			var bak := AppState.scheme_root.path_join("layout.bak-%s.json" % Paths.stamp())
+			var e := DirAccess.copy_absolute(cur, bak)
+			if e != OK:
+				# **抄不出备份就别动手** —— 那一下就真没得回头了
+				_show_toast("留不了备份（错误 %d），没有换 —— 换下去现在这份就没得回头了。" % e)
+				return
+	_apply_layout(l, Paths.layout_file(AppState.scheme_root))
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	_show_toast("已用这一版的场地（原来那份存成了 layout.bak-*.json，没丢）")
+
+
+## 「← 回选择页」。**换方案 = 新的一次会话**，所以这里是把工作台整个换掉，
+## 而不是像切模式那样留在原地 —— 那也正是用户要的"退出去重选"。
+##
+## ⚠ **走之前先落一次盘**。自动保存是 0.5 秒一轮询，而这会销毁工作台 ——
+## 那半秒里的改动（拖动刚松手、刚敲完的工艺说明）会**跟着一起没**，且不报错。
+## 走 `_write_now()` 是"不静默丢"这条规矩在这里的落点。
+func _on_back_to_picker() -> void:
+	_auto_err = _write_now()
+	if _auto_err != "":
+		# 写不进去就**别走** —— 走了那一版就真没了
+		_show_toast("存不下去，先别走：\n%s" % _auto_err)
+		_refresh_scenario_label()
+		return
+	# **只松开方案那一层，留着项目** —— 选择页据此直接落在该项目的方案列表上
+	# （而不是让用户从头再选一遍项目）。
+	AppState.scheme_root = ""
+	AppState.scheme_name = ""
+	AppState.current_layout = null
+	get_tree().change_scene_to_file(PICKER_SCENE)
+
+
+## **旧结构迁移**（两层拆分之前的项目）。
+##
+## 那时候一个"项目"**就是**那个捆绑组：`layout.json` / 三份 TOML / `runs/` 全在项目根下。
+## 现在要把它整个收进一个方案目录里。
+##
+## ⚠ **必须问一句，不能自己动手** —— 它要在用户的目录里搬运一批文件，
+## 而他只是点了一下"打开"。而且**猜错**就没法回头。
+func _ask_migrate_legacy(project: String) -> void:
+	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
+	add_child(d)
+	d.confirmed.connect(func() -> void:
+		var scheme := Paths.scheme_dir(project, DEFAULT_SCHEME_NAME)
+		d.queue_free()
+		_migrate_legacy(project, scheme))
+	d.canceled.connect(d.queue_free)
+	d.ask("这是一份旧版项目",
+		"两层拆分之前，一个项目就是一组「布局+配置+回放产物」——\n"
+		+ "它的布局与产物**直接躺在项目根下**，还没有方案这一层。\n\n"
+		+ "要不要把它们整个收进一个叫「%s」的方案里？\n" % DEFAULT_SCHEME_NAME
+		+ "（只是移动位置，内容一字不改。）",
+		"收进「%s」" % DEFAULT_SCHEME_NAME, "先不动")
+
+
+## 把旧结构的产物搬进 `<项目>/<方案>/`。
+##
+## **搬完再写哨兵** —— 反过来的话，崩在中间会留下一个"有哨兵、没内容"的空方案，
+## 而用户以为自己的场地还在。
+func _migrate_legacy(project: String, scheme: String) -> void:
+	DirAccess.make_dir_recursive_absolute(scheme)
+	var names := [Paths.LAYOUT_FILE, Paths.GENERATED_LAYOUT_FILE,
+		"scenario.toml", "process.toml", "demand.toml", "generated.json"]
+	for n in names:
+		var src := project.path_join(n)
+		if FileAccess.file_exists(src):
+			DirAccess.rename_absolute(src, scheme.path_join(n))
+	for sub in ["runs", "stage"]:
+		var src := project.path_join(sub)
+		if DirAccess.dir_exists_absolute(src):
+			DirAccess.rename_absolute(src, scheme.path_join(sub))
+	var err := Paths.write_scheme(scheme, DEFAULT_SCHEME_NAME)
+	if err != OK:
+		_show_toast("搬完了，但写不了方案哨兵：%s（错误 %d）" % [scheme, err])
+		return
+	_open_scheme_in(project, scheme)
 
 
 # ---------------------------------------------------------------------------
@@ -2160,9 +2988,9 @@ func _do_load(path: String) -> void:
 ## 给属性面板里的**自动折行 Label** 一个确定的最小宽度。
 ## 自动折行的 Label 在拿到真实宽度之前宽度是 0，Godot 会按"一行一个字符"折行算最小高度
 ## —— 一行提示能报出几百像素，把面板最小高度顶穿窗口、逼得画布重排（画面瞬移）。
-## 宽度取右侧面板的最小宽度（300）减去左右内边距。
+## 宽度取右侧面板的最小宽度（`Workbench.tscn` 里 `RightTabs` 的 420）减去左右内边距。
 func _inspector_min_width(l: Label) -> void:
-	l.custom_minimum_size = Vector2(268, 0)
+	l.custom_minimum_size = Vector2(388, 0)
 
 
 func _rebuild_inspector() -> void:
@@ -2487,6 +3315,10 @@ func _rail_type_index(kind: String, role: String) -> int:
 ## 「自动横移」成环：把前进线/返回线的端头用垂直于前进线的横移轨串成闭环。
 ## 可重复点击：每次先清掉上次自动生成的横移轨再重建（不会堆叠重复轨道）。
 func _on_auto_xfer() -> void:
+	# 它改的是 `_layout.rails`，所以也要过建项目那道闸（跟 `_place_template()` 同一道）。
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("自动横移成环", _on_auto_xfer)
+		return
 	var g := _compute_guides()
 	var axis := str(g["axis"])
 	var fwd: Array = []
@@ -2815,19 +3647,30 @@ func _sync_inspector_live() -> void:
 # 需求/工艺
 # ---------------------------------------------------------------------------
 
+## 加一行需求。**写进项目的计划**（`_plan`），不是布局 —— 见 `_rebuild_demand_ui()`。
+##
+## **当场落盘**，不等自动保存的轮询：加/删是"一个动作一个结果"，
+## 而轮询最长 0.5 秒 —— 用户手快连点两下删除，中间那一下要是没落盘，两次会合并成一次。
 func _on_add_demand() -> void:
 	var dr := DemandRow.new()
 	dr.beam_type = "B32"
 	dr.qty = 1
-	_layout.demand.append(dr)
-	_rebuild_demand_ui()
-	_show_toast("已添加需求行（双击编辑）")
+	_plan.rows.append(dr)
+	_after_plan_edit()
+	_show_toast("已加了一行需求 —— 上表里改它。")
 
 
 func _remove_demand(idx: int) -> void:
-	if idx >= 0 and idx < _layout.demand.size():
-		_layout.demand.remove_at(idx)
-		_rebuild_demand_ui()
+	if idx >= 0 and idx < _plan.rows.size():
+		_plan.rows.remove_at(idx)
+		_after_plan_edit()
+
+
+## 计划被改过之后的收尾：刷界面 + 刷顶栏（片数变了）+ **当场写盘**。
+func _after_plan_edit() -> void:
+	_auto_err = _write_now()
+	_rebuild_demand_ui()
+	_refresh_scenario_label()
 
 
 func _on_brief_changed() -> void:
@@ -2854,18 +3697,15 @@ func _guard_dirty(what: String, then_call: Callable) -> void:
 	if not is_dirty():
 		then_call.call()
 		return
-	var d := ConfirmationDialog.new()
-	d.title = "有未保存的布局改动"
-	d.dialog_text = "%s会丢掉它们。
-（想留的话先点顶部的「保存布局」。）" % what
-	d.ok_button_text = "丢掉，%s" % what
-	d.cancel_button_text = "留下"
+	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
 	add_child(d)
 	d.confirmed.connect(func() -> void:
 		then_call.call()
 		d.queue_free())
 	d.canceled.connect(d.queue_free)
-	d.popup_centered()
+	d.ask("有未保存的布局改动",
+		"%s会丢掉它们。\n（想留的话先点顶部的「另存布局…」。）" % what,
+		"丢掉，%s" % what, "留下")
 
 
 ## 设置是**模态对话框**，不是一个页面 —— 所以画布在下面一直活着
@@ -2873,7 +3713,9 @@ func _guard_dirty(what: String, then_call: Callable) -> void:
 ## 它会让主菜单把工作台整个 `queue_free` 掉，回来时视角和没保存的改动全没。
 func _on_settings() -> void:
 	if _settings == null or not is_instance_valid(_settings):
-		_settings = SettingsDialog.new()
+		# ⚠ **必须从场景实例化** —— 控件树在 `SettingsDialog.tscn` 里，
+		# 裸 `.new()` 拿到的是一个没有子节点的空对话框（跟 `AiPanel` 同一个坑）。
+		_settings = SETTINGS_SCENE.instantiate()
 		add_child(_settings)
 		_settings.saved.connect(func() -> void:
 			_show_toast("设置已保存")

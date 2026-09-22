@@ -1,0 +1,31 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/open_project_dialog.gd" id="1_op"]
+
+[node name="OpenProjectDialog" type="ConfirmationDialog"]
+title = "打开项目"
+size = Vector2i(680, 420)
+min_size = Vector2i(680, 420)
+ok_button_text = "打开"
+cancel_button_text = "取消"
+script = ExtResource("1_op")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 672.0
+offset_bottom = 360.0
+theme_override_constants/separation = 10
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(620, 0)
+layout_mode = 2
+text = "项目文件夹里放着那个场地的布局、工艺配置和每次试运行的产物。
+双击一项就能打开。"
+autowrap_mode = 3
+
+[node name="List" type="ItemList" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(620, 220)
+layout_mode = 2
+size_flags_vertical = 3

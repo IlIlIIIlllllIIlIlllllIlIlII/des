@@ -242,6 +242,26 @@ def recommend(results: list[ScenarioResult], due_h: Optional[float] = None) -> S
     return min(winners, key=lambda r: r.stats.p90)
 
 
+def _json_safe(obj):
+    """把**非有限数**（NaN / ±Inf）换成 `None`。
+
+    严格 JSON 里**没有 `NaN` 这个字面量** —— `json.dump` 的 `allow_nan` 默认是 `True`，
+    于是它会照样把裸 `NaN` 写出去，而**读的人不一定认得**（Python 的 `json.load` 认，
+    `jq` / JS / **Godot 的 `JSON`** 都不认，直接解析失败）。
+
+    这件事会踩到，是因为**缺省路径就产 NaN**：`completion_stats()` 在 `n < 2` 时
+    把 `ci_lo/ci_hi` 设成 `float("nan")`（那是有意的 —— "样本太少，没有有效区间"），
+    而前端的试运行**写死 `-r 1`**。所以只要导出一次 `report.json` 就撞上。
+    """
+    if isinstance(obj, dict):
+        return {k: _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return None
+    return obj
+
+
 def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[dict] = None) -> None:
     """把多方案结果导出为 JSON（含每方案聚合与骨架性的资源指标均值）。"""
     import json
@@ -270,4 +290,6 @@ def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[
             "mean_utilization": util,
         })
     with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+        # ⚠ **必须过 `_json_safe`** —— 理由见那个函数的注释：`allow_nan` 默认为 True，
+        # 裸 `NaN` 会让严格 JSON 的读方（`jq` / JS / Godot）**整个文件读不出来**。
+        json.dump(_json_safe(data), f, ensure_ascii=False, indent=2)

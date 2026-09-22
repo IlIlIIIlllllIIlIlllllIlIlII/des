@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="预制梁场仿真工作室"
-run/main_scene="res://scenes/workbench/Workbench.tscn"
+run/main_scene="res://scenes/picker/ProjectPicker.tscn"
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 

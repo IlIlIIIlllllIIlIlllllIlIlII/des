@@ -8,103 +8,45 @@ extends ConfirmationDialog
 ## **本文件不做任何判断**（`PLAN_m3.md` §15.4）：能不能发请求、该不该拒绝，
 ## 全在 `KeyStore.unconfigured_reason()` / `validate()` 里出结论；
 ## 这里只做两件事 —— 把 `KeyStore` 的值读出来摆上控件，把控件写回去。
+##
+## ⚠ **控件树在 `SettingsDialog.tscn`，本文件只做接线 + 逻辑**（2026-09-21 改）。
+## 从前这里是 `VBoxContainer.new()` 一行行搭出来的（`_build()` / `_label()` / `_field()` 三个
+## 帮手），代价是**在 Godot 编辑器里看不到这块面板** —— 想调个间距只能改代码再跑一遍。
+## 仓库早就定过这条线（`PLAN_ui.md`）：**几何在 `.tscn`、配色在 `UiStyle`、
+## 数据驱动的留在代码**。
+##
+## ⚠ **接线一律走 `%名`**（`unique_name_in_owner`），不用 `$Body/Row1/ProviderOpt` 路径 ——
+## 让"版面重排"与"代码接线"互不牵连。反过来：**删掉 `.tscn` 里某个勾 = 这里当场取到 null**，
+## 改名同理，两者都没有编译期提示。
+##
+## **仍然由代码现造的只有两处**，它们都是**数据驱动**的（条数运行时才知道）：
+## `_fill_presets()` 的预设条目、`_rebuild_notes()` 的那些告警行。
+## 那正是规则的另一半 —— 结构由数据决定的东西留在代码里。
 
 signal saved
 
-var _provider: OptionButton
-var _preset: OptionButton
-var _base_url: LineEdit
-var _model: LineEdit
-var _key: LineEdit
-var _proxy: LineEdit
-var _python: LineEdit
-var _max_tokens: SpinBox
-var _timeout: SpinBox
-var _notes: VBoxContainer
+@onready var _provider: OptionButton = %ProviderOpt
+@onready var _preset: OptionButton = %PresetOpt
+@onready var _base_url: LineEdit = %BaseUrlEdit
+@onready var _model: LineEdit = %ModelEdit
+@onready var _key: LineEdit = %KeyEdit
+@onready var _proxy: LineEdit = %ProxyEdit
+@onready var _python: LineEdit = %PythonEdit
+@onready var _max_tokens: SpinBox = %MaxTokensSpin
+@onready var _timeout: SpinBox = %TimeoutSpin
+@onready var _eff: Label = %EffNote
+@onready var _notes: VBoxContainer = %Notes
 
 
 func _ready() -> void:
-	title = "设置"
-	ok_button_text = "保存"
-	cancel_button_text = "取消"
-	min_size = Vector2i(620, 480)
 	confirmed.connect(_on_save)
-	_build()
-	_load_from_store()
-	_rebuild_notes()
-
-
-func _build() -> void:
-	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 8)
-	add_child(root)
-
-	var row1 := HBoxContainer.new()
-	row1.add_theme_constant_override("separation", 8)
-	root.add_child(row1)
-	row1.add_child(_label("厂商"))
-	_provider = OptionButton.new()
-	_provider.custom_minimum_size = Vector2(180, 0)
 	for pid in ProviderPresets.provider_ids():
 		_provider.add_item(ProviderPresets.label(str(pid)))
 	_provider.item_selected.connect(_on_provider_picked)
-	row1.add_child(_provider)
-	row1.add_child(_label("预设"))
-	_preset = OptionButton.new()
-	_preset.custom_minimum_size = Vector2(220, 0)
 	_preset.item_selected.connect(_on_preset_picked)
-	row1.add_child(_preset)
-
-	_base_url = _field(root, "端点", "完整 URL。国内直连 DeepSeek 不用填代理；连墙外的要走代理")
-	_model = _field(root, "模型", "照厂商文档写，例如 deepseek-chat")
-	_key = _field(root, "API Key", "**按厂商分开存** —— 切厂商不会把 A 家的 key 发给 B 家")
-	_key.secret = true
-	_proxy = _field(root, "代理", "形如 http://127.0.0.1:7890（**端口必须写**）。留空 = 不走代理")
-	_python = _field(root, "Python 路径", "留空 = 自动探测 python / py -3")
-
-	var row2 := HBoxContainer.new()
-	row2.add_theme_constant_override("separation", 8)
-	root.add_child(row2)
-	row2.add_child(_label("max_tokens"))
-	_max_tokens = SpinBox.new()
-	_max_tokens.min_value = 256
-	_max_tokens.max_value = 200000
-	_max_tokens.step = 256
-	row2.add_child(_max_tokens)
-	row2.add_child(_label("超时（秒）"))
-	_timeout = SpinBox.new()
-	_timeout.min_value = 10
-	_timeout.max_value = 900
-	_timeout.step = 10
-	row2.add_child(_timeout)
-	var eff := Label.new()
-	eff.name = "EffNote"
-	eff.add_theme_font_size_override("font_size", 12)
-	row2.add_child(eff)
-
-	root.add_child(HSeparator.new())
-	_notes = VBoxContainer.new()
-	_notes.add_theme_constant_override("separation", 6)
-	root.add_child(_notes)
-
-
-func _label(t: String) -> Label:
-	var l := Label.new()
-	l.text = t
-	l.custom_minimum_size = Vector2(78, 0)
-	return l
-
-
-func _field(parent: Node, field_label: String, hint: String) -> LineEdit:
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 8)
-	parent.add_child(row)
-	row.add_child(_label(field_label))
-	var e := LineEdit.new()
-	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	e.tooltip_text = hint
-	row.add_child(e)
-	return e
+	_eff.add_theme_font_size_override("font_size", 12)
+	_load_from_store()
+	_rebuild_notes()
 
 
 # ------------------------------------------------------------------ 读/写
@@ -182,6 +124,9 @@ func _on_save() -> void:
 ## 把 `KeyStore` 攒下的告警摆出来。**`load_warnings` 是 `PackedStringArray`**，
 ## 跟 `GenerateSession.warnings` 的 `[{kind,text}]` 不是一种东西 ——
 ## 界面侧各适配一次即可，**不要回头去统一逻辑核的形状**（`PLAN_ui.md` 第 2b 批）。
+##
+## **这一整块是数据驱动的，所以留在代码里**（条数运行时才知道）——
+## 它不属于"结构固定、该进 .tscn"那一类。
 func _rebuild_notes() -> void:
 	for c in _notes.get_children():
 		c.queue_free()
@@ -218,6 +163,11 @@ func _notes_add(text: String, color: Color) -> void:
 	var l := Label.new()
 	l.text = text
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	# ⚠ **自动折行的 Label 必须给一个确定的宽度**（跟 `NewProjectDialog.tscn` 里那两个
+	# `custom_minimum_size` 同一个坑）：拿到真实宽度之前，Godot 按"一行一个字符"折行
+	# 算最小高度 —— 一句提示能报出几百像素，把对话框的最小高度顶穿窗口，
+	# 而**确定键就在被顶出去的那部分里**。同一个坑在 `workbench.gd::_inspector_min_width()` 记着。
+	l.custom_minimum_size = Vector2(540, 0)
 	l.add_theme_color_override("font_color", color)
 	l.add_theme_font_size_override("font_size", 12)
 	_notes.add_child(l)
