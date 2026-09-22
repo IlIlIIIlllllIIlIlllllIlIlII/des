@@ -187,7 +187,7 @@ func _check_handoff() -> void:
 		ids.append((s as StationDef).id)
 	_expect(ids == PackedStringArray(["handoff_station"]),
 		"工作台该打开**那个方案**的布局，实得 %s" % str(ids))
-	var wb_plan: DemandPlan = wb.get("_plan")
+	var wb_plan: DemandPlan = _app.plan
 	_expect(wb_plan != null and wb_plan.rows.size() == 1 and wb_plan.rows[0].qty == 5,
 		"**项目级的制梁计划也要跟着起来**（它不属于方案，但打开方案时得读进来）")
 	_expect(wb_plan != null and wb_plan.has_rhythm(),
@@ -208,6 +208,9 @@ func _check_blank_without_app_state() -> void:
 	_app.project_dir = ""
 	_app.project_name = ""
 	_app.current_layout = null
+	# ⚠ **清单要跟 `AppState` 对齐**：制梁计划 2026-09-21 也搬到那儿了，
+	# 手工复位时漏掉它，"空着进来"就还是上一个测试留下的那份计划。
+	_app.plan = DemandPlan.new()
 
 	var wb := (load(WB) as PackedScene).instantiate()
 	root.add_child(wb)
@@ -217,7 +220,7 @@ func _check_blank_without_app_state() -> void:
 	_expect(layout != null and layout.stations.is_empty(),
 		"AppState 空着时该是一份**空场地**（18 个直接进工作台的测试靠这条）")
 	_expect(str(_app.scheme_root) == "", "空着进来不该被填出一个方案来")
-	var plan: DemandPlan = wb.get("_plan")
+	var plan: DemandPlan = _app.plan
 	_expect(plan != null and plan.is_empty(), "计划该是空的（没有项目可读）")
 	wb.queue_free()
 	await process_frame

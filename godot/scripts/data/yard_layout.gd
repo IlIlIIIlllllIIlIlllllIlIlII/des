@@ -40,6 +40,25 @@ var process_brief: String = ""
 var load_warnings: PackedStringArray = []
 
 
+## **一份深拷贝**（顺带把派生量补齐）。
+##
+## ⚠ **别省这一步。** 调用方手里那个 `YardLayout` 通常是**活动对象**
+## —— 编辑器一直在改它。谁要是直接持有它（而不是收一份快照），
+## 那"内容变了没有"就变成**拿它跟自己比**：永远相等、永远不作废，
+## 而且**不报错**。
+##
+## 2026-09-22 实测踩到：`GenerateSession` 直接收下了 `_ensure_session()` 传的活对象，
+## 于是 `set_layout()` 里那句作废**从来没触发过** ——"改了布局不重跑也能落盘"。
+## 会话与回放都靠这份快照。
+static func snapshot(src: YardLayout) -> YardLayout:
+	if src == null:
+		return null
+	var l := YardLayout.from_dict(src.to_dict())
+	# `to_dict()` 主动丢弃派生量（tracks/movers/pools），所以这里补跑一次生成器
+	GeneratorUtil.ensure_derived(l)
+	return l
+
+
 # ------------------------------------------------------------------ 访问辅助
 
 func track(track_id: String) -> Dictionary:

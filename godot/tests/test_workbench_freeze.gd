@@ -129,7 +129,7 @@ func _initialize() -> void:
 	_expect(not bool(wb.get("_panning")), "模式二中键松开该停止平移")
 
 	# ── 面板与顶栏 ────────────────────────────────────────────
-	_expect(not (wb.get("_right_tabs") as Control).visible, "模式二该收起属性/需求页签")
+	_expect(not (wb.get("_right_panel") as Control).visible, "模式二该收起属性面板（右栏让位给 AI 抽屉）")
 	_expect((wb.get("_ai_panel") as Control).visible, "模式二该显示 AI 抽屉")
 	for c in (wb.get("_edit_only") as Array):
 		_expect(not (c as Control).visible,
@@ -154,7 +154,7 @@ func _initialize() -> void:
 	_expect(cam4.position == Vector2(-321, 654) and cam4.zoom == Vector2(1.75, 1.75),
 		"切回模式一**也不许动视角**（实得 pos=%s zoom=%s）" % [str(cam4.position), str(cam4.zoom)])
 	_expect(wb.is_processing_unhandled_input(), "切回模式一该恢复 `_unhandled_input`")
-	_expect((wb.get("_right_tabs") as Control).visible, "切回模式一该显示属性/需求页签")
+	_expect((wb.get("_right_panel") as Control).visible, "切回模式一该显示属性面板")
 
 	# 正向对照再来一次：切回去之后铺轨必须又能用
 	_expect(_left_press_arms_rail_preview(wb),

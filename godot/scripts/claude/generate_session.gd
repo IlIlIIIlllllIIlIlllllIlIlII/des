@@ -117,12 +117,24 @@ var _pending := ""                 # "revise" | "repair" | "start"
 
 
 func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_: Dictionary) -> void:
-	layout = layout_
+	# ⚠ **两个都收快照，不收调用方手里的活动对象。**
+	#
+	# `_ensure_session()` 传进来的是工作台**一直在改**的那个 `_layout`、
+	# 以及 `AppState.plan`。直接持有它们的话，`set_layout()` / `set_plan()` 里
+	# 那句"内容变了没有"就变成**拿它跟自己比** —— 永远相等、永远不作废试运行，
+	# 而且**不报错**。
+	#
+	# 2026-09-22 实测：`s.layout == wb._layout` 与 `s.plan == AppState.plan` 都成立 ——
+	# 也就是说 `set_layout()` 那条作废**从来没在真界面里触发过**
+	#（"改了布局不重跑也能落盘"），只差没人去看。
+	layout = YardLayout.snapshot(layout_)
 	constraints = constraints_
 	client = client_
 	cfg = cfg_
 	var p: Variant = cfg.get("plan")
-	plan = p if p is DemandPlan else DemandPlan.new()
+	plan = DemandPlan.new()
+	if p is DemandPlan:
+		plan = DemandPlan.from_dict((p as DemandPlan).to_dict())
 	usage = {}
 	for k in USAGE_KEYS:
 		usage[k] = 0
@@ -479,6 +491,44 @@ func set_layout(l: YardLayout) -> void:
 	if state == S_PASSED or state == S_SAVED:
 		state = S_READY
 	stage = "布局换了 —— 试运行结果已作废，请重跑一次再落盘"
+	_touch()
+
+
+## 换制梁计划（需求）。**与 `set_layout()` 同形状、同出口。**
+##
+## ## 这个洞是 2026-09-21 搬需求时留下的
+##
+## 需求从 `layout.json` 搬去项目级之后，`set_layout()` 比的那个指纹（**布局**）
+## **不再包含需求**了。而会话手里的 `plan` 是**构造那一刻**从 `cfg` 取的一份，
+## 之后没人换过它 —— 于是：
+##
+##   1. 进模式二（会话拿到当时的计划）→ 切回模式一 → 改需求 → 切回模式二
+##   2. `set_layout()` 一比：布局没变 → 早退；`plan` 也没人换
+##   3. → 试运行用的是**旧需求**，而 `trial["ok"]` 还是 true
+##   4. → `save_to()` 不弹"没验过"，直接放行一份**跟需求不符**的配置，
+##      `generated.json` 照样写 `"tested": true`
+##
+## 这正是 `_invalidate_trial()` 那段注释要防的形状（"一版一票"）。
+##
+## ## ⚠ 为什么**在函数内部**做快照，而 `set_layout()` 是让调用方做
+##
+## `AppState.plan` 是个**全局活动对象**（2026-09-22 起）。会话要是直接持有它，
+## 下面就变成"拿 `plan` 跟 `plan` 比" —— **永远相等、永远不作废**，而且不报错。
+## 所以这里自己深拷一份：调用方忘了也没事。`set_layout()` 那边没这个问题
+## （`_init()` 收进来时已经深拷过一份，`_enter_ai()` 传的也是 `YardLayout.snapshot()`）。
+func set_plan(p: DemandPlan) -> void:
+	if p == null:
+		return
+	var fresh := DemandPlan.from_dict(p.to_dict())
+	# **内容没变就当没这回事** —— 跟 `set_layout()` 同一个理由：
+	# 界面每次进模式二都会塞一份进来，不比的话每次进来都白作废一次成绩。
+	if JSON.stringify(fresh.to_dict()) == JSON.stringify(plan.to_dict()):
+		return
+	plan = fresh
+	_invalidate_trial()
+	if state == S_PASSED or state == S_SAVED:
+		state = S_READY
+	stage = "制梁计划改了 —— 试运行结果已作废，请重跑一次再落盘"
 	_touch()
 
 

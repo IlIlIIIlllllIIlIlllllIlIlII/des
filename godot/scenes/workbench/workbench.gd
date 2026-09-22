@@ -50,18 +50,6 @@ const TEMPLATES := [
 
 var _layout: YardLayout = null
 
-## **当前项目的制梁计划（需求）。** 属于**项目**，不属于方案 —— 所有方案共用一份。
-##
-## 从前它是 `_layout.demand`（住在 `layout.json` 里）。搬出来的理由见 `DemandPlan`：
-## 制梁计划是工程的属性，换个布置不该换需求；而两个布置方案要在**同一份需求**下比
-## 才有意义。
-##
-## 没有项目时它是一份空计划（不是 null）—— 界面据此把那一栏灰掉并说清原因。
-var _plan: DemandPlan = DemandPlan.new()
-
-## 需求行有几列（梁型 / 数量 / 放行h / 架梁h / 截止h / ✕）。
-## **改它要连 `Workbench.tscn` 的 `DemandHead` 一起改** —— 那条断言在 `_demand_col_widths()` 里。
-const DEMAND_COLS := 6
 
 # ------------------------------------------------------------------ 模式
 #
@@ -128,9 +116,12 @@ var _auto_err := ""
 ## 模式三那块面板。**跟随场景实例化，不再懒建** —— 它是 `Workbench.tscn` 里的一个节点了，
 ## 图层仍然向画布借（销毁了下次还得重建，所以也**不许**在切模式时 free 它）。
 @onready var _replay: ReplayPanel = %ReplayPanel
-## 右栏：编辑态是属性/需求页签，模式二是 AI 抽屉。
+## 右栏：**模式一是属性面板，模式二是 AI 抽屉**（2026-09-22 起需求/工艺也搬进后者）。
 ## **两块都是浮层** —— 换来换去画布矩形纹丝不动。
-@onready var _right_tabs: TabContainer = %RightTabs
+##
+## 它从前是个 `TabContainer`（「属性」/「需求与工艺」两个页签）。需求那一页搬进
+## `AiPanel` 之后只剩一个页签了 —— 单页签的标签栏没有意义，所以降成普通面板。
+@onready var _right_panel: Control = %RightPanel
 @onready var _ai_panel: AiPanel = %AiPanel
 ## **生成会话挂在工作台上，不挂在面板上**（`PLAN_ui.md` §4 D4）。
 ## 抽屜只是视图；"闭环回退"（模式三 → 模式二继续微调）要求会话**跨模式活着** ——
@@ -233,22 +224,6 @@ var _insp_offset: SpinBox = null
 var _insp_anchor_ro: Label = null
 var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个 SpinBox
 var _insp_rail_len: SpinBox = null
-@onready var _demand_box: VBoxContainer = %DemandBox
-## 需求那张表的**表头**（梁型/数量/放行h/架梁h/截止h）。在 `Workbench.tscn` 里，
-## 而且**列宽由它说了算** —— `_demand_col_widths()` 从这里读，代码不另抄一份。
-@onready var _demand_head: HBoxContainer = %DemandHead
-## 空态那两句：`_demand_empty` = 有项目但还没写需求；`_demand_note` = 连项目都没有。
-@onready var _demand_empty: Label = %DemandEmpty
-@onready var _demand_note: Label = %DemandNote
-@onready var _demand_title: Label = %DemandTitle
-@onready var _add_demand_btn: Button = %AddDemandBtn
-## 架梁节奏那两个 + 它们的说明。**都属于项目**（跟需求同一份计划）。
-@onready var _rhythm_row: HBoxContainer = %RhythmRow
-@onready var _rhythm_title: Label = %RhythmTitle
-@onready var _rhythm_start: SpinBox = %RhythmStartSpin
-@onready var _rhythm_per_day: SpinBox = %RhythmPerDaySpin
-@onready var _rhythm_note: Label = %RhythmNote
-@onready var _brief_edit: TextEdit = %BriefEdit
 @onready var _scenario_label: Label = %ScenarioLabel
 var _ui_building := false
 
@@ -367,7 +342,7 @@ func can_enter_mode(want: int) -> Dictionary:
 			# 在 `GenerateSession._init` 里给 `S_NO_LAYOUT`），但那是进去之后才知道。
 			# 在这里先拦，是为了**按钮直接是灰的**（拒绝要看得见、常驻），
 			# 而不是"点一下、弹一句、再退回来"。
-			var why := PromptBuilder.blocking_reason(PromptBuilder.layout_constraints(_layout, _plan))
+			var why := PromptBuilder.blocking_reason(PromptBuilder.layout_constraints(_layout, AppState.plan))
 			if why != "":
 				return {"ok": false, "reason": why + "\n（先在「布局编辑」态摆几个资源）"}
 			# **"Key 没配好"不拦在这里。** 它跟"场地是空的"是两类问题：
@@ -447,7 +422,13 @@ func _enter_ai() -> void:
 	if s == null:
 		_ai_panel.bind(null)
 		return
-	s.set_layout(snapshot_layout(_layout))
+	s.set_layout(YardLayout.snapshot(_layout))
+	# **制梁计划也要跟着换**（2026-09-22）。需求 2026-09-21 从 `layout.json` 搬去项目级
+	# 之后，`set_layout()` 那个指纹（布局）**不再包含需求**了 ——
+	# 只调 `set_layout()` 的话，改完需求再进模式二，会话手里还是**旧计划**，
+	# 而试运行"已通过"的状态还挂着 → 落盘不弹"没验过"。
+	# `set_plan()` 自己会做快照 + 比内容，没变就不作废，所以每次进来调它是安全的。
+	s.set_plan(AppState.plan)
 	_ai_panel.bind(s)
 
 
@@ -459,7 +440,7 @@ func _enter_ai() -> void:
 func _enter_replay() -> void:
 	if _replay == null:
 		return
-	_replay.bind(WorkbenchMode.CanvasSession.new(_canvas), snapshot_layout(_layout),
+	_replay.bind(WorkbenchMode.CanvasSession.new(_canvas), YardLayout.snapshot(_layout),
 		_latest_run_trace(), AppState.scheme_root)
 	_replay.set_active(true)
 
@@ -497,18 +478,6 @@ func _latest_run_trace() -> String:
 	return "" if best == "" else root.path_join(best).path_join("trace.json")
 
 
-## 布局的**快照**（不是那个活动对象）。
-##
-## 会话必须拿快照：模式一那个 `_layout` 是活的，用户在模式一拖一下台座，
-## 会话手里的布局就跟着变了。快照把"**这次生成依据的是哪一版场地**"钉死。
-## `to_dict()` 会主动丢弃派生量（tracks/movers/pools），所以要补跑一次生成器。
-static func snapshot_layout(src: YardLayout) -> YardLayout:
-	if src == null:
-		return null
-	var l := YardLayout.from_dict(src.to_dict())
-	GeneratorUtil.ensure_derived(l)
-	return l
-
 
 ## 建会话。**懒建一次，之后跨模式活着**。
 ## 拿不到客户端时返回 null —— 界面据此显示"为什么不能发"（原因由 `KeyStore` 给）。
@@ -528,7 +497,7 @@ func _ensure_session() -> GenerateSession:
 		push_error("_ensure_session()：当前没有项目，AI 会话无处落盘（project_root 是空的）")
 		return null
 	var root := AppState.scheme_root
-	_gen = GenerateSession.new(_layout, PromptBuilder.layout_constraints(_layout, _plan), client, {
+	_gen = GenerateSession.new(_layout, PromptBuilder.layout_constraints(_layout, AppState.plan), client, {
 		"python_path": KeyStore.python_path,
 		"repo_root": Paths.repo_root(),
 		"staging_dir": Paths.stage_dir(root),
@@ -537,7 +506,7 @@ func _ensure_session() -> GenerateSession:
 		"project_name": AppState.scheme_name,
 		# 制梁计划**属于项目**，不属于这个方案（2026-09-21）——
 		# 会话要拿它去生成 `demand.toml`（从前是 `ConfigFallback` 从 layout 里抠的）。
-		"plan": _plan,
+		"plan": AppState.plan,
 		"layout_path": Paths.layout_file(root),
 		"max_tokens": KeyStore.effective_max_tokens(),
 		"effort": KeyStore.effort,
@@ -554,8 +523,8 @@ func _apply_mode() -> void:
 	var editing := _mode == WorkbenchMode.M.EDIT
 	for c in _edit_only:
 		c.visible = editing
-	if _right_tabs != null:
-		_right_tabs.visible = _mode != WorkbenchMode.M.AI
+	if _right_panel != null:
+		_right_panel.visible = _mode != WorkbenchMode.M.AI
 	if _ai_panel != null:
 		_ai_panel.visible = _mode == WorkbenchMode.M.AI
 	if _mode == WorkbenchMode.M.AI:
@@ -688,7 +657,7 @@ func _refresh_scenario_label() -> void:
 	# `_layout.stations` —— 实测**当场报错**，而且是每次从选择页启动都报。
 	var counts := "0 站 · 0 梁"
 	if _layout != null:
-		counts = "%d 站 · %d 梁" % [_layout.stations.size(), _count_beams()]
+		counts = "%d 站 · %d 梁" % [_layout.stations.size(), AppState.plan.beam_count()]
 	# **"还没有项目"这条要常驻。** 用户点了「建项目」又取消时，唯一还站得住的提示
 	# 就是这一句 —— 靠一条会消失的 toast 说"没建成"是不够的。
 	#
@@ -722,7 +691,7 @@ func _refresh_scenario_label() -> void:
 func _fingerprint() -> String:
 	if _layout == null:
 		return ""
-	return JSON.stringify(_layout.to_dict()) + "|" + JSON.stringify(_plan.to_dict())
+	return JSON.stringify(_layout.to_dict()) + "|" + JSON.stringify(AppState.plan.to_dict())
 
 
 ## 有没有未保存的改动。**算出来的**，不是记出来的 —— 见 `_saved_fingerprint` 的注释。
@@ -999,14 +968,8 @@ func _bind_ui() -> void:
 	var prop_hint := %PropHint as Label
 	prop_hint.add_theme_color_override("font_color", UiStyle.MUTED)
 	prop_hint.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
-	(%AddDemandBtn as Button).pressed.connect(_on_add_demand)
 	# 架梁节奏：**改完当场落盘**（跟增删需求行一个道理 —— 一个动作一个结果，
 	# 等轮询的话手快连改两下中间那一下会丢）
-	_rhythm_start.value_changed.connect(_on_rhythm_changed)
-	_rhythm_per_day.value_changed.connect(_on_rhythm_changed)
-	_rhythm_note.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	_rhythm_note.add_theme_color_override("font_color", UiStyle.MUTED)
-	_brief_edit.text_changed.connect(_on_brief_changed)
 
 	# ── 模式三：底部的回放时间轴 ──────────────────────────────────────
 	# 面板管"看什么"，时间轴管"看到哪一刻"，两者的生命周期不一样 —— 所以它是
@@ -1015,6 +978,13 @@ func _bind_ui() -> void:
 	# 从前这里是把 `replay_panel.gd` 现造的时间轴**抢过来挂上**再 `_anchor_rect()`。
 	# 现在不用了：节点本来就在正确的父节点下、锚点也写好了，这里只剩"把句柄给它"。
 	_replay.attach_timeline(%ReplayTimeline)
+
+	# ── 模式二那块面板的**两个出口** ────────────────────────────────────
+	# 需求/参数改完要落盘、要刷顶栏里那个梁数；工艺说明改完要写进 `_layout`。
+	# 两件事都只有**工作台**做得了（项目在哪、指纹怎么算、那份布局归谁），
+	# 所以面板只发信号，不自己动手。
+	_ai_panel.plan_edited.connect(_on_plan_edited)
+	_ai_panel.brief_changed.connect(_on_brief_edited)
 	# 对比表里「用这份布局继续」→ **工作台去换**（换布局要动指纹与自动保存，
 	# 那是本文件的知识，不是回放面板的）。
 	_replay.restore_layout_requested.connect(_restore_layout_from_run)
@@ -1037,7 +1007,7 @@ func _sync_panel_tops() -> void:
 	if _top_bar == null:
 		return
 	var h := _top_bar.size.y
-	for p in [_left_panel, _right_tabs, _ai_panel]:
+	for p in [_left_panel, _right_panel, _ai_panel]:
 		if p != null:
 			(p as Control).offset_top = h
 	# 模式切换条是 `TOP_WIDE`（**上下锚点都在顶边**）—— 它的高度由两个 offset
@@ -1329,8 +1299,6 @@ func _refresh_from_layout() -> void:
 	_canvas.set_layout(_layout)
 	_rebuild_rail_nodes()
 	_rebuild_station_nodes()
-	_rebuild_demand_ui()
-	_brief_edit.text = _layout.process_brief
 	_update_empty_hint()
 	# **模式按钮的可用性依赖布局**（空场地进不了模式二），所以布局一变就得重算按钮。
 	# 不挂在这里的话：新建/载入之后按钮还是老样子 —— 该亮的灰着、该灰的亮着。
@@ -1373,177 +1341,6 @@ func _rebuild_station_nodes() -> void:
 		node.setup(sd, _layout.scale_m_per_px)
 		_stations_layer.add_child(node)
 	_sync_selection_visuals()   # 选中集存的是模型对象，所以重建节点后选中不丢
-
-
-## 需求行的列宽。**从表头那 6 个 Label 上读** —— 表头在 `Workbench.tscn` 里，
-## 所以"想调列宽就拖表头"这件事成立，而代码这边**不会另抄一份宽度**（抄了就会漂）。
-## 表头不在了就退回一套默认值（那是"有人把 .tscn 改坏了"，不是正常运行路径）。
-func _demand_col_widths() -> PackedFloat32Array:
-	var out := PackedFloat32Array()
-	if _demand_head != null and _demand_head.get_child_count() == DEMAND_COLS:
-		for c in _demand_head.get_children():
-			out.append((c as Control).custom_minimum_size.x)
-	if out.size() != DEMAND_COLS:
-		out = PackedFloat32Array([56.0, 78.0, 70.0, 70.0, 70.0, 30.0])
-	return out
-
-
-## 重建需求行。
-##
-## ## 这一栏**属于项目，不属于方案**（2026-09-21）
-##
-## 制梁计划是**工程**的属性 —— 换个布置不该换需求，而且两个布置方案要在同一份需求下
-## 比才有意义。所以它读写的是 `_plan`（`<项目>/demand.json`），**不是** `_layout`。
-##
-## ## 三块"看得见"的东西（都是用户当场指出来的）
-##
-## 从前这里只有 5 个**没有表头**的裸数字框、空场地时整块空白、默认还停在「属性」页签 ——
-## 用户的原话是"当前界面中没有任何能够输入需求的地方"。控件在，但**够不着、看不懂**，
-## 那跟没有是一个效果。所以：表头 + 空态提示 + 没有项目时说清为什么。
-func _rebuild_demand_ui() -> void:
-	for c in _demand_box.get_children():
-		c.queue_free()
-	_demand_box.get_children().clear()
-
-	var has_project := Paths.is_project(AppState.project_dir)
-	var n := _plan.rows.size()
-
-	_demand_head.visible = has_project and n > 0
-	_demand_empty.visible = has_project and n == 0
-	_demand_note.visible = not has_project
-	_add_demand_btn.disabled = not has_project
-	_demand_title.visible = true
-
-	# 架梁节奏：**跟着需求一起灰**（同一份计划、同一个前提）
-	_rhythm_title.visible = has_project
-	_rhythm_row.visible = has_project
-	_rhythm_note.visible = has_project
-	_rhythm_start.editable = has_project
-	_rhythm_per_day.editable = has_project
-	if has_project:
-		_sync_rhythm_ui()
-	# 页签标题也说明归属 —— 用户在一堆"方案1/方案2"之间不该猜这份需求是谁的
-	_demand_title.text = "制梁计划（属于项目，所有方案共用一份）" if has_project \
-		else "制梁计划"
-
-	if not has_project:
-		return
-	var w := _demand_col_widths()
-	for i in n:
-		var dr := _plan.rows[i] as DemandRow
-		var row := HBoxContainer.new()
-		row.add_theme_constant_override("separation", 4)
-
-		var type_edit := LineEdit.new()
-		type_edit.text = dr.beam_type
-		type_edit.custom_minimum_size = Vector2(w[0], 0)
-		type_edit.tooltip_text = "梁型。**必须与 process.toml 里的 [[routes.梁型]] 对应**"
-		type_edit.text_changed.connect(func(t): dr.beam_type = t)
-		row.add_child(type_edit)
-
-		# **「数量」这一格是"数字或梁号"**，跟 `demand.toml` 自己的语义一致：
-		#     `# 要逐片单独指定：把 qty 换成 beam_id 即可（优先级高于批量编号）`
-		# 所以它**不是两列** —— 那是把配置里的一句话拆成两半，还得让人自己保证"只填一个"。
-		# 填数字 = 这一批几片；填名字 = 单独一片、用这个名字。
-		# 用 `LineEdit` 而不是 `SpinBox`：梁号是文本，`SpinBox` 表达不了。
-		var qty := LineEdit.new()
-		qty.text = dr.beam_id if dr.beam_id != "" else str(dr.qty)
-		qty.custom_minimum_size = Vector2(w[1], 0)
-		qty.tooltip_text = "填数字 = 这一批几片；填梁号（如 B32-007）= 单独一片、用这个名字"
-		qty.text_changed.connect(func(t): _apply_qty_cell(dr, t))
-		row.add_child(qty)
-
-		var rel := SpinBox.new()
-		rel.min_value = 0
-		rel.max_value = 5000
-		rel.value = dr.release_time
-		rel.custom_minimum_size = Vector2(w[2], 0)
-		rel.tooltip_text = "最早可开工时刻(h)。0 = 一开始就全力生产"
-		rel.value_changed.connect(func(v): dr.release_time = float(v))
-		row.add_child(rel)
-
-		var inst := SpinBox.new()
-		inst.min_value = -1
-		inst.max_value = 5000
-		inst.value = dr.install_h
-		inst.custom_minimum_size = Vector2(w[3], 0)
-		inst.tooltip_text = "架梁/放行时刻(h)；-1 = 不指定（移梁后立即放行）"
-		inst.value_changed.connect(func(v): dr.install_h = float(v))
-		row.add_child(inst)
-
-		var due := SpinBox.new()
-		due.min_value = -1
-		due.max_value = 5000
-		due.value = dr.due_h
-		due.custom_minimum_size = Vector2(w[4], 0)
-		due.tooltip_text = "工期截止(h)；-1 = 不考核"
-		due.value_changed.connect(func(v): dr.due_h = float(v))
-		row.add_child(due)
-
-		var rm := Button.new()
-		rm.text = "✕"
-		rm.custom_minimum_size = Vector2(w[5], 0)
-		rm.tooltip_text = "删掉这一行"
-		rm.pressed.connect(_remove_demand.bind(i))
-		row.add_child(rm)
-
-		_demand_box.add_child(row)
-
-
-## 总片数 —— 顶栏那句"几梁"就是它。**数的是项目的计划**，不是某个方案的布局。
-func _count_beams() -> int:
-	return _plan.beam_count()
-
-
-## 把架梁节奏摆上控件 + 说清"现在这份节奏有没有生效"。
-##
-## **"只填了一个"是这里最要紧的一句话**：引擎那边要求 `start_h` 与 `per_day` 成对，
-## 而界面上两个都是 -1 起步 —— 用户很容易只填一个，然后以为排产按它走了。
-## 所以下面那句 `RhythmNote` 直接说结论，而不是让他去猜。
-func _sync_rhythm_ui() -> void:
-	_rhythm_start.set_value_no_signal(_plan.install_start)
-	_rhythm_per_day.set_value_no_signal(_plan.install_per_day)
-	if _plan.has_rhythm():
-		_rhythm_note.text = "✔ 已生效：自 %.0f h 起、每天 %.2f 片" % [
-			_plan.install_start, _plan.install_per_day]
-	elif _plan.install_start >= 0.0 or _plan.install_per_day > 0.0:
-		# 只填了一个 —— **明说它不生效**（引擎那边要成对）
-		_rhythm_note.text = "⚠ 两个都要填才生效（现在填了一个）。"
-	else:
-		_rhythm_note.text = "没设 = 不考核架梁：逐片没填「架梁h」的行移梁后立即放行。"
-
-
-func _on_rhythm_changed(_v: float = 0.0) -> void:
-	_plan.install_start = _rhythm_start.value
-	_plan.install_per_day = _rhythm_per_day.value
-	_auto_err = _write_now()
-	_sync_rhythm_ui()
-
-
-## 解析「数量/梁号」那一格。
-##
-## **全是数字 = 批量**（`qty`，`beam_id` 清空）；
-## **其它 = 单片**（`beam_id` = 那个名字，`qty` 归 1）。
-##
-## 这条规则不是这里发明的 —— `config/demand.toml` 的注释就是这么写的
-## （"要逐片单独指定：把 qty 换成 beam_id"），`DemandRow.to_dict()` 也是这么写的
-## （`beam_id` 非空才写出那个键）。界面照抄它，是为了**别让人在两处学到两种规矩**。
-##
-## ⚠ 空串按**批量 1 片**处理（不是"删掉这行"）—— 用户把格子清空多半是在改写，
-## 而"清空 = 整行消失"这种事**不报错**，只会让人以为手滑丢了数据。
-func _apply_qty_cell(dr: DemandRow, raw: String) -> void:
-	var t := raw.strip_edges()
-	if t != "" and t.is_valid_int():
-		dr.qty = maxi(1, int(t))
-		dr.beam_id = ""
-	elif t != "":
-		dr.beam_id = t
-		dr.qty = 1
-	else:
-		dr.qty = 1
-		dr.beam_id = ""
-	_auto_err = _write_now()
-	_refresh_scenario_label()
 
 
 func _place_template(t: Dictionary, world_pos: Vector2) -> void:
@@ -2418,7 +2215,7 @@ func _open_project(project: String, scheme: String) -> void:
 ## **文件在、但读不出来**（版本认不出 / 坏了）是另一回事 —— 见 `_open_project()` 那条注释。
 func _load_plan(project: String) -> bool:
 	if project == "" or not Paths.is_project(project):
-		_plan = DemandPlan.new()
+		AppState.plan = DemandPlan.new()
 		return true
 	var p := DemandPlan.load_file(Paths.demand_file(project))
 	if p == null:
@@ -2426,7 +2223,7 @@ func _load_plan(project: String) -> bool:
 			% Paths.demand_file(project)
 			+ "**没有打开这个项目** —— 打开会让自动保存拿一份空计划把它覆盖掉。")
 		return false
-	_plan = p
+	AppState.plan = p
 	return true
 
 
@@ -2442,7 +2239,7 @@ func _offer_adopt_legacy_demand() -> void:
 		return
 	if not Paths.is_project(AppState.project_dir):
 		return
-	if not _plan.is_empty():
+	if not AppState.plan.is_empty():
 		# 项目里已经有计划了 —— **不动**，只如实说一声（两份需求必漂，所以不合并）
 		_show_toast("这份布局里带着 %d 行旧位置的需求，而项目里已经有一份计划了"
 			% _layout.legacy_demand.size() + " —— **没有动**（需求以项目那份为准）。")
@@ -2450,9 +2247,8 @@ func _offer_adopt_legacy_demand() -> void:
 	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
 	add_child(d)
 	d.confirmed.connect(func() -> void:
-		_plan.rows.assign(_layout.legacy_demand)
+		AppState.plan.rows.assign(_layout.legacy_demand)
 		_auto_err = _write_now()
-		_rebuild_demand_ui()
 		_refresh_scenario_label()
 		d.queue_free())
 	d.canceled.connect(d.queue_free)
@@ -2587,7 +2383,7 @@ func _write_now() -> String:
 		return "布局写盘失败（%d）" % err
 	# 计划：**先写布局再写计划**。反过来的话，布局写失败时计划已经落地了 ——
 	# 而"需求变了、布局没变"这种半截状态没有任何提示。
-	var perr := _plan.save_file(Paths.demand_file(AppState.project_dir))
+	var perr := AppState.plan.save_file(Paths.demand_file(AppState.project_dir))
 	if perr != OK:
 		return "制梁计划写盘失败（%d）" % perr
 	# 写成功 = 这一刻起"没有未保存改动"（指纹基线跟着往前走）
@@ -2702,6 +2498,11 @@ func _on_new_empty() -> void:
 func _do_new_empty() -> void:
 	AppState.project_dir = ""
 	AppState.project_name = ""
+	# **项目级的三样一起松开**（名字、根、制梁计划）。漏掉计划的话，顶栏会拿
+	# **上一个项目的**梁数去配这一块空画布 ——「还没有项目（0 站 · 30 梁）」，
+	# 而 30 是刚才那个工程的。制梁计划 2026-09-21 才搬到 `AppState`，
+	# 这条当时没跟上（搬的时候它还是工作台自己的字段，跟着空画布一起被换掉了）。
+	AppState.plan = DemandPlan.new()
 	_apply_scheme("")
 	_apply_layout(_make_empty_layout(), "")
 	_show_toast("新建了空项目 —— 从左边的资源模板拖一个开始。")
@@ -3644,39 +3445,31 @@ func _sync_inspector_live() -> void:
 
 
 # ---------------------------------------------------------------------------
-# 需求/工艺
+# 模式二那块的出口（制梁计划 / 工艺说明）
 # ---------------------------------------------------------------------------
 
-## 加一行需求。**写进项目的计划**（`_plan`），不是布局 —— 见 `_rebuild_demand_ui()`。
+
+## 面板改了制梁计划 → **就地落盘 + 刷顶栏**。
 ##
-## **当场落盘**，不等自动保存的轮询：加/删是"一个动作一个结果"，
-## 而轮询最长 0.5 秒 —— 用户手快连点两下删除，中间那一下要是没落盘，两次会合并成一次。
-func _on_add_demand() -> void:
-	var dr := DemandRow.new()
-	dr.beam_type = "B32"
-	dr.qty = 1
-	_plan.rows.append(dr)
-	_after_plan_edit()
-	_show_toast("已加了一行需求 —— 上表里改它。")
-
-
-func _remove_demand(idx: int) -> void:
-	if idx >= 0 and idx < _plan.rows.size():
-		_plan.rows.remove_at(idx)
-		_after_plan_edit()
-
-
-## 计划被改过之后的收尾：刷界面 + 刷顶栏（片数变了）+ **当场写盘**。
-func _after_plan_edit() -> void:
+## 不等自动保存的轮询：加/删行是"一个动作一个结果"，而轮询最长 0.5 秒 ——
+## 手快连点两下删除，中间那一下要是没落盘，两次会合并成一次。
+func _on_plan_edited() -> void:
 	_auto_err = _write_now()
-	_rebuild_demand_ui()
 	_refresh_scenario_label()
 
 
-func _on_brief_changed() -> void:
-	if not _ui_building:
-		_layout.process_brief = _brief_edit.text
-
+## 面板改了工艺说明 → 写进 `_layout`（**这才是那份布局的持有者**），
+## 然后**立刻推一份新快照给会话** —— 那段说明是喂 AI 第一轮的，不推的话
+## 用户改完再发一轮，模型看到的还是旧的。
+func _on_brief_edited(text: String) -> void:
+	if _layout.process_brief == text:
+		return
+	_layout.process_brief = text
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	if _gen != null:
+		# `set_layout()` 自己比内容：真变了就作废试运行（原文改了 = 提示词变了），没变就早退
+		_gen.set_layout(YardLayout.snapshot(_layout))
 
 # ---------------------------------------------------------------------------
 # 导航

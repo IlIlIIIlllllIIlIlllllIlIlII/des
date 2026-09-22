@@ -79,7 +79,7 @@ func _check_plan_triggers_autosave() -> void:
 	await process_frame
 	_expect(not FileAccess.file_exists(Paths.demand_file(_project)),
 		"夹具前提：新项目还没有 demand.json")
-	_wb.call("_on_add_demand")
+	_add_demand()
 	_wb.call("_process", 0.6)
 	_expect(_disk_rows() == _mem_rows(),
 		"加了一行需求之后磁盘上该跟上：\n  磁盘 %s\n  内存 %s" % [str(_disk_rows()), str(_mem_rows())])
@@ -169,7 +169,7 @@ func _check_two_schemes_share_one_plan() -> void:
 	Paths.write_scheme(b, "乙")
 
 	_wb.call("_open_project", p, a)
-	_wb.call("_on_add_demand")
+	_add_demand()
 	_wb.call("_process", 0.6)
 	var after_a := _mem_rows()
 
@@ -232,11 +232,11 @@ func _check_beam_id_cell() -> void:
 	var plan := DemandPlan.adopt_legacy(layout)
 	var dr := plan.rows[0] as DemandRow
 
-	_wb.call("_apply_qty_cell", dr, "7")
+	_panel().call("_apply_qty_cell", dr, "7")
 	_expect(dr.qty == 7 and dr.beam_id == "",
 		"填数字 = 批量：qty=7 且 beam_id 清空，实得 qty=%d beam_id=「%s」" % [dr.qty, dr.beam_id])
 
-	_wb.call("_apply_qty_cell", dr, "B32-007")
+	_panel().call("_apply_qty_cell", dr, "B32-007")
 	_expect(dr.beam_id == "B32-007" and dr.qty == 1,
 		"填梁号 = 单片：beam_id 设上、qty 归 1，实得 qty=%d beam_id=「%s」" % [dr.qty, dr.beam_id])
 
@@ -244,13 +244,13 @@ func _check_beam_id_cell() -> void:
 	var txt := _demand_toml(layout, plan)
 	_expect(txt.contains("beam_id = 'B32-007'"),
 		"梁号该写进 `demand.toml`，实得：\n%s" % txt)
-	_wb.call("_apply_qty_cell", dr, "3")
+	_panel().call("_apply_qty_cell", dr, "3")
 	_expect(_demand_toml(layout, plan).contains("qty = 3"),
 		"改回数字之后该写 `qty`（批量编号）")
 
 	# 反向对照：**清空 ≠ 删行** —— 清空按"批量 1 片"处理（这行还在）
 	var n_before := plan.rows.size()
-	_wb.call("_apply_qty_cell", dr, "   ")
+	_panel().call("_apply_qty_cell", dr, "   ")
 	_expect(dr.qty == 1 and dr.beam_id == "",
 		"清空格子该按「批量 1 片」处理，实得 qty=%d beam_id=「%s」" % [dr.qty, dr.beam_id])
 	_expect(plan.rows.size() == n_before,
@@ -276,8 +276,12 @@ func _has_install_section(toml: String) -> bool:
 
 # ------------------------------------------------------------------ 小工具
 
+func _panel() -> Node:
+	return _wb.get("_ai_panel")
+
+
 func _plan_rows() -> Array:
-	return (_wb.get("_plan") as DemandPlan).rows
+	return (_app.plan as DemandPlan).rows
 
 
 func _mem_rows() -> PackedStringArray:
@@ -319,6 +323,18 @@ func _wipe(dir: String) -> void:
 	for f in d.get_files():
 		DirAccess.remove_absolute(dir.path_join(str(f)))
 	DirAccess.remove_absolute(dir)
+
+
+## 加一行需求 —— **走面板**（2026-09-22 起它搬进 `AiPanel` 了）。
+##
+## ⚠ **先确认面板在**：它不在的话 `call()` 只会打一句错就返回 null，
+## 而下面那些断言会**安静地全过**（"空 == 空"）。这条测试自己就变成假绿灯 —— 实测踩过。
+func _add_demand() -> void:
+	var ap: Node = _wb.get("_ai_panel")
+	if ap == null:
+		_fails.append("**拿不到 AiPanel** —— 下面的断言都会失去意义")
+		return
+	ap.call("_on_add_demand")
 
 
 func _expect(cond: bool, msg: String) -> void:

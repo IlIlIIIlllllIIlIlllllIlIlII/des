@@ -41,11 +41,10 @@ func _initialize() -> void:
 	_wb.call("_apply_layout", LayoutIO.load(FIXTURE), "")
 	await _shot("编辑")
 
-	for m in [WorkbenchMode.M.AI, WorkbenchMode.M.REPLAY]:
-		if bool(_wb.call("set_mode", m)):
-			await _shot(WorkbenchMode.name_of(m))
-		else:
-			printerr("跳过 %s：现在进不去" % WorkbenchMode.name_of(m))
+	if bool(_wb.call("set_mode", WorkbenchMode.M.REPLAY)):
+		await _shot(WorkbenchMode.name_of(WorkbenchMode.M.REPLAY))
+	else:
+		printerr("跳过 施工回放：现在进不去")
 
 	# 设置对话框 —— 它也是**自己排的版面**（12 个控件），所以同样要看一眼
 	#（2026-09-21 从代码搭的搬成 `SettingsDialog.tscn`）。
@@ -61,13 +60,17 @@ func _initialize() -> void:
 	var dlg: Window = _wb.get("_settings")
 	if dlg != null and dlg.visible:
 		dlg.hide()
-	var tabs: TabContainer = _wb.get("_right_tabs")
-	if tabs != null:
-		tabs.current_tab = 1
-		await _shot("需求空态")
-		_wb.call("_on_add_demand")
-		_wb.call("_on_add_demand")
-		await _shot("需求有内容")
+	# 制梁计划现在在**模式三那块面板**上（2026-09-22 从模式一的页签搬过去的）。
+	var ap: Node = _wb.get("_ai_panel")
+	if ap != null and bool(_wb.call("set_mode", WorkbenchMode.M.AI)):
+		await _shot("工艺配置")
+		ap.call("_on_add_demand")
+		ap.call("_on_add_demand")
+		await _shot("制梁计划")
+		# 收起来看下面那块「方案参数」—— 折叠的意义正是"不改的时候不占地方"
+		(ap.get("_plan_toggle") as Button).button_pressed = false
+		ap.call("_apply_plan_collapse")
+		await _shot("方案参数")
 
 	# 「方案对比」——**跨方案**的那张表。它要"项目里跑过几次"才有内容，
 	# 而截图脚本不真跑仿真，所以在这里造两次像样的 run。

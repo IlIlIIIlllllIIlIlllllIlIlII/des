@@ -73,6 +73,192 @@ layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 8
 
+[node name="HeadBrief" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "工艺说明（喂给 AI 的第一轮描述）"
+
+[node name="BriefEdit" type="TextEdit" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 72)
+layout_mode = 2
+
+[node name="PlanToggle" type="Button" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+button_pressed = true
+text = "制梁计划"
+alignment = 0
+
+[node name="PlanBody" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PlanNote" type="Label" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "还没有项目 —— 制梁计划是项目的属性，先建一个项目再写。"
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="PlanHead" type="HBoxContainer" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="HBeam" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(50, 0)
+layout_mode = 2
+text = "梁型"
+
+[node name="HQty" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+text = "数量/梁号"
+tooltip_text = "填数字 = 这一批几片；填梁号（如 B32-007）= 单独一片、用这个名字"
+
+[node name="HRelease" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(62, 0)
+layout_mode = 2
+text = "放行h"
+
+[node name="HInstall" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(62, 0)
+layout_mode = 2
+text = "架梁h"
+
+[node name="HDue" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(62, 0)
+layout_mode = 2
+text = "截止h"
+
+[node name="HDel" type="Label" parent="Root/Scroll/Col/PlanBody/PlanHead"]
+custom_minimum_size = Vector2(24, 0)
+layout_mode = 2
+
+[node name="PlanEmpty" type="Label" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+text = "还没有需求行 —— 点下面的「＋ 添加需求行」开始。"
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="PlanBox" type="VBoxContainer" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="AddDemandBtn" type="Button" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "＋ 添加需求行"
+
+[node name="RhythmTitle" type="Label" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "架梁节奏（逐片没填「架梁h」的行交给它排）"
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="RhythmRow" type="HBoxContainer" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="RhythmStartLabel" type="Label" parent="Root/Scroll/Col/PlanBody/RhythmRow"]
+custom_minimum_size = Vector2(46, 0)
+layout_mode = 2
+text = "开工h"
+
+[node name="RhythmStartSpin" type="SpinBox" parent="Root/Scroll/Col/PlanBody/RhythmRow"]
+unique_name_in_owner = true
+layout_mode = 2
+min_value = -1.0
+max_value = 100000.0
+step = 24.0
+value = -1.0
+tooltip_text = "架梁从第几小时开始；-1 = 不按节奏排（只认每行自己的「架梁h」）"
+
+[node name="RhythmPerDayLabel" type="Label" parent="Root/Scroll/Col/PlanBody/RhythmRow"]
+custom_minimum_size = Vector2(52, 0)
+layout_mode = 2
+text = "每天片"
+
+[node name="RhythmPerDaySpin" type="SpinBox" parent="Root/Scroll/Col/PlanBody/RhythmRow"]
+unique_name_in_owner = true
+layout_mode = 2
+min_value = -1.0
+max_value = 100.0
+step = 0.5
+value = -1.0
+tooltip_text = "每天架几片；**两个都要给**（只给一个没用，引擎那边也要求成对）"
+
+[node name="RhythmNote" type="Label" parent="Root/Scroll/Col/PlanBody"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="HeadOverrides" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "方案参数（只影响这一个方案）"
+
+[node name="OvCompletionRow" type="HBoxContainer" parent="Root/Scroll/Col"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="OvCompletionLabel" type="Label" parent="Root/Scroll/Col/OvCompletionRow"]
+custom_minimum_size = Vector2(88, 0)
+layout_mode = 2
+text = "完工口径"
+
+[node name="CompletionOpt" type="OptionButton" parent="Root/Scroll/Col/OvCompletionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="OvDispatchRow" type="HBoxContainer" parent="Root/Scroll/Col"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="OvDispatchLabel" type="Label" parent="Root/Scroll/Col/OvDispatchRow"]
+custom_minimum_size = Vector2(88, 0)
+layout_mode = 2
+text = "派工规则"
+
+[node name="DispatchOpt" type="OptionButton" parent="Root/Scroll/Col/OvDispatchRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="OvRelTitle" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "设备故障（不配 = 都认为不出故障）"
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="RelBox" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="AddRelBtn" type="Button" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "＋ 加一台设备"
+
+[node name="OvNote" type="Label" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
 [node name="HeadRounds" type="Label" parent="Root/Scroll/Col"]
 unique_name_in_owner = true
 layout_mode = 2
