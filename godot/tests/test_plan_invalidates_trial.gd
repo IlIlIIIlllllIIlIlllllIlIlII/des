@@ -50,6 +50,7 @@ func _initialize() -> void:
 
 	await _check_plan_change_invalidates()
 	await _check_layout_change_invalidates()
+	await _check_in_mode_edit_invalidates()
 	await _check_no_change_does_not_invalidate()
 	await _check_blank_plan_is_released()
 
@@ -150,6 +151,63 @@ func _check_layout_change_invalidates() -> void:
 	_expect(not bool(s.trial["ok"]),
 		"**改了场地之后，试运行成绩必须作废** —— 不作废的话会写出一份 tested:true、"
 		+ "makespan 却来自另一份场地的配置")
+	_wb.call("set_mode", WorkbenchMode.M.EDIT)
+	await process_frame
+
+
+## ①c ★ **在模式二里**改需求 —— 不切模式，同样必须作废（2026-09-22 补）。
+##
+## ① 验的是"切回模式一改完、再进模式二"那条路。而需求表 2026-09-22 搬进 `AiPanel`
+## 之后，**它就摆在「试运行」按钮旁边** —— 改完就地按下去，会话手里还是旧计划：
+##
+##   · 跑的是**旧需求**；而 `trial["ok"]` 还挂着 true → 落盘不弹"没验过"；
+##   · 写出的配置按旧需求、`<项目>/demand.json` 按新需求 —— **两处不一致，且不报错**。
+##
+## 根因：`set_plan()` 当时全仓库**只有一个调用点**（`_enter_ai()`），只堵了"切模式"那条路。
+## 对照它的兄弟 `_on_brief_edited()` —— 那里做对了（改完立刻 `_gen.set_layout(...)`）。
+func _check_in_mode_edit_invalidates() -> void:
+	await _make_session()
+	var ap: Node = _wb.get("_ai_panel")
+	# ⚠ **先确认人和物在场** —— 少了这条，下面每个 `call()` 都只打一句错就返回 null，
+	# 断言会安静地全过（这个仓里踩过两次了）。
+	_expect(ap != null, "**拿不到 AiPanel** —— 下面的断言都会失去意义")
+	if ap == null:
+		return
+	_expect(bool(_wb.call("set_mode", WorkbenchMode.M.AI)), "该能进模式二")
+	await process_frame
+	var s: GenerateSession = _wb.get("_gen")
+	if s == null:
+		_fails.append("拿不到会话，模式二内那一半没验到")
+		return
+	var n0 := s.plan.rows.size()
+
+	# 先把 qty 从 1 改成 3（这一步会作废成绩，随它），给反向对照备一个"原值"。
+	var dr := _app.plan.rows[0] as DemandRow
+	ap.call("_apply_qty_cell", dr, "3")
+	await process_frame
+
+	# 摆出"跑通过了"
+	s.trial["ran"] = true
+	s.trial["ok"] = true
+	s.state = GenerateSession.S_PASSED
+
+	# **反向对照先做**：**原值重填一遍** → 不许白作废。
+	# 它验的是 `set_plan()` 那句"内容没变就早退" —— 没了它，用户每敲一次格子都清一次成绩，
+	# 那比这个 bug 还烦人（跑一次要等几十秒仿真）。
+	ap.call("_apply_qty_cell", dr, "3")
+	await process_frame
+	_expect(bool(s.trial["ok"]),
+		"**原值重填一遍不该把成绩作废** —— 否则每敲一次格子都白跑一次试运行")
+
+	# **不切模式**，就地加一行
+	_add_demand()
+	await process_frame
+	_expect(s.plan.rows.size() == n0 + 1,
+		"**在模式二里改需求，会话手里的计划也得跟着换**（%d → %d），实得 %d"
+			% [n0, n0 + 1, s.plan.rows.size()])
+	_expect(not bool(s.trial["ok"]),
+		"**模式二里改完需求就地试运行，跑的必须是新需求** —— 成绩不作废的话，"
+		+ "落盘的配置按旧需求、demand.json 按新需求，**两处不一致而且不报错**")
 	_wb.call("set_mode", WorkbenchMode.M.EDIT)
 	await process_frame
 
