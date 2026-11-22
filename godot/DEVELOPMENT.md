@@ -3,6 +3,7 @@
 > 本文件是 `des/godot/` Godot 前端的**开发蓝本与活文档**：实现按里程碑推进，本文件随实现同步更新。
 > 后端为同仓库 `E:\WorkingProject\des` 的 Python（SimPy）离散事件仿真包 `beamyard`。
 > 文档中标注【权威】的引用以后端源码为准，实现时以代码为准、本文为速查。
+> 方案类文档（`PLAN_ui` / `PLAN_m3` / `PLAN_project`）见 **`PLANS.md`**；待办、定案与变更记录见 **`TODO.md`**。
 
 ---
 
