@@ -103,9 +103,9 @@
   - 施工回放 → 同上，`set_mode(WorkbenchMode.M.REPLAY)`
   - 设置 → `scenes/workbench/SettingsDialog.tscn`（**模态弹窗，不是第四个模式**）
 - 跨场景共享状态放 Autoload：
-  - `AppState`（当前 `YardLayout`、最近配置目录、最近 trace 路径、模式切换请求）
-  - `KeyStore`（`user://settings.cfg`：API key / 模型 / python 路径 / open_console）
-  - `Jobs`（后台 OS.execute 任务轮询，发射 `job_finished(job)` 信号）
+  - `AppState`（当前布局、项目/方案根、制梁计划、模式切换请求）
+  - `KeyStore`（`user://settings.cfg`：API key / 模型 / python 路径 / 代理 / open_console）
+  - 后台任务（`ChatJob` / `RunJob`）**不走 autoload**：由 `GenerateSession.tick()` 每帧轮询；`Jobs` 单例已于 2026-11 清理删除。
 
 ### 2.3 目录结构（目标态）
 
@@ -139,7 +139,7 @@ godot/
                chain_assembly.gd section_gate.gd chain_digest.gd provider_presets.gd…
     net/       chat_job.gd
     sim/       paths.gd parse_gate.gd run_job.gd
-    util/      generator_util.gd ui_style.gd input_registry.gd misc.gd
+    util/      generator_util.gd ui_style.gd input_registry.gd msdf_font.gd
   resources/
     docs/      config_schema.md      # 蒸馏后的配置 schema（AI system prompt）
     themes/    app_theme.tres        # SystemFont("Microsoft YaHei")

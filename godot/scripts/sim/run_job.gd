@@ -2,7 +2,7 @@ class_name RunJob
 extends RefCounted
 ## 在**独立线程**里跑一条外部命令（这里是 `python ...`），把退出码与输出带回来。
 ##
-## `OS.execute` 是**阻塞**的，必须在工作线程里跑（`Jobs` 每帧轮询 `is_done()`）。
+## `OS.execute` 是**阻塞**的，必须在工作线程里跑（调用方每帧轮询 `is_done()`）。
 ## 与 `ChatJob` 的区别是：**它杀不掉**。`OS.execute` 一旦开跑就没有打断的接口，
 ## 所以超时的处置不是"取消"，而是**"不等它了"**：
 ##   · 主线程按时报"超时"，界面该显示的就显示；
@@ -112,7 +112,7 @@ func result() -> Dictionary:
 	return r
 
 
-## `Jobs` 在发完 `job_finished` 后会调它。**超时且线程没回来时坚决不等** ——
+## 调用方读完结果后会调它。**超时且线程没回来时坚决不等** ——
 ## 见文件头：冻住整个程序比漏一个线程糟得多。
 func join() -> void:
 	if _thread == null or _joined:

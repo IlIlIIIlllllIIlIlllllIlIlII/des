@@ -170,7 +170,7 @@ move = { mover = 'g1', to = ['sto1','sto2','sto3','sto4'], from_bound = true, oc
   **要做**：把"班组/设备"这类**服务**和"工位/台座"这类**地点**在布局映射上分开
   （`trace_viewer.gd:_res_keys_for_type` 是唯一的映射点），服务一律进设备带；
   否则每加一个服务类资源就会有人想把它画到格位里。
-- **`_snap_y()` 已无调用点**（`layout_editor.gd`），是早期端头吸附的残留。
+- **`_snap_y()` 已无调用点**（`layout_editor.gd`），是早期端头吸附的残留。—— ✅ **2026-11 清理时已删除**（同一批还删掉了 `_mover_kind` / `_make_spin` / `_add_rail_station` / `_add_free` / `_template_label` / `_delete_station`）。
 - **headless 脚本解析失败会"挂死"而不是退出**（2026-09 实际踩到，烧掉几百秒 CPU）：
   `tests/gen_fallback.gd` 这类 `extends SceneTree` 的脚本靠 `_init()` 末尾的 `quit()` 退出；
   一旦它（或它依赖的脚本，如 `config_fallback.gd` → `generator_util.gd`）有**解析错误**，
@@ -2031,7 +2031,7 @@ _toast.text = msg                                        # 尺寸从没按文字
  · **`config/my_yard/` 没删**（原计划说"顺手删掉那个化石"）。
    实际它是一份**真的 8 站场地布局**（2 轨 + 8 站 + 一行需求，9月18 写的），不是空目录；
    未入库、删了不可逆 —— **留给用户定**。
- · `AppState.layout_path` 是死字段（全仓库只写不读）；`config/raceway_demo/layout.json`
+ · `AppState.layout_path` 是死字段（全仓库只写不读；**2026-11 已删除**）；`config/raceway_demo/layout.json`
    里那两处旧口径容量（§15 的遗留）—— 都与本次无关，未动。
 
 ---
@@ -2391,6 +2391,45 @@ beam_id, beam_type, qty, release_time, due_h[, install_h]
 6. **柱状卡与右栏的半高**：行多时靠卡片自己的 `▾` 折叠兜底；
    正解可能是"Top-N + 其余折叠"，但那会破坏与 `report.txt` 的逐行对齐。
 
-> **顺带记账：`tests/dump_replay_state.gd:32` 已经烂了** ——
+> **顺带记账：`tests/dump_replay_state.gd` 已经烂了** ——
 > 它 `load("res://scenes/viewer/TraceViewer.tscn")`，而那个目录第 4 批就并进工作台了。
-> **别拿它当验收工具**（本轮开始时差点用上）。
+> **2026-11 清理时已删除**（别找它；逐帧对照请改用工作台模式三）。
+
+---
+
+## 35. 2026-11-22 清理：死代码 / 死数据 / 两条历史红灯
+
+**用户诉求**：清理项目中废弃的代码和素材。
+
+### 删掉的死代码（git 可找回）
+
+| 文件/符号 | 原因 |
+|---|---|
+| `scripts/util/misc.gd`（`Misc`） | 全仓库零引用 |
+| `autoload/jobs.gd` + `project.godot` 的 autoload 行 | 生产代码零调用；`GenerateSession` 自己轮询 `ChatJob`/`RunJob` |
+| `tests/dump_replay_state.gd` | 指向已删除的 `TraceViewer.tscn`，早已不能跑 |
+| `_add_rail_station` / `_add_free` / `_make_spin` / `_snap_y` / `_template_label` / `_delete_station` | `workbench.gd` 里零调用点（旧界面构建/吸附残留） |
+| `_mover_kind` | `replay_panel.gd` 里零调用点 |
+| `AppState.layout_path` | 只写不读；`set_layout()` 不再收路径 |
+
+### 修掉的两条历史红灯（**先修，再暴露真 bug**）
+
+1. `test_m0_smoke.gd`：断言还在读 `YardLayout.demand` —— 改成"布局不再落盘 demand"。
+2. `test_scenario_params_ui.gd`：含 `await` 的函数没 `await` 调用，`_finish()` 先释放了工作台。
+   修完后测试才真正跑到后面两条断言，**当场抓出两个生产 bug**：
+   - `_read_reliability()` 找 `KeyOpt`（OptionButton），而 `_rel_row()` 画的是 Label
+     → 已配的键永远读不到，同一台设备能配两条；
+   - `_refresh_overrides()` 只改 tooltip、**没设 `disabled`** → 忙时下拉看着不灰。
+   两处已在 `ai_panel.gd` 修正，断言保留。
+
+### 清理的素材 / 数据（均不可恢复，用户逐项确认）
+
+- `results/`：35MB → 2MB，只保留 `raceway_demo`（测试夹具）与 `m3_prompt`/`m3_probe`（验证证据）；
+- `godot/shot_*.png` + `.import`（可由 `tests/shot_monitors.gd` 重新生成）；
+- 4 个孤儿 `.png.import`（源图早已删除）；
+- `config/my_yard/`（旧 schema 布局）、`projects/xxx/`（实验项目）；`projects/新梁场/` 保留；
+- 根目录 `report.txt`、`.pytest_cache/`、`__pycache__/`。
+
+### 验收
+
+`pytest 234 passed`；Godot **47/47 全绿**（清理前为 45/47）。

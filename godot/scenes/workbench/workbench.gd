@@ -715,33 +715,6 @@ func is_dirty() -> bool:
 	return _fingerprint() != _saved_fingerprint
 
 
-func _add_rail_station(l: YardLayout, id: String, type: String, rail: String,
-		off_m: float, label: String, params: Dictionary = {}) -> void:
-	var sd := StationDef.new()
-	sd.id = id
-	sd.type = type
-	sd.rail = rail
-	sd.offset_m = off_m
-	sd.label = label
-	var plan := _default_plan(type)
-	sd.plan_w_m = plan.x
-	sd.plan_d_m = plan.y
-	sd.params = params.duplicate(true)
-	l.stations.append(sd)
-
-
-func _add_free(l: YardLayout, id: String, type: String, pos: Vector2, label: String) -> void:
-	var sd := StationDef.new()
-	sd.id = id
-	sd.type = type
-	sd.pos_px = pos
-	sd.label = label
-	var plan := _default_plan(type)  # 自由资源也要默认平面尺寸（否则 1×1 极小）
-	sd.plan_w_m = plan.x
-	sd.plan_d_m = plan.y
-	l.stations.append(sd)
-
-
 ## 单线独占：一条正向轨道上 移动台座/模板 各限 1 个。
 ## 养护棚不计入 —— 返程线可以很长，串联多个养护棚是正常布置（靠"资源不可重叠"保证不叠）。
 func _check_rail_constraints() -> void:
@@ -1047,15 +1020,6 @@ func _make_button(text: String, cb: Callable) -> Button:
 	return b
 
 
-func _make_spin(min_v: float, max_v: float) -> SpinBox:
-	var s := SpinBox.new()
-	s.min_value = min_v
-	s.max_value = max_v
-	s.value = 1.0
-	s.custom_minimum_size = Vector2(58, 0)
-	return s
-
-
 var _rail_kind_idx := 0
 
 func _on_rail_kind_changed(idx: int) -> void:
@@ -1131,10 +1095,6 @@ func _finish_rail(world: Vector2) -> void:
 ## 直接复用生成器的判定，保证编辑器显示与生成配置一致。
 func _compute_guides() -> Dictionary:
 	return GeneratorUtil.rail_guides(_layout)
-
-
-func _snap_y(y: float, head: float, tail: float) -> float:
-	return head if absf(y - head) <= absf(y - tail) else tail
 
 
 ## 端点吸附到网格顶点（可取对齐；所有轨道类生效）
@@ -1280,10 +1240,6 @@ func _find_template(type_name: String) -> Dictionary:
 		if str(t["type"]) == type_name:
 			return t
 	return {}
-
-
-func _template_label(type_name: String) -> String:
-	return str(_find_template(type_name).get("label", type_name))
 
 
 ## 各资源的默认平面尺寸（宽×深，米）
@@ -1836,15 +1792,6 @@ func _select_rail(r: Dictionary) -> void:
 		_set_selection([], [r])
 
 
-func _delete_station(node: StationNode) -> void:
-	if node == null or not is_instance_valid(node) or node.def == null:
-		# 选中引用可能指向已释放节点（重建后）——安全清理
-		_select_station(null)
-		_rebuild_inspector()
-		return
-	_delete_station_def(node.def)
-
-
 ## 按 StationDef 删除（稳定对象，与节点生命周期解耦）。
 func _delete_station_def(sd: StationDef) -> void:
 	if sd == null:
@@ -1863,7 +1810,7 @@ func _delete_station_def(sd: StationDef) -> void:
 # ---------------------------------------------------------------------------
 
 func _process(_delta: float) -> void:
-	# 会话的推进**只在主循环里**：它不挂 `Jobs` autoload（那样 `--script` 的 headless
+	# 会话的推进**只在主循环里**：它不挂 autoload 轮询（那样 `--script` 的 headless
 	# 测试就驱动不了它），而是由调用方每帧 `tick()` —— 见 `generate_session.gd` 的头注释。
 	# **与模式无关**：正在飞的请求不该因为用户切回布局态就停住。
 	if _gen != null:
@@ -2478,7 +2425,7 @@ func _do_save(path: String) -> void:
 	_rebuild_tracks()
 	var err := LayoutIO.save(path, _layout)
 	if err == OK:
-		AppState.set_layout(_layout, path)
+		AppState.set_layout(_layout)
 		_show_toast("已导出到 %s\n（项目里那份照旧自动更新，这份只是一个副本）" % path)
 	else:
 		_show_toast("导出失败：%d" % err)
@@ -2491,10 +2438,12 @@ func _do_save(path: String) -> void:
 ## 而那种错**不报错**，只是让人不敢关窗口。
 ##
 ## ⚠ **调它之前必须先 `_apply_scheme()`** —— 见 `_apply_scheme()` 那条注释。
-func _apply_layout(l: YardLayout, path: String) -> void:
+## 第二参数已废弃（2026-11 清理）：过去会存进 `AppState.layout_path`，而它全仓库零读取。
+## 保留形参只是为了避免一次性改 14 处测试调用；**新代码不要再传**。
+func _apply_layout(l: YardLayout, _path: String) -> void:
 	_layout = l
 	_rebuild_tracks()
-	AppState.set_layout(_layout, path)
+	AppState.set_layout(_layout)
 	_refresh_from_layout()
 	_fit_view()   # 真实场地动辄几百米，载入后自适应视野，否则只看到一小块
 	_saved_fingerprint = _fingerprint()

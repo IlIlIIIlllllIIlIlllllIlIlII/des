@@ -117,8 +117,8 @@
   只有 `GeneratorUtil.build_tracks_from_rails()` 会写回（`generator_util.gd:141,150,495,547`）。
   编辑器今天没炸，是因为 `_do_load:1684` 恰好先调了 `_rebuild_tracks()`。
   **这是个没有任何测试钉住的脆弱不变式。**
-- `Jobs` autoload **是孤儿**（生产代码 `Jobs.submit()` 零命中）；`GenerateSession` 明确不挂它，
-  由调用方每帧 `tick()` 推进。
+- ~~`Jobs` autoload **是孤儿**（生产代码 `Jobs.submit()` 零命中）~~ —— **2026-11 已删除**；
+  `GenerateSession` 明确不挂 autoload，由调用方每帧 `tick()` 推进。
 - **上一轮（f7dddf9）刚给界面留好接口**，做第 3 批时直接拿来用，别重新发明：
   `GenerateSession` 的 `can_*()` 返回 `{ok, refused, reason}`、`save_to()` 的 `needs`、
   只读字段 `said`、`scenario_overrides` + `set_scenario_overrides()`、`warnings` 是列表。
@@ -539,6 +539,7 @@ done
     "改了个无关字段就作废试运行"的假阳性。
 11. **`dump_default.gd` / `dump_replay_state.gd` 不在 26 个测试里**，但按场景路径加载编辑器/回放，
     重构里最容易忘掉而悄悄失效。
+    （2026-11 清理：`dump_replay_state.gd` 指向早已删除的 `TraceViewer.tscn`，已删除；`dump_default.gd` 仍可用。）
 
 ## 8. 每批的额外验收（除了全量回归）
 

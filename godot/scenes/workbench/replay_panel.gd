@@ -478,22 +478,6 @@ func _missing_nodes() -> Array:
 	return out
 
 
-func _mover_kind(mover: String) -> String:
-	# 优先看布局里这个移动体挂在什么轨道上；退化到 trace 的轨道名
-	if _layout != null:
-		for s in _layout.stations:
-			var sd := s as StationDef
-			if sd.id != mover or sd.rail == "":
-				continue
-			for r in _layout.rails:
-				var rd := r as Dictionary
-				if str(rd.get("id", "")) == sd.rail:
-					return "gantry" if str(rd.get("kind", "")) == "gantry" else "pallet"
-	if _doc != null and str(_doc.mover_track(mover)).contains("gan"):
-		return "gantry"
-	return "pallet"
-
-
 # ---------------------------------------------------------------------------
 # 播放
 # ---------------------------------------------------------------------------
@@ -634,8 +618,7 @@ func _update_slots() -> void:
 	_update_riders(carried, placed)
 
 
-## 每台移动体此刻"载着"谁 —— MoverLayer 涂色与印梁号读的就是这一份
-## （`godot/tests/dump_replay_state.gd` 也读它，两边必须同一份，不能各算各的）。
+## 每台移动体此刻"载着"谁 —— MoverLayer 涂色与印梁号读的就是这一份。
 ##
 ## 四条都要满足：① 账本说这台车占着这片梁；② 没被**别的**移动体载着
 ## （`carried` 默认回落到车名 = "账本说的就是它"，所以这一条只否决"被别人载着"）；

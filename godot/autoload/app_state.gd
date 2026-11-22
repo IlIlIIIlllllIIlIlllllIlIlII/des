@@ -10,8 +10,6 @@ extends Node
 
 
 var current_layout: YardLayout = null
-## 当前布局是从哪儿载入的（**只在"打开文件"那条路上有值**）。
-var layout_path: String = ""
 
 ## **当前「方案」的根目录（绝对路径）—— 方案位置的唯一权威。** 空 = 还没有方案。
 ##
@@ -50,9 +48,8 @@ func _ready() -> void:
 	InputRegistry.register()
 
 
-func set_layout(layout: YardLayout, layout_path_: String = "") -> void:
+func set_layout(layout: YardLayout) -> void:
 	current_layout = layout
-	layout_path = layout_path_
 
 
 # 这里原来有个 `hard_constraints_text()`：把 `PromptBuilder.layout_constraints()`

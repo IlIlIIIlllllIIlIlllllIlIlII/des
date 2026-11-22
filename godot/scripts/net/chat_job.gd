@@ -116,7 +116,7 @@ func cancel() -> void:
 	_request_cancel()
 
 
-## 释放线程。**`Jobs` 在发完 `job_finished` 后必须调它** ——
+## 释放线程。**调用方读完结果后必须调它**（`GenerateSession` 每帧轮询后就是这么做）——
 ## 漏了 `wait_to_finish()` 会漏线程，退出时引擎会报 warning（而且真的漏了）。
 func join() -> void:
 	if _thread == null:

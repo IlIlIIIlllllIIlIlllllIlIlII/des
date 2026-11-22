@@ -16,9 +16,9 @@ extends RefCounted
 ## 里往外抠就是重做。
 ##
 ## ## 推进方式：`tick()`
-## 每帧由调用方调一次（界面在 `_process` 里调）。**不挂 `Jobs` autoload** ——
+## 每帧由调用方调一次（界面在 `_process` 里调）。**不挂 autoload 轮询** ——
 ## 挂了就没法在 `--script` 的 headless 测试里驱动它，而这一整块的价值就在能被自动验。
-## （`Jobs` 仍然在，`RunJob`/`ChatJob` 别处照样能用。）
+## （`ChatJob` / `RunJob` 本身是独立的 `RefCounted`，别处照样能用。）
 
 signal changed
 
