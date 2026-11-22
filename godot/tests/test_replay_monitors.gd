@@ -660,7 +660,7 @@ func _test_real_trace() -> void:
 # ---------------------------------------------------------------------------
 
 ## 采样点：每个事件时刻 ±1e-4（含段/结束边界）+ 2h 粗网格。
-## 照 `dump_replay_state.gd::_sample_times()` 的取法 —— 边界那两侧才是配对错误露头的地方。
+## 沿用旧的逐帧对照取法 —— 边界那两侧才是配对错误露头的地方。
 func _sample_times(doc: TraceDoc) -> Array:
 	var ts := {}
 	for e0 in doc.events:

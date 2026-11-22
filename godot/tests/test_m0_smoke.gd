@@ -105,11 +105,6 @@ func _check_layout_io() -> void:
 		"edges": {"bed-truck": 200.0}})
 	l.movers.append({"id": "gantry1", "kind": "gantry", "track": "gantry_ring",
 		"start": "bed", "speed_mps": 0.5})
-	var dr := DemandRow.new()
-	dr.beam_type = "B32"
-	dr.qty = 2
-	l.demand.append(dr)
-
 	var path := "user://tmp_m0_layout.json"
 	var err := LayoutIO.save(path, l)
 	_expect(err == OK, "LayoutIO save err=%s" % str(err))
@@ -119,7 +114,8 @@ func _check_layout_io() -> void:
 		_expect(loaded.name == "demo_t", "LayoutIO name roundtrip")
 		_expect(loaded.stations.size() == 1, "LayoutIO stations count")
 		_expect(loaded.stations[0].pos_px == Vector2(100, 80), "LayoutIO pos roundtrip")
-		_expect(loaded.demand.size() == 1, "LayoutIO demand roundtrip")
+		# 需求 2026-09-21 起属于**项目**（`<项目>/demand.json`），布局文件不再写它。
+		_expect(not loaded.to_dict().has("demand"), "布局不再落盘 demand（项目级需求）")
 		# **无 rails 的布局**：tracks/movers 是文件里唯一的权威，必须原样留下（丢了就真没了）
 		_expect(loaded.tracks.size() == 1, "无 rails：tracks 保留（实际 %d）" % loaded.tracks.size())
 		_expect(float(((loaded.tracks[0] as Dictionary)["edges"]["bed-truck"])) == 200.0, "LayoutIO edges roundtrip")
@@ -180,11 +176,6 @@ func _check_layout_io_rails() -> void:
 	# 故意塞进一份"文件里的"推导结果：load 后必须被丢掉、现算出的才是权威
 	l.tracks.append({"id": "stale", "kind": "ring", "order": ["sto1", "sto2"], "edges": {"sto1-sto2": 1.0}})
 	l.movers.append({"id": "stale_g", "kind": "gantry", "track": "stale", "start": "sto1"})
-	var dr := DemandRow.new()
-	dr.beam_type = "B32"
-	dr.qty = 1
-	l.demand.append(dr)
-
 	var d := l.to_dict()
 	for k in ["tracks", "movers", "mover_pools"]:
 		_expect(not d.has(k), "有 rails：to_dict() 不含 %s" % k)
@@ -209,7 +200,7 @@ func _check_layout_io_rails() -> void:
 		return
 	_expect(loaded.rails.size() == 1, "有 rails：rails 保住（实际 %d）" % loaded.rails.size())
 	_expect(loaded.stations.size() == 2, "有 rails：stations 保住（实际 %d）" % loaded.stations.size())
-	_expect(loaded.demand.size() == 1, "有 rails：demand 保住")
+	_expect(loaded.legacy_demand.is_empty(), "有 rails：demand 不落盘（项目级需求）")
 
 	# ⚠ **这里从前有三条「`loaded.tracks/movers/mover_pools` 应为空」，已经删掉** ——
 	# 它们记的是旧口径（`load()` 原样返回文件内容）。`285bf5e` 给 `LayoutIO.load()`

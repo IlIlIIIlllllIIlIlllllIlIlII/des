@@ -49,9 +49,12 @@ func _initialize() -> void:
 
 	_check_dispatch()
 	_check_no_empty_values()
-	_check_reliability_keys()
-	_check_busy_greys_out()
-	_finish()
+	# ⚠ 这两个函数里有 `await`（要等一帧才能读到控件状态）—— **必须 await 调用**。
+	# 不 await 的话它们会挂起，而 `_finish()` 立刻把 `_wb` 释放掉；恢复时 `_ap`
+	# 已经是 freed instance，于是报 "Cannot call method 'call' on a previously freed instance"。
+	await _check_reliability_keys()
+	await _check_busy_greys_out()
+	await _finish()
 
 
 ## ① 改 `dispatch` → 会话收到 + 试运行作废。

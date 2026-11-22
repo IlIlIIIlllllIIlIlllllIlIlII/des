@@ -602,16 +602,22 @@ func _override_dict() -> Dictionary:
 	return d
 
 
-## 从 ReliabilityBox 读回 `{资源键: [MTBF, MTTR]}`。**跳过没选键的行**。
+## 从 ReliabilityBox 读回 `{资源键: [MTBF, MTTR]}`。
+##
+## 资源键存在行的 meta 上（**不是**某个控件的文字）：`_rel_row()` 里那格是 Label，
+## 早先这里却去找名为 `KeyOpt` 的 OptionButton —— 于是**永远读不到已配的键**，
+## `_reliable_keys()` 也就永远不排除它们，同一台设备能被配两条。
 func _read_reliability() -> Dictionary:
 	var out := {}
 	for row in _rel_box.get_children():
-		var opt := row.get_node_or_null("KeyOpt") as OptionButton
+		if row.is_queued_for_deletion():
+			continue
+		var key := str(row.get_meta("key", ""))
 		var mtbf := row.get_node_or_null("MtbfSpin") as SpinBox
 		var mttr := row.get_node_or_null("MttrSpin") as SpinBox
-		if opt == null or mtbf == null or mttr == null or opt.selected < 0:
+		if key == "" or mtbf == null or mttr == null:
 			continue
-		out[opt.get_item_text(opt.selected)] = [mtbf.value, mttr.value]
+		out[key] = [mtbf.value, mttr.value]
 	return out
 
 
@@ -635,9 +641,11 @@ func _reliable_keys() -> PackedStringArray:
 
 
 func _rebuild_rel_ui() -> void:
+	# **先摘再释放**：只 `queue_free()` 的话旧行会留到帧末，`_read_reliability()`
+	# 在这一帧里仍能读到它们（于是同一个键既在旧行里、又被当成"没配过"）。
 	for c in _rel_box.get_children():
+		_rel_box.remove_child(c)
 		c.queue_free()
-	_rel_box.get_children().clear()
 	if _session == null:
 		_add_rel_btn.disabled = true
 		return
@@ -655,6 +663,7 @@ func _rebuild_rel_ui() -> void:
 ## `_reliable_keys()` 里排除了，自己再列一份就重复了。
 func _rel_row(key: String, mtbf: float, mttr: float) -> HBoxContainer:
 	var row := HBoxContainer.new()
+	row.set_meta("key", key)
 	row.add_theme_constant_override("separation", 4)
 
 	var lbl := Label.new()
@@ -743,6 +752,7 @@ func _refresh_overrides() -> void:
 	var can: Dictionary = _session.can_set_scenario_overrides()
 	var ok := bool(can["ok"])
 	for c in [_completion_opt, _dispatch_opt]:
+		(c as Control).disabled = not ok
 		(c as Control).tooltip_text = "" if ok else str(can["reason"])
 
 	# 提示：**原样显示会话那句 `stage`** —— 改完那句就是"试运行结果已作废，请重跑"
