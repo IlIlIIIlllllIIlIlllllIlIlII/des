@@ -80,6 +80,29 @@ func track_order(track_id: String) -> Array:
 	return track(track_id).get("order", []) as Array
 
 
+## 是否有任一"台座池"：旧布局叫 `pallet`，多线布局叫 `pallet_<line_id>`。
+## **不要只认 `pallet`** —— 多线模式下"按位注册/按线容量"会静默关掉，资源少一大截。
+func has_pallet_pool() -> bool:
+	for k in mover_pools:
+		var ks := str(k)
+		if ks != "pallet" and not ks.begins_with("pallet_"):
+			continue
+		if not (mover_pools[k] as Array).is_empty():
+			return true
+	return false
+
+
+## 全部台座数（跨池合计）。
+func pallet_count() -> int:
+	var n := 0
+	for k in mover_pools:
+		var ks := str(k)
+		if ks != "pallet" and not ks.begins_with("pallet_"):
+			continue
+		n += (mover_pools[k] as Array).size()
+	return n
+
+
 func track_positions(track_id: String) -> Dictionary:
 	# 轨道 order 中每个节点 → 该站 pos_px
 	var pos := {}
@@ -283,9 +306,8 @@ func scenario_overrides() -> Dictionary:
 	# 台车流水线（有 pallet 池）时，模板/浇筑/张拉/压浆是"每条线独占一套"，
 	# 容量应由台车数决定（config_fallback 的台车分支已给）——这里不能无条件覆盖，
 	# 否则会把「按线数」压成默认值 1，让浇筑/张拉/压浆先于台车成为瓶颈。
-	var has_pallet_pool := mover_pools.has("pallet") \
-		and not (mover_pools["pallet"] as Array).is_empty()
-	if has_pallet_pool:
+	var has_pallet := has_pallet_pool()
+	if has_pallet:
 		# 只有用户显式配过「设备」站才用他的数
 		for k in ["form_sets", "concrete_placers", "tension_jacks", "grout_machines"]:
 			if equip.has(k):

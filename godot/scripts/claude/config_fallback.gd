@@ -17,7 +17,7 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	# 布局不存推导结果 —— 谁要用谁现推（rails 为空时是 no-op，见 GeneratorUtil.ensure_derived）
 	GeneratorUtil.ensure_derived(layout)
 	var sc := _build_scenario(layout, plan, warnings)
-	var cfg := _build_runconfig(layout, warnings)
+	var cfg := _build_runconfig(layout, plan, warnings)
 	# 用户的方案选择**叠在布局推出来的那一版上面**（只叠那三个键）。
 	var ov_errors := apply_scenario_overrides(sc, overrides)
 	# 把 scenario 挂进 RunConfig：校验器里"池名与资源键冲突"那条要读 cfg.scenario.extra_resources，
@@ -27,11 +27,13 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	var demand := _build_demand(plan)
 	var scenario_toml := TomlWriter.write_scenario(sc, false)
 	var process_toml := TomlWriter.write_process(cfg)
-	var demand_toml := TomlWriter.write_demand(demand, sc.install_start, sc.install_per_day)
+	var demand_toml := TomlWriter.write_demand(
+		demand, sc.install_start, sc.install_per_day, cfg.types.values())
 	# 落盘前的结构自检 —— 后端的 exit 0 抓不到这类错（栈桥塌陷、边长少算都能跑通），
 	# 所以"生成物合法性"必须由生产方自己保证，见 godot/PLAN_m3_base.md §1 的"假绿灯"。
 	var errors := TomlWriter.validate_runconfig(cfg)
 	errors.append_array(ov_errors)
+	errors.append_array(GeneratorUtil.zone_errors(layout))
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -141,7 +143,8 @@ static func _apply_reliability(s: ScenarioParams, caps: Dictionary, v: Variant) 
 static func program_sections(layout: YardLayout) -> String:
 	var warnings: Array = []
 	GeneratorUtil.ensure_derived(layout)
-	return TomlWriter.write_program_sections(_build_runconfig(layout, warnings))
+	# plan=null：这里只要 [lines]/轨道/移动体/池，路线来自 AI 那半。
+	return TomlWriter.write_program_sections(_build_runconfig(layout, null, warnings))
 
 
 static func build_and_save(layout: YardLayout, plan: DemandPlan, out_dir: String, overrides: Dictionary = {}) -> Dictionary:
@@ -201,23 +204,58 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 		s.install_start = plan.install_start
 		s.install_per_day = plan.install_per_day
 	# 平铺容量
-	if layout.mover_pools.has("pallet"):
-		var pool := layout.mover_pools["pallet"] as Array
-		# 台车槽位 = 台车数；且每条线独占一套模板/浇筑/张拉/压浆/养护（容量=线数）
-		s.beds = pool.size()
+	var has_pallet := layout.has_pallet_pool()
+	var pool_size := layout.pallet_count()
+	var line_count := 0
+	var line_ids: Array = []
+	var fixed_bed_count := 0
+	var fixed_form_count := 0
+	var fixed_cure_count := 0
+	for r in layout.rails:
+		var rd0 := r as Dictionary
+		if str(rd0.get("kind", "")) != "pallet" or str(rd0.get("role", "")) != "forward":
+			continue
+		if str(rd0.get("line_id", "")) == "":
+			continue
+		line_count += 1
+		line_ids.append(str(rd0.get("line_id", "")))
+		if str(rd0.get("line_kind", "flexible_ring")) != "external_mold_quick":
+			continue
+		var rid0 := str(rd0.get("id", ""))
+		for s0 in layout.stations:
+			var sd0 := s0 as StationDef
+			if sd0.rail != rid0:
+				continue
+			if sd0.type == "bed": fixed_bed_count += 1
+			elif sd0.type == "form": fixed_form_count += 1
+			elif sd0.type == "cure": fixed_cure_count += 1
+	if has_pallet:
+		# 台车槽位 = 全部台座；固定台座线（外模快拆）另算，用扁平 bed
+		s.beds = pool_size + fixed_bed_count
 		# 台车模型里 bed 就是"移动台座的槽位"，并没有独立的制梁台座 ——
 		# 名字要改对，否则报表/回放里会冒出一个场地里根本不存在的「制梁台座」
 		s.resource_labels["bed"] = "移动台座"
 		s.resource_labels_short["bed"] = "台座"
-		s.resource_labels["pallet"] = "移动台座池"
-		s.resource_labels_short["pallet"] = "台车池"
-		s.form_sets = pool.size()
-		s.concrete_placers = pool.size()
-		s.tension_jacks = pool.size()
-		s.grout_machines = pool.size()
-		s.extra_resources["curing_shed"] = pool.size()
-		s.resource_labels["curing_shed"] = "蒸汽养护棚"
-		s.resource_labels_short["curing_shed"] = "养护"
+		if layout.mover_pools.has("pallet"):
+			s.resource_labels["pallet"] = "移动台座池"
+			s.resource_labels_short["pallet"] = "台车池"
+		# 模板：台车线按位 occupy（扁平 form_sets=0），外模线用扁平 form
+		s.form_sets = fixed_form_count
+		# 浇筑/张拉/压浆：每线各一套，总量 = **线数**（不是台座数）
+		s.concrete_placers = maxi(line_count, 1)
+		s.tension_jacks = maxi(line_count, 1)
+		s.grout_machines = maxi(line_count, 1)
+		if fixed_cure_count > 0:
+			s.extra_resources["curing_shed"] = fixed_cure_count
+			s.resource_labels["curing_shed"] = "外模线养护棚"
+			s.resource_labels_short["curing_shed"] = "养护"
+		# 每条线的台座池给个中文名（报表/图例用）
+		for pn in layout.mover_pools:
+			var ps := str(pn)
+			if ps.begins_with("pallet_"):
+				var lid := ps.trim_prefix("pallet_")
+				s.resource_labels[ps] = lid + " 台座池"
+				s.resource_labels_short[ps] = lid
 	elif ov.has("beds"):
 		s.beds = int(ov["beds"])
 	if ov.has("storage_capacity"): s.storage_capacity = int(ov["storage_capacity"])
@@ -238,6 +276,24 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 			s.resource_labels[rk] = _default_label(rk)
 		if not s.resource_labels_short.has(rk):
 			s.resource_labels_short[rk] = _default_label_short(rk)
+	# `scenario_overrides` 把 curing_shed 按**全部**养护站数给（36）；外模线只用本线那几座。
+	# 台车线的养护是 per-site occupy，不用这个扁平池。
+	if has_pallet and fixed_cure_count > 0:
+		s.extra_resources["curing_shed"] = fixed_cure_count
+	# 胎架按线切：`rebar_bind` 在等台座时会一直占着胎架。全局池会让一条线把
+	# 别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
+	if line_count > 0:
+		s.extra_resources.erase("jig")
+		s.extra_resources.erase("rebar_crew")
+		for lid in line_ids:
+			var jk := "jig_" + str(lid)
+			s.extra_resources[jk] = 4
+			s.resource_labels[jk] = str(lid) + " 胎架"
+			s.resource_labels_short[jk] = str(lid) + "胎架"
+			var ck := "rebar_crew_" + str(lid)
+			s.extra_resources[ck] = 1
+			s.resource_labels[ck] = str(lid) + " 钢筋班组"
+			s.resource_labels_short[ck] = str(lid) + "班组"
 	# 端头换向装置（横移台车/摆渡车）：有横移轨的端各一台 cap-N 共享装置。
 	# 多线共用同一端头装置 → 换向排队，瓶颈在报表利用率里可见。
 	for end_name in ["head", "tail"]:
@@ -253,9 +309,9 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	# 没有归属，多线时回放只能按下标把占用摊到第一个站 —— 会出现"梁明明在 2# 线的台座上、
 	# 却被画在 1#模板"这种自相矛盾的画面（2026-09 实测 B32-002）。
 	# 老式（非台车）工序链仍是 `acquire storage/form/...` 的扁平池，不能改成 0。
-	var per_site := layout.mover_pools.has("pallet") and GeneratorUtil.has_gantry(layout)
+	var per_site := has_pallet and GeneratorUtil.has_gantry(layout)
 	if per_site:
-		for stype in ["storage", "form", "cure"]:
+		for stype in ["storage", "form", "cure", "bed"]:
 			for sid in _station_ids_by_type(layout, stype):
 				var key := str(sid)
 				s.extra_resources[key] = 1
@@ -264,21 +320,30 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 					s.resource_labels[key] = lbl
 					s.resource_labels_short[key] = lbl
 		s.storage_capacity = 0
-		s.form_sets = 0
-		s.extra_resources.erase("curing_shed")   # 改由各养护棚站自己承担
-		s.resource_labels.erase("curing_shed")
-		s.resource_labels_short.erase("curing_shed")
+		# 台车线的模板按位 occupy；外模线仍用扁平 form
+		s.form_sets = fixed_form_count
+		if fixed_cure_count == 0:
+			s.extra_resources.erase("curing_shed")   # 改由各养护棚站自己承担
+			s.resource_labels.erase("curing_shed")
+			s.resource_labels_short.erase("curing_shed")
 	# 模板引用了站里没有的自定义资源 → 补最小容量并警告（保证可运行）
-	_ensure_extra(s, warnings, "jig")
-	if not per_site:
+	if line_count == 0:
+		_ensure_extra(s, warnings, "jig")   # 旧单线布局：保留全局 jig
+	if not per_site or fixed_cure_count > 0:
 		_ensure_extra(s, warnings, "curing_shed")
-	_ensure_extra(s, warnings, "rebar_crew")
+	if line_count == 0:
+		_ensure_extra(s, warnings, "rebar_crew")   # 旧单线布局：保留全局班组
+	# 胎架不能按"每线 1 个"给：`rebar_bind` 在等台座时会一直占着胎架，
+	# 1 个/线会把整条线压到 ~138h/片（实测 12 线总产能掉到 ~26 片/月）。
+	# 现场胎架随台座/工位布；这里按"每线 4 个"兜底，至少不人为制造瓶颈。
+	if has_pallet and s.extra_resources.has("jig"):
+		s.extra_resources["jig"] = maxi(int(s.extra_resources["jig"]), line_count * 4)
 	# 锁序：把 jig 排到 rebar_crew 前面。`rebar_bind` 的 acquire 是**按锁序**发起的，
 	# 胎架在前就意味着"先占住胎架这个位置、再叫班组" —— 班组只在真正作业时才被占用。
 	# 反过来（班组在前）会出现"占着班组干等胎架"：实测 B32-004 从 46.6h 占到 152.98h，
 	# 其中 90 小时是空转，报表里看着像一直在绑扎。
 	# 锁序 = 资源注册顺序；只对台车模型做（老式链要逐行对齐 demo_ring，不动）。
-	if layout.mover_pools.has("pallet") and s.extra_resources.has("jig"):
+	if has_pallet and s.extra_resources.has("jig"):
 		var reordered: Dictionary = {"jig": s.extra_resources["jig"]}
 		for k in s.extra_resources:
 			if str(k) != "jig":
@@ -332,7 +397,7 @@ static func _default_label_short(rk: String) -> String:
 # process / tracks / movers
 # ---------------------------------------------------------------------------
 
-static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
+static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Array) -> RunConfig:
 	var cfg := RunConfig.new()
 	var ov := layout.scenario_overrides()
 	var has_jigs: bool = ov.has("resources.jig")
@@ -343,22 +408,46 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 	var has_mover: bool = not layout.movers.is_empty()
 	if not has_mover:
 		warnings.append("布局无龙门吊：兜底跳过移梁/move 步骤（用 gantry 池代替）")
-	var has_pallet: bool = layout.mover_pools.has("pallet") \
-		and not (layout.mover_pools["pallet"] as Array).is_empty()
+	var has_pallet: bool = layout.has_pallet_pool()
 	var nmap := _node_map(layout)
 
-	cfg.routes.clear()
-	if has_pallet:
-		# 移动台座流水线：hold 胎架 → pallet 池登车 → 模/浇/养/张压 → 龙门吊卸到存梁
-		cfg.routes["B32"] = _build_pallet_route(layout, has_jigs, has_rebar,
-			has_storage, has_truck, warnings)
-	else:
-		cfg.routes["B32"] = _build_route(nmap, has_jigs, has_rebar, has_storage,
-			has_truck, has_curing, has_mover)
+	# 产线归属：不依赖 plan —— `program_sections()`（AI 拼装那半）也要写 [lines]。
+	var ctxs := line_contexts(layout)
+	for lid in ctxs:
+		cfg.lines[str(lid)] = _line_def_from_ctx(ctxs[lid])
 
-	# 并行子路线（只有老式链用；台车模型不分叉 —— 见 _build_pallet_route 里"绑扎"的说明）
-	if has_jigs and not has_pallet:
-		cfg.parallel["B32"] = _build_parallel()
+	var types: Array = plan.types if plan != null else []
+	cfg.routes.clear()
+	if types.is_empty():
+		# 旧路径：一条 B32 兜底链（现有项目/测试靠它）
+		if has_pallet:
+			cfg.routes["B32"] = _build_legacy_pallet_route(layout, has_jigs, has_rebar,
+				has_storage, has_truck, warnings)
+		else:
+			cfg.routes["B32"] = _build_route(nmap, has_jigs, has_rebar, has_storage,
+				has_truck, has_curing, has_mover)
+		# 并行子路线（只有老式链用；台车模型不分叉）
+		if has_jigs and not has_pallet:
+			cfg.parallel["B32"] = _build_parallel()
+	else:
+		# 多梁型：每个生产阶段一条链。一条路线只用一个台座池 + 本区龙门吊池，
+		# 归属来自 plan.types，池/工位来自该线的 line_context —— 这是"三个多月"不返工的关键。
+		for t0 in types:
+			var t := t0 as BeamTypeDef
+			if t == null or t.key == "":
+				continue
+			var ctx: Dictionary = ctxs.get(t.line, {})
+			if ctx.is_empty():
+				warnings.append("梁型 %s 指向不存在的产线 %s（布局里没有这条前进轨）"
+					% [t.key, t.line])
+				continue
+			cfg.types[t.key] = t
+			if t.kind == "external_mold_quick":
+				cfg.routes[t.key] = _build_fixed_bed_route(layout, ctx, has_jigs,
+					has_rebar, warnings)
+			else:
+				cfg.routes[t.key] = _build_pallet_route(layout, ctx, has_jigs,
+					has_rebar, warnings)
 
 	# 轨道（v2：layout.tracks[] 多条）
 	for t in layout.tracks:
@@ -390,6 +479,100 @@ static func _build_runconfig(layout: YardLayout, warnings: Array) -> RunConfig:
 	if gantry_id != "":
 		_remap_mover(cfg, gantry_id)
 	return cfg
+
+
+## 一条产线要用的全部"上下文"：池、工位、存梁位、装车台。
+## 多梁型生成时，每条路线只准引用自己 ctx 里的东西。
+static func line_contexts(layout: YardLayout) -> Dictionary:
+	GeneratorUtil.ensure_derived(layout)
+	var out := {}
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet" or str(rd.get("role", "")) != "forward":
+			continue
+		var lid := str(rd.get("line_id", ""))
+		if lid == "":
+			continue
+		var rid := str(rd.get("id", ""))
+		var zone := str(rd.get("zone", ""))
+		var forms: Array = []
+		var cures: Array = []
+		var beds: Array = []
+		var pallets: Array = []
+		var stations: Array = []
+		for s in layout.stations:
+			var sd := s as StationDef
+			if sd.rail != rid:
+				continue
+			stations.append(sd.id)
+			match sd.type:
+				"form": forms.append(sd.id)
+				"cure": cures.append(sd.id)
+				"bed": beds.append(sd.id)
+				"pallet": pallets.append(sd.id)
+		var storage: Array = []
+		var trucks: Array = []
+		for s in layout.stations:
+			var sd := s as StationDef
+			if sd.rail != "" or GeneratorUtil.station_zone(layout, sd) != zone:
+				continue
+			if sd.type == "storage":
+				storage.append(sd.id)
+			elif sd.type == "truck":
+				trucks.append(sd.id)
+		var pp := "pallet_" + lid
+		var gp := "gantry_" + zone
+		out[lid] = {
+			"line_id": lid, "zone": zone,
+			"kind": str(rd.get("line_kind", "flexible_ring")),
+			"display_name": _line_display_name(lid, rd),
+			"pallets": pallets, "forms": forms, "cures": cures, "beds": beds,
+			"stations": stations, "storage": storage, "truck": trucks,
+			"pallet_pool": pp if layout.mover_pools.has(pp) else "",
+			"gantry_pool": gp if layout.mover_pools.has(gp) else "",
+			# 胎架按线切：`rebar_bind` 在等台座时一直占着胎架，全局池会让一条线
+			# 把别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
+			"jig_key": "jig_" + lid,
+			"crew_key": "rebar_crew_" + lid,
+			"template": str(rd.get("template", "")),
+		}
+	return out
+
+
+static func _line_display_name(lid: String, rd: Dictionary) -> String:
+	var n := str(rd.get("display_name", ""))
+	if n != "":
+		return n
+	var digits := lid.trim_prefix("L")
+	if digits.is_valid_int():
+		return "%d号产线" % int(digits)
+	return lid
+
+
+static func _line_def_from_ctx(ctx: Dictionary) -> LineDef:
+	var l := LineDef.new()
+	l.line_id = str(ctx.get("line_id", ""))
+	l.zone = str(ctx.get("zone", ""))
+	l.kind = str(ctx.get("kind", "flexible_ring"))
+	l.display_name = str(ctx.get("display_name", ""))
+	l.pallets = (ctx.get("pallets", []) as Array).size()
+	l.template = str(ctx.get("template", ""))
+	l.pallet_pool = str(ctx.get("pallet_pool", ""))
+	l.gantry_pool = str(ctx.get("gantry_pool", ""))
+	l.stations.assign(ctx.get("stations", []))
+	l.storage.assign(ctx.get("storage", []))
+	l.truck.assign(ctx.get("truck", []))
+	return l
+
+
+## 池名 → 第一台成员（用于"龙门吊轨覆盖"这类静态检查）；不是池就原样返回。
+static func _first_pool_member(layout: YardLayout, pool: String) -> String:
+	if pool == "":
+		return ""
+	if layout.mover_pools.has(pool):
+		var a: Array = layout.mover_pools[pool] as Array
+		return str(a[0]) if not a.is_empty() else ""
+	return pool
 
 
 static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
@@ -470,29 +653,159 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 	return steps
 
 
-static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
-		has_rebar: bool, has_storage: bool, has_truck: bool, warnings: Array) -> Array:
-	"""移动台座流水线：hold 胎架 → 池登车 → 正线制梁 → 尾换向 → 返程线蒸养/张拉/压浆
-	→ 头换向 → 龙门吊卸到存梁。
+## 旧路径的桥：把"全局取首值"的布局包成一个 ctx，复用同一条参数化路线。
+## 老夹具（pallet_5line 等）仍走它，行为与从前一致。
+static func _build_legacy_pallet_route(layout: YardLayout, has_jigs: bool, has_rebar: bool,
+		_has_storage: bool, _has_truck: bool, warnings: Array) -> Array:
+	var forms := _station_ids_by_type(layout, "form")
+	var cures := _station_ids_by_type(layout, "cure")
+	var storage := _station_ids_by_type(layout, "storage")
+	var trucks := _station_ids_by_type(layout, "truck")
+	if forms.is_empty() or cures.is_empty():
+		var order := _first_track_order(layout)
+		if forms.is_empty() and not order.is_empty():
+			forms = [str(order[0])]      # 线首即模板（老布局没有独立"上骨架"节点）
+		if cures.is_empty() and order.size() >= 2:
+			cures = [str(order[1])]
+	var ctx := {
+		"line_id": "B32", "forms": forms, "cures": cures,
+		"storage": storage, "truck": trucks,
+		"pallet_pool": "pallet" if layout.mover_pools.has("pallet") else "",
+		"gantry_pool": _gantry_id(layout),
+		"jig_key": "jig",
+		"crew_key": "rebar_crew",
+	}
+	return _build_pallet_route(layout, ctx, has_jigs, has_rebar, warnings)
+
+
+## 外模快拆线（11–12 线）：固定台座 + 外模，不用移动台座。
+## 用**扁平**资源 bed/form/concrete_placer/curing_shed/... —— 它们都是后端内置键
+## （curing_shed 是 extras 但只在本线工序里单独持有，锁序天然递增），
+## 台座数/模板数/养护位数由 `_build_scenario` 按工位总数给。
+static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jigs: bool,
+		has_rebar: bool, warnings: Array) -> Array:
+	var steps: Array = []
+	var bed_ids: Array = ctx.get("beds", []) as Array
+	var form_ids: Array = ctx.get("forms", []) as Array
+	var storage_ids: Array = ctx.get("storage", []) as Array
+	var truck_ids: Array = ctx.get("truck", []) as Array
+	var gantry_pool := str(ctx.get("gantry_pool", ""))
+	var jig_key := str(ctx.get("jig_key", "jig"))
+	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
+	var line_id := str(ctx.get("line_id", "?"))
+	if bed_ids.is_empty():
+		warnings.append("产线 %s（外模快拆）缺制梁台座" % line_id)
+	if form_ids.is_empty():
+		warnings.append("产线 %s（外模快拆）缺模板" % line_id)
+	if gantry_pool == "":
+		warnings.append("产线 %s（外模快拆）缺 gantry_<zone> 池：无法移梁" % line_id)
+
+	# 1) 钢筋：胎架/班组与台车线同一套资源；胎架用完即放，避免挡住后面的 bed
+	if has_jigs and has_rebar:
+		var rb1 := RouteStep.new()
+		rb1.name = "rebar_bind"
+		rb1.process_time = [12.0, 16.0, 20.0]
+		rb1.acquire.assign([jig_key, crew_key])
+		rb1.hold.assign([jig_key])
+		steps.append(rb1)
+		var rj := RouteStep.new()
+		rj.name = "release_jigs"
+		rj.release.assign([jig_key])
+		steps.append(rj)
+	elif has_rebar:
+		steps.append(_tri_step("rebar_bind", [12.0, 16.0, 20.0], ["rebar_station"], []))
+
+	# 2) 先等模板位空出来，再上台座。
+	# **顺序不能反**：扁平 `bed` 的容量是"台车台座 + 外模台座"（48）。若外模线先抢 bed、
+	# 再等 form，它们能把 48 个槽全占住，10 条台车线一起饿死（实测全量 18.7 万小时）。
+	# `wait_free` 只探测不占用，锁序不受影响。
+	var wf := RouteStep.new()
+	wf.name = "wait_form_free"
+	wf.wait_free = "form"
+	steps.append(wf)
+	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
+	steps.append(_acquire_hold_step("formwork", ["form"], ["form"]))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
+	var strip := RouteStep.new()
+	strip.name = "strip"
+	strip.process_time = [6.0, 7.0, 8.0]
+	strip.release.assign(["form"])
+	steps.append(strip)
+
+	# 3) 养护（扁平 curing_shed）→ 张拉 → 压浆
+	var cure := RouteStep.new()
+	cure.name = "cure"
+	cure.process_time = 72.0
+	cure.acquire.assign(["curing_shed"])
+	cure.hold.assign(["curing_shed"])
+	steps.append(cure)
+	var rc := RouteStep.new()
+	rc.name = "release_cure"
+	rc.release.assign(["curing_shed"])
+	steps.append(rc)
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+
+	# 4) 龙门吊卸到存梁（「move」= 产成语义）；从本线台座位取件
+	if gantry_pool != "" and not storage_ids.is_empty():
+		var mv := RouteStep.new()
+		mv.name = "move"
+		mv.move = {"mover": gantry_pool, "from": bed_ids.duplicate(),
+			"to": storage_ids.duplicate(), "occupy": true}
+		steps.append(mv)
+	var ps := RouteStep.new()
+	ps.name = "place_storage"
+	ps.release.assign(["bed"])
+	steps.append(ps)
+
+	# 5) 等架梁 / 装车
+	if gantry_pool != "":
+		var wi := RouteStep.new()
+		wi.name = "wait_install"
+		wi.wait_until = "install"
+		steps.append(wi)
+	if gantry_pool != "" and not truck_ids.is_empty() and not storage_ids.is_empty():
+		var tt := RouteStep.new()
+		tt.name = "to_truck"
+		tt.move = {"mover": gantry_pool, "to": str(truck_ids[0]), "from_bound": true}
+		steps.append(tt)
+	var ls := RouteStep.new()
+	ls.name = "leave_storage"
+	ls.release_slot = true
+	steps.append(ls)
+	return steps
+
+
+static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: bool,
+		has_rebar: bool, warnings: Array) -> Array:
+	"""移动台座流水线：hold 胎架 → **本线**台座池登车 → 正线制梁 → 尾换向
+	→ 返程线蒸养/张拉/压浆 → 头换向 → **本区**龙门吊卸到存梁。
 	端头换向按布局判定：有横移轨 → 摆渡车（cap-N 共享装置，换向瓶颈）；
 	无横移轨 → 龙门吊把台座从前进轨吊到返回轨。"""
 	var steps: Array = []
-	var load_id := _station_id_by_type(layout, "load")
-	var form_id := _station_id_by_type(layout, "form")
-	var cure_id := _station_id_by_type(layout, "cure")
-	var storage_id := _station_id_by_type(layout, "storage")
-	var truck_id := _station_id_by_type(layout, "truck")
+	var form_ids: Array = ctx.get("forms", []) as Array
+	var cure_ids: Array = ctx.get("cures", []) as Array
+	var storage_ids: Array = ctx.get("storage", []) as Array
+	var truck_ids: Array = ctx.get("truck", []) as Array
+	var pool_name := str(ctx.get("pallet_pool", ""))
+	var gantry_pool := str(ctx.get("gantry_pool", ""))
+	var jig_key := str(ctx.get("jig_key", "jig"))
+	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
+	var line_id := str(ctx.get("line_id", "?"))
+	var form_id := str(form_ids[0]) if not form_ids.is_empty() else ""
+	var cure_id := str(cure_ids[0]) if not cure_ids.is_empty() else ""
+	var storage_id := str(storage_ids[0]) if not storage_ids.is_empty() else ""
+	var truck_id := str(truck_ids[0]) if not truck_ids.is_empty() else ""
+	var has_storage := not storage_ids.is_empty()
+	var has_truck := not truck_ids.is_empty()
 	if form_id == "" or cure_id == "":
-		var order := _first_track_order(layout)
-		if form_id == "" and not order.is_empty():
-			form_id = str(order[0])  # 线首即模板（不再有独立"上骨架"节点）
-		if cure_id == "" and order.size() >= 2:
-			cure_id = str(order[1])
-	if load_id == "":
-		load_id = form_id
-	var gantry_id := _gantry_id(layout)
-	if gantry_id == "":
-		warnings.append("台车流水线缺龙门吊：无法卸到存梁/装车（请在布局放置龙门吊）")
+		warnings.append("产线 %s 缺模板/养护位：台座流水线不完整" % line_id)
+	if pool_name == "":
+		warnings.append("产线 %s 缺 pallet_<line> 池：无法登车" % line_id)
+	if gantry_pool == "":
+		warnings.append("产线 %s 缺 gantry_<zone> 池：无法卸梁/装车" % line_id)
+	var check_gantry := _first_pool_member(layout, gantry_pool)
 
 	# 端头换向方式（尾=正线末→返程线首，载梁；头=返程线末→正线首，空台车）
 	var tail_mode := GeneratorUtil.transfer_end_mode(layout, "tail")
@@ -501,11 +814,13 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 	var head_p: Dictionary = GeneratorUtil.xfer_end_param(layout, "head")
 	if tail_mode == "none" or head_mode == "none":
 		warnings.append("台车轨端头既无横移轨也无龙门吊：无法换向（请画横移轨或放置龙门吊）")
-	elif tail_mode == "gantry" and not _on_mover_track(layout, form_id, gantry_id):
-		warnings.append("龙门吊轨未覆盖 %s：龙门吊换向无法建模，已跳过换向步" % form_id)
+	elif tail_mode == "gantry" and check_gantry != "" \
+			and not _on_mover_track(layout, form_id, check_gantry):
+		warnings.append("产线 %s：龙门吊轨未覆盖 %s，跳过换向步" % [line_id, form_id])
 		tail_mode = "none"
-	elif head_mode == "gantry" and not _on_mover_track(layout, cure_id, gantry_id):
-		warnings.append("龙门吊轨未覆盖 %s：龙门吊换向无法建模，已跳过换向步" % cure_id)
+	elif head_mode == "gantry" and check_gantry != "" \
+			and not _on_mover_track(layout, cure_id, check_gantry):
+		warnings.append("产线 %s：龙门吊轨未覆盖 %s，跳过换向步" % [line_id, cure_id])
 		head_mode = "none"
 
 	# 1) 绑扎：**在胎架上绑，并且从这一刻起一直占着它** —— 骨架就搁在胎架上等台座来驼。
@@ -517,8 +832,8 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 		var rb1 := RouteStep.new()
 		rb1.name = "rebar_bind"
 		rb1.process_time = [12.0, 16.0, 20.0]
-		rb1.acquire.assign(["jig", "rebar_crew"])
-		rb1.hold.assign(["jig"])          # 班组用完即走，胎架留下
+		rb1.acquire.assign([jig_key, crew_key])
+		rb1.hold.assign([jig_key])        # 班组用完即走，胎架留下
 		steps.append(rb1)
 	elif has_rebar:
 		var rb := RouteStep.new()
@@ -527,28 +842,23 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 		rb.acquire = ["rebar_station"]
 		steps.append(rb)
 
-	# 各线工位（登车/存梁都要用，提前算）
-	var form_ids := _station_ids_by_type(layout, "form")
-	var cure_ids := _station_ids_by_type(layout, "cure")
-	var storage_ids := _station_ids_by_type(layout, "storage")
-	# 与 _build_scenario 同一个判据（台车模型才按位存梁）
-	var use_slots := gantry_id != "" and has_storage and not storage_ids.is_empty() \
-		and layout.mover_pools.has("pallet")
+	# 台车模型才按位存梁（本线 ctx 有存梁位 + 本区龙门吊池）
+	var use_slots := gantry_pool != "" and has_storage
 
 	# 2) 登车定线：台座开到**本线**的模板位接骨架，并在这一步绑定。
 	#    现场的"胎架→台座"就是这次搬运 —— 梁此时还占着胎架，下一步才放胎架（不悬空）。
 	#    （曾经把 bind 挂在"换向"那步：梁前半段按 form 占用被画在 1# 线，登车却绑到
 	#      2# 线的台座 → 回放里"从 1# 跳到 2#"）
 	var bound_done := false
-	if gantry_id != "" and not form_ids.is_empty():
-		steps.append(_line_pool_move_step("pallet_to_form", [], form_ids, true, true))
+	if pool_name != "" and not form_ids.is_empty():
+		steps.append(_line_pool_move_step("pallet_to_form", [], form_ids, true, true, pool_name))
 		bound_done = true
 
 	# 3) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
 	if has_jigs:
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
-		rj.release = ["jig"]
+		rj.release = [jig_key]
 		steps.append(rj)
 	# 台车槽位名额（容量=台车数）：与刚绑定的那台台座对应，同时是锁序锚点
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
@@ -575,10 +885,10 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 				# 这条空驶腿同时就是"台车绕返回线回到线头"的回程 —— 别省。
 				# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）
 				steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
-					not bound_done, true))
+					not bound_done, true, pool_name))
 				bound_done = true
 		"gantry":
-			steps.append(_move_step("xfer_tail", form_id, cure_id))  # 龙门吊吊台座换线
+			steps.append(_move_step("xfer_tail", form_id, cure_id, gantry_pool))  # 龙门吊吊台座换线
 		_:
 			pass
 
@@ -595,9 +905,9 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 
 	# 6) 龙门吊卸到存梁（「move」= 产成语义：入存梁区）
 	if use_slots:
-		steps.append(_slot_move_step("move", storage_ids))
-	elif gantry_id != "" and has_storage:
-		steps.append(_move_step("move", cure_id, storage_id))
+		steps.append(_slot_move_step("move", storage_ids, gantry_pool))
+	elif gantry_pool != "" and has_storage:
+		steps.append(_move_step("move", cure_id, storage_id, gantry_pool))
 	var ps := RouteStep.new()
 	ps.name = "place_storage"
 	if use_slots:
@@ -614,7 +924,7 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 	# 龙门吊模式的头端空车回程：后端 move 步只能移动"载着梁的 mover"，
 	# 表达不了"吊运空台车换线" → 暂按空台车沿环空驶近似（见 TODO.md）。
 
-	if gantry_id != "":
+	if gantry_pool != "":
 		var wi := RouteStep.new()
 		wi.name = "wait_install"
 		wi.wait_until = "install"
@@ -622,16 +932,16 @@ static func _build_pallet_route(layout: YardLayout, has_jigs: bool,
 	# 装车**在前**、腾存梁位**在后**：龙门吊把梁吊走的那一刻梁还在存梁位上，
 	# 先放位会让梁在"等龙门吊过来"的这段时间里**手里什么都没有**（实测 B32-002 有 0.1h 空档，
 	# 被 tests/test_no_floating.py 的不变量抓出来）。
-	if gantry_id != "" and has_truck and has_storage:
+	if gantry_pool != "" and has_truck and has_storage:
 		if use_slots:
 			# 梁在哪个存梁位是运行时才知道的 → 不写 from（从龙门吊当前位置出发；
 			# 它刚把梁放到那个位，所以就在那儿）。代价：中间被别的梁借用过会少一段空驶。
 			var tt := RouteStep.new()
 			tt.name = "to_truck"
-			tt.move = {"mover": "gantry1", "to": truck_id, "from_bound": true}
+			tt.move = {"mover": gantry_pool, "to": truck_id, "from_bound": true}
 			steps.append(tt)
 		else:
-			steps.append(_move_step("to_truck", storage_id, truck_id))
+			steps.append(_move_step("to_truck", storage_id, truck_id, gantry_pool))
 	var ls := RouteStep.new()
 	ls.name = "leave_storage"
 	if use_slots:
@@ -685,12 +995,12 @@ static func _pool_move_step(name: String, frm: String, to: String, bind := false
 ## （多线各自成环 → 一台台座只会去自己线的那几个站，不会跨线）；
 ## 不写 from：台座就停在自己线上的当前位。
 static func _line_pool_move_step(name: String, from_nodes: Array, to_nodes: Array,
-		bind := false, occupy := false) -> RouteStep:
+		bind := false, occupy := false, pool_name := "pallet") -> RouteStep:
 	var mv := RouteStep.new()
 	mv.name = name
 	if not from_nodes.is_empty():
 		mv.move["from"] = from_nodes.duplicate()
-	mv.move["mover"] = "pallet"
+	mv.move["mover"] = pool_name
 	mv.move["to"] = to_nodes.duplicate()
 	if bind:
 		mv.move["bind"] = true
@@ -701,10 +1011,10 @@ static func _line_pool_move_step(name: String, from_nodes: Array, to_nodes: Arra
 
 ## 卸梁 move：目标是一组存梁位，引擎挑一个空闲的并占用它（到 leave_storage 才腾）。
 ## from_bound = 取件点取"本梁绑定台座当前所在节点"——梁在哪个养护棚只有运行时才知道。
-static func _slot_move_step(name: String, slots: Array) -> RouteStep:
+static func _slot_move_step(name: String, slots: Array, mover := "gantry1") -> RouteStep:
 	var mv := RouteStep.new()
 	mv.name = name
-	mv.move = {"mover": "gantry1", "from_bound": true, "to": slots.duplicate(), "occupy": true}
+	mv.move = {"mover": mover, "from_bound": true, "to": slots.duplicate(), "occupy": true}
 	return mv
 
 
@@ -758,10 +1068,10 @@ static func _wait_bed_free() -> RouteStep:
 	return wb
 
 
-static func _move_step(name: String, frm: String, to: String) -> RouteStep:
+static func _move_step(name: String, frm: String, to: String, mover := "gantry1") -> RouteStep:
 	var mv := RouteStep.new()
 	mv.name = name
-	mv.move = {"mover": "gantry1", "from": frm, "to": to}
+	mv.move = {"mover": mover, "from": frm, "to": to}
 	return mv
 
 

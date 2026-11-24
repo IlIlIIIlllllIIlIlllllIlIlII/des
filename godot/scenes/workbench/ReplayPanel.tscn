@@ -42,6 +42,20 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "梁 / 当前工序"
 
+[node name="BeamGroupRow" type="HBoxContainer" parent="Root" unique_id=1842000011]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="BeamGroupLabel" type="Label" parent="Root/BeamGroupRow" unique_id=1842000012]
+layout_mode = 2
+text = "梁色按"
+
+[node name="BeamGroup" type="OptionButton" parent="Root/BeamGroupRow" unique_id=1842000013]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+tooltip_text = "按梁型 / 产线 / 工区给梁上色（多梁型 trace 才有产线与工区）"
+
 [node name="BeamScroll" type="ScrollContainer" parent="Root" unique_id=583833757]
 layout_mode = 2
 size_flags_vertical = 3

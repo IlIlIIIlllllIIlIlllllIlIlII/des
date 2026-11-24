@@ -90,6 +90,9 @@ class ScenarioResult:
     scenario: ScenarioParams
     rep_outputs: tuple[ReplicationOutput, ...]
     stats: CompletionStats
+    # 完整配置（含 lines/beam_types/demand）：KPI 聚合需要归属表。
+    # 老调用方手工构造 ScenarioResult 时可以不传，`save_results` 会跳过 kpis。
+    cfg: Optional[RunConfig] = None
 
 
 # --------------------------------------------------------------------------
@@ -157,7 +160,8 @@ def run_scenario(
         meet_due_pct=(ok / n if due is not None else None),
         meet_install_pct=(ok_install / n if has_install else None),
     )
-    return ScenarioResult(scenario=cfg.scenario, rep_outputs=tuple(outputs), stats=stats)
+    return ScenarioResult(scenario=cfg.scenario, rep_outputs=tuple(outputs),
+                          stats=stats, cfg=cfg)
 
 
 def backfill_demand(
@@ -223,8 +227,7 @@ def run_scenario_grid(
     results: list[ScenarioResult] = []
     for v in values:
         params = base.scenario.override(**{vary_key: v})
-        cfg = RunConfig(scenario=params, routes=base.routes, demand=base.demand,
-                        parallel=base.parallel, tracks=base.tracks, movers=base.movers)
+        cfg = dataclasses.replace(base, scenario=params)
         res = run_scenario(cfg, progress=(lambda done, total, _v=v: progress(_v, done, total)) if progress else None)
         results.append(res)
     return results
@@ -262,6 +265,14 @@ def _json_safe(obj):
     return obj
 
 
+def _kpis_of(r: ScenarioResult) -> dict:
+    """按线/区/型的 KPI；没有 cfg 或没有复现结果时返回空 dict（旧结果兼容）。"""
+    if r.cfg is None or not r.rep_outputs:
+        return {}
+    from .kpi import all_kpis
+    return {"kpis": all_kpis(r.cfg, r.rep_outputs[0])}
+
+
 def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[dict] = None) -> None:
     """把多方案结果导出为 JSON（含每方案聚合与骨架性的资源指标均值）。"""
     import json
@@ -288,6 +299,7 @@ def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[
                 "meet_install_pct": s.meet_install_pct,
             },
             "mean_utilization": util,
+            **_kpis_of(r),
         })
     with open(path, "w", encoding="utf-8") as f:
         # ⚠ **必须过 `_json_safe`** —— 理由见那个函数的注释：`allow_nan` 默认为 True，

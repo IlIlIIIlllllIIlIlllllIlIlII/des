@@ -41,6 +41,8 @@ __all__ = [
     "Triangle",
     "StepDef",
     "ScenarioParams",
+    "LineDef",
+    "BeamTypeDef",
     "RunConfig",
     "DEFAULT_ROUTES",
     "DEFAULT_DEMAND",
@@ -260,6 +262,74 @@ class MoverDef:
 
 
 # --------------------------------------------------------------------------
+# 产线与生产阶段（多线/多工区/多梁型的归属；调度不用，校验与报表用）
+# --------------------------------------------------------------------------
+
+LINE_KINDS = ("flexible_ring", "external_mold_quick")
+
+
+@dataclass(frozen=True)
+class LineDef:
+    """一条产线的静态身份。
+
+    产线 = 一条前进轨；`stations/storage/truck` 是它名下的工位 id。
+    这些归属**只用于校验与报表**：引擎调度仍按路线里的池/候选位走。
+    """
+
+    line_id: str
+    zone: str = ""
+    kind: str = "flexible_ring"
+    display_name: str = ""
+    pallets: int = 0
+    template: str = ""
+    pallet_pool: str = ""     # 本线台座池，如 pallet_L08
+    gantry_pool: str = ""     # 本区龙门吊池，如 gantry_Z2
+    stations: tuple[str, ...] = ()
+    storage: tuple[str, ...] = ()
+    truck: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if not self.line_id:
+            raise ValueError("[lines.*] 缺 line_id")
+        if self.kind not in LINE_KINDS:
+            raise ValueError(
+                f"产线 {self.line_id}: kind={self.kind!r} 认不出（只认 {LINE_KINDS}）")
+
+
+@dataclass(frozen=True)
+class BeamTypeDef:
+    """一个生产阶段：梁型 × 产线 × 时间窗。
+
+    `key` 是 `[[routes.*]]` 的键；`label` 是给人看的中文梁型。
+    同一个中文梁型可以出现在多条产线（如 25 米箱梁跨两个工区）。
+    """
+
+    key: str
+    label: str = ""
+    line: str = ""
+    zone: str = ""
+    kind: str = "flexible_ring"
+    qty: int = 0
+    qty_raw: float = 0.0
+    rate_per_month: float = 0.0
+    months: float = 0.0
+    start_month: float = 0.0
+    release_time_h: float = 0.0
+    due_h: Optional[float] = None
+    route_template: str = ""
+    template: str = ""
+    source: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.key:
+            raise ValueError("[[beam_types]] 缺 key")
+        if not self.line:
+            raise ValueError(f"梁型 {self.key}: 缺 line（梁型必须归属一条产线）")
+        if self.kind not in LINE_KINDS:
+            raise ValueError(f"梁型 {self.key}: kind={self.kind!r} 认不出")
+
+
+# --------------------------------------------------------------------------
 # 场景参数（一次完整配置，也是参数扫描的隔离单位）
 # --------------------------------------------------------------------------
 
@@ -407,6 +477,9 @@ class RunConfig:
     tracks: dict[str, TrackDef] = field(default_factory=dict)
     movers: dict[str, MoverDef] = field(default_factory=dict)
     mover_pools: dict[str, tuple[str, ...]] = field(default_factory=dict)  # 池名 -> 成员移动体名
+    # 多梁型/多工区/多产线的归属表。空 = 旧配置（单线/无归属），所有校验保持旧行为。
+    lines: dict[str, LineDef] = field(default_factory=dict)
+    beam_types: dict[str, BeamTypeDef] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     def track_forward_edges(self, track: str) -> list:
@@ -499,7 +572,9 @@ class RunConfig:
                    parallel=_parse_parallel(raw),
                    tracks=_parse_tracks(raw),
                    movers=_parse_movers(raw),
-                   mover_pools=_parse_mover_pools(raw))
+                   mover_pools=_parse_mover_pools(raw),
+                   lines=_parse_lines(raw),
+                   beam_types=_parse_beam_types(raw))
 
     @classmethod
     def from_toml_split(
@@ -518,15 +593,20 @@ class RunConfig:
         tracks = _parse_tracks(raw_process) if process_path else {}
         movers = _parse_movers(raw_process) if process_path else {}
         mover_pools = _parse_mover_pools(raw_process) if process_path else {}
-        demand = _parse_demand(_load_toml(demand_path)) if demand_path else DEFAULT_DEMAND
+        lines = _parse_lines(raw_process) if process_path else {}
+        raw_demand = _load_toml(demand_path) if demand_path else {}
+        demand = (_parse_demand(raw_demand, required=True)
+                  if demand_path else DEFAULT_DEMAND)
+        beam_types = _parse_beam_types(raw_demand) if demand_path else {}
 
         if demand_path:
-            rhythm = _parse_install_rhythm(_load_toml(demand_path))
+            rhythm = _parse_install_rhythm(raw_demand)
             if rhythm:
                 scenario = scenario.override(
                     install_start=rhythm[0], install_per_day=rhythm[1])
         return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel,
-                   tracks=tracks, movers=movers, mover_pools=mover_pools)
+                   tracks=tracks, movers=movers, mover_pools=mover_pools,
+                   lines=lines, beam_types=beam_types)
 
     def to_toml(self, path) -> None:
         """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
@@ -534,8 +614,10 @@ class RunConfig:
             "# 梁场仿真配置-合并模板（分割视图见 scenario.toml / process.toml / demand.toml）\n",
             *_build_scenario_lines(self.scenario, include_install=True),
             *_build_demand_lines(self.demand),
+            *_build_beam_types_lines(self.beam_types),
             *_build_routes_lines(self.routes),
             *_build_parallel_lines(self.parallel),
+            *_build_lines_lines(self.lines),
             *_build_tracks_lines(self.tracks),
             *_build_movers_lines(self.movers),
             *_build_mover_pools_lines(self.mover_pools),
@@ -562,6 +644,7 @@ class RunConfig:
         _write("process.toml", ["# 施工工序流程（工序链，可增删/调序步骤）",
                                 *_build_routes_lines(self.routes),
                                 *_build_parallel_lines(self.parallel),
+                                *_build_lines_lines(self.lines),
                                 *_build_tracks_lines(self.tracks),
                                 *_build_movers_lines(self.movers),
                                 *_build_mover_pools_lines(self.mover_pools)])
@@ -572,6 +655,7 @@ class RunConfig:
                              *_build_install_section(self.scenario)]
         else:
             demand_lines = _build_demand_lines(self.demand, example_install=True)
+        demand_lines += _build_beam_types_lines(self.beam_types)
         _write("demand.toml", demand_lines)
         return [str(out / "scenario.toml"), str(out / "process.toml"), str(out / "demand.toml")]
 
@@ -717,8 +801,73 @@ def _parse_mover_pools(raw: dict) -> dict[str, tuple[str, ...]]:
     return out
 
 
-def _parse_demand(raw: dict) -> tuple:
+def _parse_lines(raw: dict) -> dict[str, LineDef]:
+    """[lines.<line_id>] → LineDef。缺省返回 {}（旧配置没有这一节）。"""
+    tbl = raw.get("lines")
+    if not tbl:
+        return {}
+    out: dict[str, LineDef] = {}
+    for lid, d in tbl.items():
+        if not isinstance(d, dict):
+            raise ValueError(f"[lines.{lid}] 需为表")
+        out[str(lid)] = LineDef(
+            line_id=str(lid),
+            zone=str(d.get("zone", "")),
+            kind=str(d.get("kind", "flexible_ring")),
+            display_name=str(d.get("display_name", "")),
+            pallets=int(d.get("pallets", 0)),
+            template=str(d.get("template", "")),
+            pallet_pool=str(d.get("pallet_pool", "")),
+            gantry_pool=str(d.get("gantry_pool", "")),
+            stations=tuple(str(x) for x in (d.get("stations") or [])),
+            storage=tuple(str(x) for x in (d.get("storage") or [])),
+            truck=tuple(str(x) for x in (d.get("truck") or [])),
+        )
+    return out
+
+
+def _parse_beam_types(raw: dict) -> dict[str, BeamTypeDef]:
+    """[[beam_types]] → {key: BeamTypeDef}。缺省返回 {}（旧需求没有类型表）。"""
+    arr = raw.get("beam_types")
+    if not arr:
+        return {}
+    out: dict[str, BeamTypeDef] = {}
+    for d in arr:
+        if not isinstance(d, dict):
+            raise ValueError("[[beam_types]] 需为表数组")
+        key = str(d.get("key", "")).strip()
+        if not key:
+            raise ValueError("[[beam_types]] 缺 key")
+        if key in out:
+            raise ValueError(f"[[beam_types]] 重复 key {key!r}")
+        due = d.get("due_h")
+        out[key] = BeamTypeDef(
+            key=key,
+            label=str(d.get("label", "")),
+            line=str(d.get("line", "")),
+            zone=str(d.get("zone", "")),
+            kind=str(d.get("kind", "flexible_ring")),
+            qty=int(d.get("qty", 0)),
+            qty_raw=float(d.get("qty_raw", d.get("qty", 0))),
+            rate_per_month=float(d.get("rate_per_month", 0.0)),
+            months=float(d.get("months", 0.0)),
+            start_month=float(d.get("start_month", 0.0)),
+            release_time_h=float(d.get("release_time_h", 0.0)),
+            due_h=None if due is None else float(due),
+            route_template=str(d.get("route_template", d.get("kind", ""))),
+            template=str(d.get("template", "")),
+            source=str(d.get("source", "")),
+        )
+    return out
+
+
+def _parse_demand(raw: dict, *, required: bool = False) -> tuple:
     if not raw.get("demand"):
+        if required:
+            raise ValueError(
+                "需求文件里没有 [[demand]] —— 拒绝回落到默认的 20×B32 + 10×T24。\n"
+                "如果这是一份空计划，请显式删掉需求文件；否则补上至少一条 [[demand]]。\n"
+                "（空需求静默回落是历史坑：看着跑通、数字却是默认需求。）")
         return DEFAULT_DEMAND
     from .data import BeamDemand, BeamItem, expand_demand
 
@@ -1021,6 +1170,41 @@ def _build_parallel_lines(parallel) -> list[str]:
                 if st.wait_free:
                     L.append(f"wait_free = {st.wait_free!r}")
                 L.append("")
+    return L
+
+
+def _build_lines_lines(lines) -> list[str]:
+    """[lines.<id>]：产线的静态身份与名下工位（校验/报表用）。"""
+    if not lines:
+        return []
+    L = ["", "# ---- 产线归属（校验/报表用；引擎调度仍按池与轨道） ----"]
+    for lid, ln in lines.items():
+        L += [f"[lines.{lid}]", f"zone = {ln.zone!r}", f"kind = {ln.kind!r}",
+              f"display_name = {ln.display_name!r}", f"pallets = {ln.pallets}",
+              f"template = {ln.template!r}", f"pallet_pool = {ln.pallet_pool!r}",
+              f"gantry_pool = {ln.gantry_pool!r}",
+              f"stations = {list(ln.stations)!r}",
+              f"storage = {list(ln.storage)!r}",
+              f"truck = {list(ln.truck)!r}", ""]
+    return L
+
+
+def _build_beam_types_lines(types) -> list[str]:
+    """[[beam_types]]：每个生产阶段一条。key 必须对应一条 [[routes.key]]。"""
+    if not types:
+        return []
+    L = ["", "# ---- 梁型/生产阶段（每段一条，key 对应 [[routes.key]]） ----"]
+    for t in types.values():
+        L += ["", "[[beam_types]]", f"key = {t.key!r}", f"label = {t.label!r}",
+              f"line = {t.line!r}", f"zone = {t.zone!r}", f"kind = {t.kind!r}",
+              f"qty = {t.qty}", f"qty_raw = {t.qty_raw!r}",
+              f"rate_per_month = {t.rate_per_month!r}",
+              f"months = {t.months!r}", f"start_month = {t.start_month!r}",
+              f"release_time_h = {t.release_time_h!r}"]
+        if t.due_h is not None:
+            L.append(f"due_h = {t.due_h!r}")
+        L += [f"route_template = {t.route_template!r}",
+              f"template = {t.template!r}", f"source = {t.source!r}"]
     return L
 
 

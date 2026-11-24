@@ -28,6 +28,12 @@ const SCHEMA := 1
 
 var rows: Array[DemandRow] = []
 
+## 梁型/生产阶段登记（`[[beam_types]]`）。每段一条：梁型 × 产线 × 时间窗。
+## 旧项目没有这一段 → 空数组，生成器走旧的"按 beam_type 去重"路径。
+var types: Array = []          # Array[BeamTypeDef]
+## 数据来源（Excel 路径/sha256/对账摘要），只用于追溯与界面展示。
+var source: Dictionary = {}
+
 ## **架梁节奏**：从 `install_start` 起、每天架 `install_per_day` 片。
 ##
 ## 这是"逐片指定 `install_h`"的**另一种写法**（`DemandRow.install_h` 为 -1 的行就交给它排）。
@@ -71,6 +77,13 @@ func to_dict() -> Dictionary:
 		d["install_start"] = install_start
 	if install_per_day > 0.0:
 		d["install_per_day"] = install_per_day
+	if not types.is_empty():
+		var ts: Array = []
+		for t in types:
+			ts.append((t as BeamTypeDef).to_dict())
+		d["types"] = ts
+	if not source.is_empty():
+		d["source"] = source.duplicate(true)
 	return d
 
 
@@ -83,6 +96,11 @@ static func from_dict(d: Dictionary) -> DemandPlan:
 		p.install_start = float(d["install_start"])
 	if d.has("install_per_day") and d["install_per_day"] != null:
 		p.install_per_day = float(d["install_per_day"])
+	for t in d.get("types", []):
+		if typeof(t) == TYPE_DICTIONARY:
+			p.types.append(BeamTypeDef.from_dict(t as Dictionary))
+	if d.has("source") and typeof(d["source"]) == TYPE_DICTIONARY:
+		p.source = (d["source"] as Dictionary).duplicate(true)
 	return p
 
 

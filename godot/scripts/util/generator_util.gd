@@ -9,6 +9,92 @@ const XFER_DOCK_M := 1.0
 const XFER_DEFAULT_TIME_MIN := 10.0
 const XFER_DEFAULT_COUNT := 1
 
+## 产线类型的两个合法值。与后端 `beamyard/config.py:LINE_KINDS` 同口径。
+const LINE_KINDS := ["flexible_ring", "external_mold_quick"]
+
+
+## 站点所属工区：挂轨站**从轨道继承**；自由站才用 `StationDef.zone` 自己的值。
+## 两处都写且冲突由 `zone_errors()` 报出来。
+static func station_zone(layout: YardLayout, sd: StationDef) -> String:
+	if sd == null:
+		return ""
+	if sd.rail != "":
+		for r in layout.rails:
+			var rd := r as Dictionary
+			if str(rd.get("id", "")) == sd.rail:
+				return str(rd.get("zone", ""))
+	return sd.zone
+
+
+## 多工区布局的硬校验（生成配置前调用，**不要**放进每帧的 ensure_derived）。
+## 返回空 = 通过。每条都点名到具体的线/轨/站。
+static func zone_errors(layout: YardLayout) -> PackedStringArray:
+	var errs: PackedStringArray = []
+	var line_ids := {}
+	var gantry_by_zone := {}
+	var has_zoned_gantry := false
+	var fwd_total := 0
+	var fwd_with_id := 0
+	for r in layout.rails:
+		var rd := r as Dictionary
+		var rid := str(rd.get("id", ""))
+		var kind := str(rd.get("kind", ""))
+		var role := str(rd.get("role", ""))
+		var z := str(rd.get("zone", ""))
+		if kind == "pallet" and role == "forward":
+			fwd_total += 1
+			var lid := str(rd.get("line_id", ""))
+			if lid != "":
+				fwd_with_id += 1
+			if lid != "":
+				if line_ids.has(lid):
+					errs.append("line_id 重复：%s（%s 与 %s）" % [lid, line_ids[lid], rid])
+				else:
+					line_ids[lid] = rid
+				var lk := str(rd.get("line_kind", "flexible_ring"))
+				if not LINE_KINDS.has(lk):
+					errs.append("产线 %s 的 line_kind=%s 认不出（只认 %s）"
+						% [lid, lk, str(LINE_KINDS)])
+		if kind == "gantry" and z != "":
+			has_zoned_gantry = true
+			if gantry_by_zone.has(z):
+				errs.append("工区 %s 有多条龙门吊轨：%s 与 %s（本版约定每区一条）"
+					% [z, gantry_by_zone[z], rid])
+			else:
+				gantry_by_zone[z] = rid
+	if fwd_total > 1 and fwd_with_id != 0 and fwd_with_id != fwd_total:
+		errs.append("前进轨有的写了 line_id、有的没写（%d/%d）—— 多线布局必须每条都写"
+			% [fwd_with_id, fwd_total])
+
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.rail != "":
+			var rz := ""
+			for r in layout.rails:
+				var rd := r as Dictionary
+				if str(rd.get("id", "")) == sd.rail:
+					rz = str(rd.get("zone", ""))
+					break
+			if sd.zone != "" and rz != "" and sd.zone != rz:
+				errs.append("站 %s 的 zone=%s 与所在轨 %s 的 zone=%s 冲突"
+					% [sd.id, sd.zone, sd.rail, rz])
+			continue
+		if not has_zoned_gantry:
+			continue      # 旧单区布局：不强制 zone
+		if sd.type in ["storage", "truck"] and sd.zone == "":
+			errs.append("多工区布局：自由站 %s（%s）没有 zone" % [sd.id, sd.type])
+		if sd.zone != "" and not gantry_by_zone.has(sd.zone):
+			errs.append("站 %s 的 zone=%s 没有对应的龙门吊轨" % [sd.id, sd.zone])
+	return errs
+
+
+static func _rail_by_id(layout: YardLayout, rid: String) -> Dictionary:
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("id", "")) == rid:
+			return rd
+	return {}
+
 ## 龙门吊环：全部空间站（排除 mover/equipment）按质心角排序成闭环。
 static func rebuild_gantry_ring(layout: YardLayout) -> void:
 	var tid := "gantry_ring"
@@ -118,10 +204,13 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		_build_raceway(layout)
 		_write_back_rail_station_pos(layout)   # 后置条件，见该函数的注释
 		return
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs", "bed"]
 	layout.tracks.clear()
 	layout.movers.clear()
 	layout.mover_pools.clear()
+	var line_pallets := {}
+	var global_pallets: Array = []
+	var gantry_members := {}
 	for r in layout.rails:
 		var rd := r as Dictionary
 		var ends: Array = rd.get("ends", [])
@@ -132,6 +221,8 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		var dir := (p1 - p0).normalized()
 		var rid := str(rd.get("id", "rail"))
 		var kind := str(rd.get("kind", "pallet"))
+		var rzone := str(rd.get("zone", ""))
+		var line_id := str(rd.get("line_id", ""))
 		var entries: Array = []  # [{id, frame(沿轨里程/横向, px), pos(世界 px)}]
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
@@ -152,6 +243,9 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 				if sd.rail == rid and sd.type != "mover":
 					continue  # 其它资源不允许挂龙门吊轨
 				if sd.type not in SERVED:
+					continue
+				# 多工区：别的工区的站不投影到本区龙门吊轨
+				if rzone != "" and station_zone(layout, sd) != rzone:
 					continue
 				var rf := _rail_frame(sd, layout, p0, dir)
 				entries.append({"id": sd.id, "frame": rf["frame"], "pos": rf["pos"]})
@@ -192,16 +286,27 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 			layout.movers.append({
 				"id": sd.id, "kind": km, "track": rid + "_loop", "start": first,
 				"speed_mps": float(sd.params.get("speed_mps", 1.0 if km == "pallet" else 0.5)),
+				"line_id": line_id, "zone": rzone,
 			})
-	# 移动体池
-	var pallets: Array = []
-	for m in layout.movers:
-		if str((m as Dictionary).get("kind", "")) == "pallet":
-			pallets.append(str((m as Dictionary).get("id", "")))
-	if pallets.is_empty():
-		layout.mover_pools.erase("pallet")
-	else:
-		layout.mover_pools["pallet"] = pallets
+			if km == "pallet":
+				if line_id != "":
+					if not line_pallets.has(line_id):
+						line_pallets[line_id] = []
+					(line_pallets[line_id] as Array).append(sd.id)
+				else:
+					global_pallets.append(sd.id)
+			elif rzone != "":
+				if not gantry_members.has(rzone):
+					gantry_members[rzone] = []
+				(gantry_members[rzone] as Array).append(sd.id)
+	# 移动体池：有 line_id/zone 就按线/区切；旧布局仍用一个全局 pallet 池
+	for lid in line_pallets:
+		layout.mover_pools["pallet_" + str(lid)] = line_pallets[lid]
+	if line_pallets.is_empty() and not global_pallets.is_empty():
+		layout.mover_pools["pallet"] = global_pallets
+	for z in gantry_members:
+		if not (gantry_members[z] as Array).is_empty():
+			layout.mover_pools["gantry_" + str(z)] = gantry_members[z]
 	_write_back_rail_station_pos(layout)       # 后置条件，见该函数的注释
 
 
@@ -306,8 +411,15 @@ static func xfer_ends(layout: YardLayout) -> Dictionary:
 		var a := Vector2(float((e[0] as Array)[0]), float((e[0] as Array)[1]))
 		var b := Vector2(float((e[1] as Array)[0]), float((e[1] as Array)[1]))
 		var mid := (a + b) * 0.5
-		var bucket := head \
-			if absf(mid[i] - float(g["head"])) <= absf(mid[i] - float(g["tail"])) else tail
+		# 多工区：几何上的"头/尾"是按全局轨向导算的，三个工区会串。
+		# 显式写 `end = 'head'|'tail'` 时以它为准；旧布局没有这个键才走几何判断。
+		var declared := str(rd.get("end", ""))
+		var bucket := head
+		if declared == "tail":
+			bucket = tail
+		elif declared != "head":
+			bucket = head \
+				if absf(mid[i] - float(g["head"])) <= absf(mid[i] - float(g["tail"])) else tail
 		bucket.append({
 			"id": str(rd.get("id", "")),
 			"time_min": float(rd.get("xfer_time_min", XFER_DEFAULT_TIME_MIN)),
@@ -419,7 +531,8 @@ static func _build_raceway(layout: YardLayout) -> void:
 	layout.movers.clear()
 	layout.mover_pools.clear()
 	var fwd_rids: Array = []
-	var ret_id := ""
+	var return_by_zone := {}
+	var default_return := ""
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "pallet":
@@ -427,14 +540,22 @@ static func _build_raceway(layout: YardLayout) -> void:
 		var role := str(rd.get("role", ""))
 		if role == "forward":
 			fwd_rids.append(str(rd.get("id", "")))
-		elif role == "return" and ret_id == "":
-			# **第一条赢**（不是最后一条）：回放侧的 `RailPath._return_rail` 也是"第一条赢"
-			# （`rail_path.gd:84` 的 `== ""` 才赋值）。两边口径必须一致 ——
-			# 否则一旦存在两条返回线（复制轨道很容易造出来），生成器和回放会走**不同的回程线**。
-			ret_id = str(rd.get("id", ""))
+		elif role == "return":
+			var z := str(rd.get("zone", ""))
+			# 多工区：每条前进线用**同工区**的返回轨。同区没有时才退回第一条。
+			if z != "" and not return_by_zone.has(z):
+				return_by_zone[z] = str(rd.get("id", ""))
+			if default_return == "":
+				default_return = str(rd.get("id", ""))
 	# 边长的唯一权威：**沿物理轨道走出来的路径长度**（RailPath，与回放画的同一条路径）。
 	var rp := RailPath.build(layout)
+	var line_pallets := {}
+	var global_pallets: Array = []
 	for rid in fwd_rids:
+		var fwd := _rail_by_id(layout, rid)
+		var zone := str(fwd.get("zone", ""))
+		var line_id := str(fwd.get("line_id", ""))
+		var ret_id := str(return_by_zone.get(zone, default_return))
 		var sts := _rail_stations_by_offset(layout, rid)
 		if sts.size() < 2:
 			continue   # 一条线上只有 0~1 个站，环没意义（后端要求 ≥2 个位置）
@@ -449,7 +570,7 @@ static func _build_raceway(layout: YardLayout) -> void:
 			# 闭环那条边（末站 → 首站）是台车的**回程**：必须绕返回线走，
 			# 不能抄线尾横移轨的近路倒着退回
 			if i == n - 1 and ret_id != "":
-				var pts_r := rp.path_via_return(a, b)
+				var pts_r := rp.path_via_return(a, b, ret_id)
 				if pts_r.size() >= 2:
 					edg["%s-%s" % [a, b]] = maxf(
 						RailPath.polyline_length(pts_r) * layout.scale_m_per_px, 0.01)
@@ -468,21 +589,36 @@ static func _build_raceway(layout: YardLayout) -> void:
 			layout.movers.append({
 				"id": sd.id, "kind": "pallet", "track": ring_id, "start": st,
 				"speed_mps": float(sd.params.get("speed_mps", 1.0)),
+				"line_id": line_id, "zone": zone,
 			})
+			if line_id != "":
+				if not line_pallets.has(line_id):
+					line_pallets[line_id] = []
+				(line_pallets[line_id] as Array).append(sd.id)
+			else:
+				global_pallets.append(sd.id)
 	_build_non_pallet_rings(layout)  # 最后：龙门吊轨（此时前进/返回线站点坐标已落实，投影准确）
-	# 移动体池
-	var pallets: Array = []
-	for m in layout.movers:
-		if str((m as Dictionary).get("kind", "")) == "pallet":
-			pallets.append(str((m as Dictionary).get("id", "")))
-	if pallets.is_empty():
-		layout.mover_pools.erase("pallet")
-	else:
-		layout.mover_pools["pallet"] = pallets
+	# 台座池：有 line_id 就按线切（**互不重叠**）；旧布局没有 line_id → 仍用一个全局 pallet 池。
+	for lid in line_pallets:
+		layout.mover_pools["pallet_" + str(lid)] = line_pallets[lid]
+	if line_pallets.is_empty() and not global_pallets.is_empty():
+		layout.mover_pools["pallet"] = global_pallets
 
 
 static func _build_non_pallet_rings(layout: YardLayout) -> void:
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs", "bed"]
+	# 每个工区几条龙门吊轨 —— 决定池名是否要带轨 id（本版约定每区一条，多条由 zone_errors 报）
+	var rails_by_zone := {}
+	for r in layout.rails:
+		var rd0 := r as Dictionary
+		if str(rd0.get("kind", "")) != "gantry":
+			continue
+		var z0 := str(rd0.get("zone", ""))
+		if z0 == "":
+			continue
+		if not rails_by_zone.has(z0):
+			rails_by_zone[z0] = []
+		(rails_by_zone[z0] as Array).append(str(rd0.get("id", "")))
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "gantry":
@@ -494,6 +630,7 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var dir := (p1 - p0).normalized()
 		var rid := str(rd.get("id", "rail"))
+		var rzone := str(rd.get("zone", ""))
 		var entries: Array = []  # [{id, frame(沿轨里程/横向, px), pos(世界 px)}]
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
@@ -502,6 +639,9 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 			if sd.rail == rid and sd.type != "mover":
 				continue
 			if sd.type not in SERVED:
+				continue
+			# 多工区：别的工区的站不投影到本区龙门吊轨
+			if rzone != "" and station_zone(layout, sd) != rzone:
 				continue
 			var rf := _rail_frame(sd, layout, p0, dir)
 			entries.append({"id": sd.id, "frame": rf["frame"], "pos": rf["pos"]})
@@ -524,6 +664,7 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 					_l1_edge_m(entries[i - 1]["pos"], entries[i]["pos"], layout.scale_m_per_px)
 		var first := str(entries[0]["id"])
 		layout.tracks.append({"id": rid + "_line", "kind": "path", "order": positions, "edges": edg})
+		var members: Array = []
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
 			if sd.rail != rid or sd.type != "mover":
@@ -531,7 +672,14 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 			layout.movers.append({
 				"id": sd.id, "kind": "gantry", "track": rid + "_line", "start": first,
 				"speed_mps": float(sd.params.get("speed_mps", 0.5)),
+				"zone": rzone,
 			})
+			members.append(sd.id)
+		if rzone != "" and not members.is_empty():
+			var pname := "gantry_" + rzone
+			if (rails_by_zone.get(rzone, []) as Array).size() > 1:
+				pname += "_" + rid
+			layout.mover_pools[pname] = members
 
 
 static func _rail_stations_by_offset(layout: YardLayout, rid: String) -> Array:
@@ -626,8 +774,12 @@ static func gantry_span_warnings(layout: YardLayout) -> Array:
 			continue
 		# 横向距离按"到中心线**段**的最近距离"算 —— 与回放取锚点的口径一致（不会把轨端外的站点算远）
 		var bad: Array = []
+		var rzone := str(rd.get("zone", ""))
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef
+			# 多工区：别的工区的站不归这条龙门吊轨管，别把它们算成"横向超宽"
+			if rzone != "" and station_zone(layout, sd) != rzone:
+				continue
 			var pos := _station_pos(layout, sd.id)
 			var lat_m := pos.distance_to(Geometry2D.get_closest_point_to_segment(pos, p0, p1)) \
 				* layout.scale_m_per_px

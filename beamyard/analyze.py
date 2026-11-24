@@ -142,6 +142,44 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
     for tip in bottleneck_top(ref, labels=labels):
         L.append("  " + tip)
 
+    # ----- 按线 / 区 / 型（多梁型配置才有） -----
+    if sr.cfg is not None and sr.cfg.beam_types:
+        from .kpi import all_kpis
+        k = all_kpis(sr.cfg, sr.rep_outputs[0])
+        L.append("")
+        L.append("-- 按产线（首个复现；速率=本线首放行→末产成）--")
+        L.append(f"{'产线':<6}{'工区':<5}{'类型':<13}{'计划':>6}{'产出':>6}"
+                 f"{'速率(片/月)':>12}   首要瓶颈")
+        for lid in sorted(k["by_line"]):
+            x = k["by_line"][lid]
+            rate = "" if x["rate_per_month"] is None else f"{x['rate_per_month']:.1f}"
+            b = x["bottlenecks"][0] if x["bottlenecks"] else {}
+            bu = b.get("active_utilization", b.get("utilization", 0.0))
+            L.append(f"{lid:<6}{x['zone']:<5}{x['kind']:<13}{x['planned_qty']:>6}"
+                     f"{x['produced_qty']:>6}{rate:>12}   "
+                     f"{b.get('resource','')}({bu:.0%},"
+                     f"均等{b.get('avg_wait_h',0):.0f}h)")
+        L.append("")
+        L.append("-- 按工区（首个复现）--")
+        L.append(f"{'工区':<6}{'产线数':>6}{'计划':>7}{'产出':>7}{'速率(片/月)':>12}"
+                 f"{'龙门吊利用率':>14}{'龙门吊均等(h)':>14}")
+        for z in sorted(k["by_zone"]):
+            x = k["by_zone"][z]
+            rate = "" if x["rate_per_month"] is None else f"{x['rate_per_month']:.1f}"
+            gu = "" if x["gantry_utilization"] is None else f"{x['gantry_utilization']:.0%}"
+            gw = "" if x["gantry_avg_wait_h"] is None else f"{x['gantry_avg_wait_h']:.1f}"
+            L.append(f"{z:<6}{len(x['lines']):>6}{x['planned_qty']:>7}{x['produced_qty']:>7}"
+                     f"{rate:>12}{gu:>14}{gw:>14}")
+        L.append("")
+        L.append("-- 按梁型（首个复现）--")
+        L.append(f"{'梁型':<12}{'中文':<10}{'线/区':<9}{'计划':>6}{'产出':>6}"
+                 f"{'平均交付(h)':>12}{'逾期':>6}")
+        for key in sorted(k["by_type"]):
+            x = k["by_type"][key]
+            cyc = "" if x["avg_cycle_h"] is None else f"{x['avg_cycle_h']:.1f}"
+            L.append(f"{x['key']:<12}{x['label']:<10}{x['line'] + '/' + x['zone']:<9}"
+                     f"{x['planned_qty']:>6}{x['produced_qty']:>6}{cyc:>12}{x['late_qty']:>6}")
+
     # ----- 走行统计（移动体） -----
     L.append("")
     L.append("-- 走行统计（龙门吊/轨道小车，首个复现）--")
@@ -162,8 +200,9 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
     due_map = {d.beam_id: d.due_h for d in cfg.demand}
     install_map = {d.beam_id: d.install_h for d in cfg.demand}
     release_map = {d.beam_id: d.release_time for d in cfg.demand}  # 进攻场/流水基准
-    L.append(f"{'梁号':<12}{'梁型':<6}{'进场(h)':>9}{'产成(h)':>10}{'装车(h)':>10}"
-             f"{'流水(天)':>10}{'due(h)':>9}{'架梁(h)':>10}{'状态':>8}")
+    type_by_id = {d.beam_id: d.beam_type for d in cfg.demand}
+    L.append(f"{'梁号':<12}{'梁型':<10}{'线/区':<9}{'进场(h)':>9}{'产成(h)':>10}"
+             f"{'装车(h)':>10}{'流水(天)':>10}{'due(h)':>9}{'架梁(h)':>10}{'状态':>8}")
     n_late_inst = 0
     for i, (bid, pt, sh) in enumerate(bt):
         if i == 25:
@@ -187,7 +226,11 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
             status = "—"
         col_inst = "" if inst is None else f"{inst:.1f}"
         rel = release_map.get(bid, 0.0)
-        L.append(f"{bid:<12}{bid.split('-')[0]:<6}{rel:>9.1f}{pt:>10.1f}{sh:>10.1f}"
+        tkey = type_by_id.get(bid, "")
+        tinfo = cfg.beam_types.get(tkey)
+        tlabel = (tinfo.label if tinfo is not None and tinfo.label else tkey)
+        line_zone = (f"{tinfo.line}/{tinfo.zone}" if tinfo is not None else "")
+        L.append(f"{bid:<12}{tlabel:<10}{line_zone:<9}{rel:>9.1f}{pt:>10.1f}{sh:>10.1f}"
                  f"{(sh - rel)/24:>10.2f}{(str(due) if due is not None else ''):>9}"
                  f"{col_inst:>10}{status:>8}")
     if n_late_inst:

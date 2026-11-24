@@ -29,6 +29,59 @@ _EVENT_ORDER = {
 }
 
 
+def _beam_meta(cfg: RunConfig, d) -> dict:
+    t = cfg.beam_types.get(d.beam_type)
+    return {
+        "id": d.beam_id, "type": d.beam_type,
+        "line": t.line if t is not None else "",
+        "zone": t.zone if t is not None else "",
+        "type_label": (t.label if t is not None and t.label else d.beam_type),
+        "release_time_h": d.release_time,
+        "due_h": d.due_h, "install_h": d.install_h,
+    }
+
+
+def _zones_meta(cfg: RunConfig) -> dict:
+    zones: dict[str, dict] = {}
+    for lid, ln in cfg.lines.items():
+        z = ln.zone or "?"
+        zz = zones.setdefault(z, {"lines": [], "gantry_pools": [], "storage": [], "truck": []})
+        zz["lines"].append(lid)
+        if ln.gantry_pool and ln.gantry_pool not in zz["gantry_pools"]:
+            zz["gantry_pools"].append(ln.gantry_pool)
+        for s in ln.storage:
+            if s not in zz["storage"]:
+                zz["storage"].append(s)
+        for s in ln.truck:
+            if s not in zz["truck"]:
+                zz["truck"].append(s)
+    for zz in zones.values():
+        zz["lines"].sort()
+    return zones
+
+
+def _resource_meta(cfg: RunConfig) -> dict:
+    """资源键 → 归属（线/区/类别）。回放分组/监视器分组读它，不解析名字。"""
+    out: dict[str, dict] = {}
+
+    def put(key: str, lid: str, zone: str, kind: str) -> None:
+        if key:
+            out.setdefault(key, {"line": lid, "zone": zone, "kind": kind})
+
+    for lid, ln in cfg.lines.items():
+        put(ln.pallet_pool, lid, ln.zone, "pallet_pool")
+        put(ln.gantry_pool, lid, ln.zone, "gantry_pool")
+        put(f"jig_{lid}", lid, ln.zone, "jig")
+        put(f"rebar_crew_{lid}", lid, ln.zone, "rebar_crew")
+        for s in ln.stations:
+            put(s, lid, ln.zone, "station")
+        for s in ln.storage:
+            put(s, lid, ln.zone, "storage")
+        for s in ln.truck:
+            put(s, lid, ln.zone, "truck")
+    return out
+
+
 def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
     s = cfg.scenario
     caps = cfg.full_capacity_registry()
@@ -57,18 +110,39 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
         #     胎架上、台车也被涂成梁色"。老回放读 v5 之前**不会报错**：它认不出
         #     `load_placed`，静静按老办法反推，照旧画错（实测 t=16.6119–16.6555）。
         #     所以版本闸门跟着升到 5。
-        "version": 5,
+        # v6：多梁型/多产线/多工区。梁带上 line/zone/type_label；
+        #     meta 增加 lines / zones / type_registry / resource_meta ——
+        #     回放按梁型/产线/工区分组时**读表，不靠梁号前缀或资源名猜**。
+        #     老回放读 v6 不认识这些键，会退回按梁号着色（数字没错、分组错），
+        #     所以版本闸门跟着升到 6，要求重导。
+        "version": 6,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
         "seed": s.seed,
         "completion_event": s.completion_event,
-        "beams": [
-            {"id": d.beam_id, "type": d.beam_type,
-             "release_time_h": d.release_time,
-             "due_h": d.due_h, "install_h": d.install_h}
-            for d in cfg.demand
-        ],
+        "beams": [_beam_meta(cfg, d) for d in cfg.demand],
+        "type_registry": {
+            key: {
+                "label": t.label, "line": t.line, "zone": t.zone, "kind": t.kind,
+                "qty": t.qty, "rate_per_month": t.rate_per_month,
+                "months": t.months, "start_month": t.start_month,
+                "release_time_h": t.release_time_h, "due_h": t.due_h,
+            }
+            for key, t in cfg.beam_types.items()
+        },
+        "lines": {
+            lid: {
+                "zone": ln.zone, "kind": ln.kind, "display_name": ln.display_name,
+                "pallets": ln.pallets, "pallet_pool": ln.pallet_pool,
+                "gantry_pool": ln.gantry_pool, "template": ln.template,
+                "stations": list(ln.stations), "storage": list(ln.storage),
+                "truck": list(ln.truck),
+            }
+            for lid, ln in cfg.lines.items()
+        },
+        "zones": _zones_meta(cfg),
+        "resource_meta": _resource_meta(cfg),
         "resources": {
             key: {"cap": cap, "label": _res_cn(key, labels)}
             for key, cap in caps.items() if cap >= 1

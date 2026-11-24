@@ -9,6 +9,8 @@ var tracks: Dictionary = {}       # 名字 -> TrackDef
 var movers: Dictionary = {}       # 名字 -> MoverDef
 var mover_pools: Dictionary = {}  # 池名 -> Array[移动体名]（move 可引用池名）
 var demand: Array[DemandRow] = []
+var lines: Dictionary = {}        # line_id -> LineDef（归属校验/报表用）
+var types: Dictionary = {}        # 梁型 key -> BeamTypeDef（生产阶段）
 
 
 func add_route(beam_type: String, steps: Array) -> void:

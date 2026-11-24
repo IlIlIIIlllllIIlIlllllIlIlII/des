@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 from .config import RunConfig, ScenarioParams, default_demand
@@ -98,13 +99,11 @@ def _apply_cli(cfg: RunConfig, args) -> RunConfig:
     if getattr(args, "demand_csv", None):
         dem = load_demand_csv(args.demand_csv)
         validate_demand(dem, cfg.routes)
-        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem,
-                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers,
-                        mover_pools=cfg.mover_pools)
+        # `replace` 而不是手工重建：手工重建会把 lines/beam_types 之类的新字段
+        # 悄悄丢掉，校验就形同虚设。
+        cfg = replace(cfg, demand=dem)
     else:
-        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=cfg.demand,
-                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers,
-                        mover_pools=cfg.mover_pools)
+        cfg = replace(cfg)
     if getattr(args, "out", None):
         Path(args.out).mkdir(parents=True, exist_ok=True)
     return cfg
@@ -129,15 +128,7 @@ def _finalize_cfg(cfg: RunConfig, args) -> RunConfig:
     if args.no_detail:
         kwargs["collect_detail"] = False
     if kwargs:
-        cfg = RunConfig(
-            scenario=cfg.scenario.override(**kwargs),
-            routes=cfg.routes,
-            demand=cfg.demand,
-            parallel=cfg.parallel,
-            tracks=cfg.tracks,
-            movers=cfg.movers,
-            mover_pools=cfg.mover_pools,
-        )
+        cfg = replace(cfg, scenario=cfg.scenario.override(**kwargs))
     if cfg.scenario.replications < 1:
         raise SystemExit("replications 必须 >= 1")
     return cfg
@@ -299,8 +290,7 @@ def cmd_backfill(args) -> int:
     if getattr(args, "demand_csv", None):
         dem = load_demand_csv(args.demand_csv)
         validate_demand(dem, cfg.routes)
-        cfg = RunConfig(scenario=cfg.scenario, routes=cfg.routes, demand=dem,
-                        parallel=cfg.parallel, tracks=cfg.tracks, movers=cfg.movers)
+        cfg = replace(cfg, demand=dem)
     factor = args.factor or 1.0
     iters = getattr(args, "iters", None) or 3
     print(f"▶ 倒排投产计划（基线=release全0满负荷实测×factor={factor}，迭代修正={iters}轮），"

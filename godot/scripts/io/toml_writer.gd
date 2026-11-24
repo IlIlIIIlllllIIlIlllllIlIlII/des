@@ -158,9 +158,9 @@ static func write_process(cfg: RunConfig) -> String:
 	var parts: Array = ["# 施工工序流程（工序链，可增删/调序步骤）"]
 	parts.append_array(_routes_lines(cfg.routes))
 	parts.append_array(_parallel_lines(cfg.parallel))
-	parts.append_array(_tracks_lines(cfg.tracks))
-	parts.append_array(_movers_lines(cfg.movers))
-	parts.append_array(_mover_pools_lines(cfg.mover_pools))
+	var program := write_program_sections(cfg)
+	if program != "":
+		parts.append(program)
 	return "\n".join(PackedStringArray(parts))
 
 
@@ -171,10 +171,65 @@ static func write_process(cfg: RunConfig) -> String:
 ## 产出的轨道与移动体就会漂开，而"轨道对不上"要到真跑仿真时才看得出来。
 static func write_program_sections(cfg: RunConfig) -> String:
 	var parts: Array = []
+	parts.append_array(_lines_lines(cfg.lines))
 	parts.append_array(_tracks_lines(cfg.tracks))
 	parts.append_array(_movers_lines(cfg.movers))
 	parts.append_array(_mover_pools_lines(cfg.mover_pools))
 	return "\n".join(PackedStringArray(parts))
+
+
+## [lines.<id>]：产线的静态身份与名下工位。校验/报表用，调度仍按池与轨道。
+static func _lines_lines(lines: Dictionary) -> Array:
+	if lines.is_empty():
+		return []
+	var L: Array = ["", "# ---- 产线归属（校验/报表用；引擎调度仍按池与轨道） ----"]
+	for lid in lines:
+		var ln := lines[lid] as LineDef
+		if ln == null:
+			continue
+		L.append("[lines.%s]" % str(lid))
+		L.append("zone = %s" % repr_str(ln.zone))
+		L.append("kind = %s" % repr_str(ln.kind))
+		L.append("display_name = %s" % repr_str(ln.display_name))
+		L.append("pallets = %d" % ln.pallets)
+		L.append("template = %s" % repr_str(ln.template))
+		L.append("pallet_pool = %s" % repr_str(ln.pallet_pool))
+		L.append("gantry_pool = %s" % repr_str(ln.gantry_pool))
+		L.append("stations = %s" % repr_list(ln.stations))
+		L.append("storage = %s" % repr_list(ln.storage))
+		L.append("truck = %s" % repr_list(ln.truck))
+		L.append("")
+	return L
+
+
+## [[beam_types]]：每个生产阶段一条。key 必须对应一条 [[routes.key]]。
+static func _beam_types_lines(types: Array) -> Array:
+	if types.is_empty():
+		return []
+	var L: Array = ["", "# ---- 梁型/生产阶段（每段一条，key 对应 [[routes.key]]） ----"]
+	for t0 in types:
+		var t := t0 as BeamTypeDef
+		if t == null:
+			continue
+		L.append("")
+		L.append("[[beam_types]]")
+		L.append("key = %s" % repr_str(t.key))
+		L.append("label = %s" % repr_str(t.label))
+		L.append("line = %s" % repr_str(t.line))
+		L.append("zone = %s" % repr_str(t.zone))
+		L.append("kind = %s" % repr_str(t.kind))
+		L.append("qty = %d" % t.qty)
+		L.append("qty_raw = %s" % repr_float(t.qty_raw))
+		L.append("rate_per_month = %s" % repr_float(t.rate_per_month))
+		L.append("months = %s" % repr_float(t.months))
+		L.append("start_month = %s" % repr_float(t.start_month))
+		L.append("release_time_h = %s" % repr_float(t.release_time_h))
+		if t.due_h >= 0.0:
+			L.append("due_h = %s" % repr_float(t.due_h))
+		L.append("route_template = %s" % repr_str(t.route_template))
+		L.append("template = %s" % repr_str(t.template))
+		L.append("source = %s" % repr_str(t.source))
+	return L
 
 
 static func _mover_pools_lines(pools: Dictionary) -> Array:
@@ -342,8 +397,10 @@ static func _arr(a: Array[String]) -> String:
 # demand.toml（[[demand]] + [install]/示例注释）
 # ---------------------------------------------------------------------------
 
-static func write_demand(demand: Array, install_start: float, install_per_day: float) -> String:
+static func write_demand(demand: Array, install_start: float, install_per_day: float,
+		types: Array = []) -> String:
 	var L: Array = _demand_lines(demand)
+	L.append_array(_beam_types_lines(types))
 	if install_start != ScenarioParams.NONE_MARKER and install_per_day != ScenarioParams.NONE_MARKER:
 		L.append("")
 		L.append("# ---- 架梁节奏（已设置，改这里即可）----")
@@ -644,6 +701,7 @@ static func validate_runconfig(cfg: RunConfig) -> PackedStringArray:
 			errs.append("移动体 %s：speed 必须 > 0" % str(name))
 	# 移动体池
 	var scaps := cfg.scenario.build_resource_capacities()
+	var member_owner: Dictionary = {}
 	for pname in cfg.mover_pools:
 		var members := cfg.mover_pools[pname] as Array
 		if scaps.has(str(pname)):
@@ -655,4 +713,66 @@ static func validate_runconfig(cfg: RunConfig) -> PackedStringArray:
 		for member in members:
 			if not cfg.movers.has(str(member)):
 				errs.append("移动体池 %s：成员 %s 未定义" % [str(pname), str(member)])
+			if member_owner.has(str(member)):
+				errs.append("移动体 %s 同时在池 %s 与 %s（池容量会虚高）"
+					% [str(member), member_owner[str(member)], str(pname)])
+			member_owner[str(member)] = str(pname)
+
+	# 产线 / 梁型归属（多线模式）
+	if not cfg.lines.is_empty():
+		for lid in cfg.lines:
+			var ln := cfg.lines[lid] as LineDef
+			if ln == null:
+				errs.append("产线 %s：不是 LineDef" % str(lid))
+				continue
+			if ln.line_id != str(lid):
+				errs.append("产线 %s：line_id=%s 与键不一致" % [str(lid), ln.line_id])
+			if ln.pallet_pool != "" and not cfg.mover_pools.has(ln.pallet_pool):
+				errs.append("产线 %s：台座池 %s 未定义" % [str(lid), ln.pallet_pool])
+			if ln.gantry_pool != "" and not cfg.mover_pools.has(ln.gantry_pool):
+				errs.append("产线 %s：龙门吊池 %s 未定义" % [str(lid), ln.gantry_pool])
+			for sid in ln.stations:
+				if not _node_or_resource_exists(cfg, str(sid)):
+					errs.append("产线 %s：工位 %s 不在轨道/资源里" % [str(lid), str(sid)])
+	if not cfg.types.is_empty():
+		for k in cfg.types:
+			var t := cfg.types[k] as BeamTypeDef
+			if t == null:
+				errs.append("梁型 %s：不是 BeamTypeDef" % str(k))
+				continue
+			if t.key != str(k):
+				errs.append("梁型 %s：key=%s 与键不一致" % [str(k), t.key])
+			if not cfg.lines.has(t.line):
+				errs.append("梁型 %s：产线 %s 不存在" % [str(k), t.line])
+				continue
+			if not cfg.routes.has(t.key):
+				errs.append("梁型 %s：缺 [[routes.%s]]" % [str(k), t.key])
+			var ln := cfg.lines[t.line] as LineDef
+			for st0 in cfg.routes.get(t.key, []):
+				var st := st0 as RouteStep
+				if not st.is_move():
+					continue
+				var mv := str(st.move.get("mover", ""))
+				if mv == "pallet" or mv == "gantry1":
+					errs.append("梁型 %s：链里用了全局 %s" % [str(k), mv])
+				elif mv.begins_with("pallet_") and mv != ln.pallet_pool:
+					errs.append("梁型 %s：用了别线的台座池 %s（应为 %s）"
+						% [str(k), mv, ln.pallet_pool])
+				elif mv.begins_with("gantry_") and mv != ln.gantry_pool:
+					errs.append("梁型 %s：用了别区的龙门吊池 %s（应为 %s）"
+						% [str(k), mv, ln.gantry_pool])
+		for it in cfg.demand:
+			if not cfg.types.has(it.beam_type):
+				errs.append("需求梁型 %s 未在 [[beam_types]] 登记" % it.beam_type)
 	return errs
+
+
+static func _node_or_resource_exists(cfg: RunConfig, id: String) -> bool:
+	for tname in cfg.tracks:
+		if (cfg.tracks[tname] as TrackDef).positions.has(id):
+			return true
+	if cfg.movers.has(id):
+		return true
+	if cfg.scenario.extra_resources.has(id):
+		return true
+	return cfg.scenario.build_resource_capacities().has(id)

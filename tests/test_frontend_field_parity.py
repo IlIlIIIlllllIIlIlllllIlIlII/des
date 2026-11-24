@@ -24,7 +24,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from beamyard.config import MoverDef, ScenarioParams, StepDef, TrackDef
+from beamyard.config import BeamTypeDef, LineDef, MoverDef, ScenarioParams, StepDef, TrackDef
 
 GODOT = Path(__file__).resolve().parent.parent / "godot"
 
@@ -59,6 +59,14 @@ def frontend_mover_keys() -> set[str]:
 
 def frontend_scenario_keys() -> set[str]:
     return _gd_vars("scripts/data/scenario_params.gd")
+
+
+def frontend_line_keys() -> set[str]:
+    return _gd_vars("scripts/data/line_def.gd")
+
+
+def frontend_beam_type_keys() -> set[str]:
+    return _gd_vars("scripts/data/beam_type_def.gd")
 
 
 def frontend_move_keys() -> set[str]:
@@ -162,3 +170,15 @@ def test_scenario_keys_match() -> None:
     """场景键：`ScenarioParams` ↔ `godot/scripts/data/scenario_params.gd`。"""
     fe, be = frontend_scenario_keys(), backend_fields(ScenarioParams)
     assert fe == be, f"场景字段不一致：\n{_diff(fe, be)}"
+
+
+def test_line_keys_match() -> None:
+    """产线键：`LineDef` ↔ `godot/scripts/data/line_def.gd`。"""
+    fe, be = frontend_line_keys(), backend_fields(LineDef)
+    assert fe == be, f"产线字段不一致：\n{_diff(fe, be)}"
+
+
+def test_beam_type_keys_match() -> None:
+    """梁型/阶段键：`BeamTypeDef` ↔ `godot/scripts/data/beam_type_def.gd`。"""
+    fe, be = frontend_beam_type_keys(), backend_fields(BeamTypeDef)
+    assert fe == be, f"梁型字段不一致：\n{_diff(fe, be)}"

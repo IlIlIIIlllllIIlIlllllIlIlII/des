@@ -1,0 +1,2274 @@
+{
+  "version": 2,
+  "name": "TJ2-12线3区",
+  "stations": [
+    {
+      "id": "jgil01",
+      "type": "jigs",
+      "rail": "fwd_L01",
+      "offset_m": 2.0,
+      "label": "L01 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar01",
+      "type": "rebar",
+      "rail": "fwd_L01",
+      "offset_m": 6.0,
+      "label": "L01 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p01a",
+      "type": "pallet",
+      "rail": "fwd_L01",
+      "offset_m": 20.0,
+      "label": "L01 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p01b",
+      "type": "pallet",
+      "rail": "fwd_L01",
+      "offset_m": 40.0,
+      "label": "L01 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p01c",
+      "type": "pallet",
+      "rail": "fwd_L01",
+      "offset_m": 60.0,
+      "label": "L01 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p01d",
+      "type": "pallet",
+      "rail": "fwd_L01",
+      "offset_m": 80.0,
+      "label": "L01 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f01",
+      "type": "form",
+      "rail": "fwd_L01",
+      "offset_m": 100.0,
+      "label": "L01 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c01a",
+      "type": "cure",
+      "rail": "fwd_L01",
+      "offset_m": 140.0,
+      "label": "L01 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c01b",
+      "type": "cure",
+      "rail": "fwd_L01",
+      "offset_m": 160.0,
+      "label": "L01 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c01c",
+      "type": "cure",
+      "rail": "fwd_L01",
+      "offset_m": 180.0,
+      "label": "L01 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil02",
+      "type": "jigs",
+      "rail": "fwd_L02",
+      "offset_m": 2.0,
+      "label": "L02 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar02",
+      "type": "rebar",
+      "rail": "fwd_L02",
+      "offset_m": 6.0,
+      "label": "L02 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p02a",
+      "type": "pallet",
+      "rail": "fwd_L02",
+      "offset_m": 20.0,
+      "label": "L02 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p02b",
+      "type": "pallet",
+      "rail": "fwd_L02",
+      "offset_m": 40.0,
+      "label": "L02 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p02c",
+      "type": "pallet",
+      "rail": "fwd_L02",
+      "offset_m": 60.0,
+      "label": "L02 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p02d",
+      "type": "pallet",
+      "rail": "fwd_L02",
+      "offset_m": 80.0,
+      "label": "L02 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f02",
+      "type": "form",
+      "rail": "fwd_L02",
+      "offset_m": 100.0,
+      "label": "L02 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c02a",
+      "type": "cure",
+      "rail": "fwd_L02",
+      "offset_m": 140.0,
+      "label": "L02 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c02b",
+      "type": "cure",
+      "rail": "fwd_L02",
+      "offset_m": 160.0,
+      "label": "L02 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c02c",
+      "type": "cure",
+      "rail": "fwd_L02",
+      "offset_m": 180.0,
+      "label": "L02 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil03",
+      "type": "jigs",
+      "rail": "fwd_L03",
+      "offset_m": 2.0,
+      "label": "L03 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar03",
+      "type": "rebar",
+      "rail": "fwd_L03",
+      "offset_m": 6.0,
+      "label": "L03 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p03a",
+      "type": "pallet",
+      "rail": "fwd_L03",
+      "offset_m": 20.0,
+      "label": "L03 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p03b",
+      "type": "pallet",
+      "rail": "fwd_L03",
+      "offset_m": 40.0,
+      "label": "L03 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p03c",
+      "type": "pallet",
+      "rail": "fwd_L03",
+      "offset_m": 60.0,
+      "label": "L03 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p03d",
+      "type": "pallet",
+      "rail": "fwd_L03",
+      "offset_m": 80.0,
+      "label": "L03 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f03",
+      "type": "form",
+      "rail": "fwd_L03",
+      "offset_m": 100.0,
+      "label": "L03 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c03a",
+      "type": "cure",
+      "rail": "fwd_L03",
+      "offset_m": 140.0,
+      "label": "L03 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c03b",
+      "type": "cure",
+      "rail": "fwd_L03",
+      "offset_m": 160.0,
+      "label": "L03 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c03c",
+      "type": "cure",
+      "rail": "fwd_L03",
+      "offset_m": 180.0,
+      "label": "L03 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil04",
+      "type": "jigs",
+      "rail": "fwd_L04",
+      "offset_m": 2.0,
+      "label": "L04 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar04",
+      "type": "rebar",
+      "rail": "fwd_L04",
+      "offset_m": 6.0,
+      "label": "L04 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p04a",
+      "type": "pallet",
+      "rail": "fwd_L04",
+      "offset_m": 20.0,
+      "label": "L04 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p04b",
+      "type": "pallet",
+      "rail": "fwd_L04",
+      "offset_m": 40.0,
+      "label": "L04 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p04c",
+      "type": "pallet",
+      "rail": "fwd_L04",
+      "offset_m": 60.0,
+      "label": "L04 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p04d",
+      "type": "pallet",
+      "rail": "fwd_L04",
+      "offset_m": 80.0,
+      "label": "L04 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f04",
+      "type": "form",
+      "rail": "fwd_L04",
+      "offset_m": 100.0,
+      "label": "L04 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c04a",
+      "type": "cure",
+      "rail": "fwd_L04",
+      "offset_m": 140.0,
+      "label": "L04 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c04b",
+      "type": "cure",
+      "rail": "fwd_L04",
+      "offset_m": 160.0,
+      "label": "L04 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c04c",
+      "type": "cure",
+      "rail": "fwd_L04",
+      "offset_m": 180.0,
+      "label": "L04 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "gZ1a",
+      "type": "mover",
+      "rail": "gantry_Z1",
+      "offset_m": 40.0,
+      "label": "Z1 龙门吊1",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "gZ1b",
+      "type": "mover",
+      "rail": "gantry_Z1",
+      "offset_m": 160.0,
+      "label": "Z1 龙门吊2",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "sZ1_1",
+      "type": "storage",
+      "pos_px": [
+        100.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_2",
+      "type": "storage",
+      "pos_px": [
+        290.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_3",
+      "type": "storage",
+      "pos_px": [
+        480.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_4",
+      "type": "storage",
+      "pos_px": [
+        670.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_5",
+      "type": "storage",
+      "pos_px": [
+        860.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁5",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_6",
+      "type": "storage",
+      "pos_px": [
+        1050.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁6",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_7",
+      "type": "storage",
+      "pos_px": [
+        1240.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁7",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_8",
+      "type": "storage",
+      "pos_px": [
+        1430.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁8",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_9",
+      "type": "storage",
+      "pos_px": [
+        1620.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁9",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_10",
+      "type": "storage",
+      "pos_px": [
+        1810.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁10",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_11",
+      "type": "storage",
+      "pos_px": [
+        2000.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁11",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ1_12",
+      "type": "storage",
+      "pos_px": [
+        2190.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 存梁12",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "tZ1",
+      "type": "truck",
+      "pos_px": [
+        2360.0,
+        540.0
+      ],
+      "zone": "Z1",
+      "label": "Z1 装车台",
+      "plan_w_m": 4.0,
+      "plan_d_m": 10.0
+    },
+    {
+      "id": "jgil05",
+      "type": "jigs",
+      "rail": "fwd_L05",
+      "offset_m": 2.0,
+      "label": "L05 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar05",
+      "type": "rebar",
+      "rail": "fwd_L05",
+      "offset_m": 6.0,
+      "label": "L05 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p05a",
+      "type": "pallet",
+      "rail": "fwd_L05",
+      "offset_m": 20.0,
+      "label": "L05 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p05b",
+      "type": "pallet",
+      "rail": "fwd_L05",
+      "offset_m": 40.0,
+      "label": "L05 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p05c",
+      "type": "pallet",
+      "rail": "fwd_L05",
+      "offset_m": 60.0,
+      "label": "L05 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p05d",
+      "type": "pallet",
+      "rail": "fwd_L05",
+      "offset_m": 80.0,
+      "label": "L05 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f05",
+      "type": "form",
+      "rail": "fwd_L05",
+      "offset_m": 100.0,
+      "label": "L05 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c05a",
+      "type": "cure",
+      "rail": "fwd_L05",
+      "offset_m": 140.0,
+      "label": "L05 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c05b",
+      "type": "cure",
+      "rail": "fwd_L05",
+      "offset_m": 160.0,
+      "label": "L05 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c05c",
+      "type": "cure",
+      "rail": "fwd_L05",
+      "offset_m": 180.0,
+      "label": "L05 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil06",
+      "type": "jigs",
+      "rail": "fwd_L06",
+      "offset_m": 2.0,
+      "label": "L06 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar06",
+      "type": "rebar",
+      "rail": "fwd_L06",
+      "offset_m": 6.0,
+      "label": "L06 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p06a",
+      "type": "pallet",
+      "rail": "fwd_L06",
+      "offset_m": 20.0,
+      "label": "L06 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p06b",
+      "type": "pallet",
+      "rail": "fwd_L06",
+      "offset_m": 40.0,
+      "label": "L06 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p06c",
+      "type": "pallet",
+      "rail": "fwd_L06",
+      "offset_m": 60.0,
+      "label": "L06 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p06d",
+      "type": "pallet",
+      "rail": "fwd_L06",
+      "offset_m": 80.0,
+      "label": "L06 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f06",
+      "type": "form",
+      "rail": "fwd_L06",
+      "offset_m": 100.0,
+      "label": "L06 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c06a",
+      "type": "cure",
+      "rail": "fwd_L06",
+      "offset_m": 140.0,
+      "label": "L06 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c06b",
+      "type": "cure",
+      "rail": "fwd_L06",
+      "offset_m": 160.0,
+      "label": "L06 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c06c",
+      "type": "cure",
+      "rail": "fwd_L06",
+      "offset_m": 180.0,
+      "label": "L06 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil07",
+      "type": "jigs",
+      "rail": "fwd_L07",
+      "offset_m": 2.0,
+      "label": "L07 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar07",
+      "type": "rebar",
+      "rail": "fwd_L07",
+      "offset_m": 6.0,
+      "label": "L07 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p07a",
+      "type": "pallet",
+      "rail": "fwd_L07",
+      "offset_m": 20.0,
+      "label": "L07 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p07b",
+      "type": "pallet",
+      "rail": "fwd_L07",
+      "offset_m": 40.0,
+      "label": "L07 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p07c",
+      "type": "pallet",
+      "rail": "fwd_L07",
+      "offset_m": 60.0,
+      "label": "L07 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p07d",
+      "type": "pallet",
+      "rail": "fwd_L07",
+      "offset_m": 80.0,
+      "label": "L07 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f07",
+      "type": "form",
+      "rail": "fwd_L07",
+      "offset_m": 100.0,
+      "label": "L07 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c07a",
+      "type": "cure",
+      "rail": "fwd_L07",
+      "offset_m": 140.0,
+      "label": "L07 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c07b",
+      "type": "cure",
+      "rail": "fwd_L07",
+      "offset_m": 160.0,
+      "label": "L07 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c07c",
+      "type": "cure",
+      "rail": "fwd_L07",
+      "offset_m": 180.0,
+      "label": "L07 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil08",
+      "type": "jigs",
+      "rail": "fwd_L08",
+      "offset_m": 2.0,
+      "label": "L08 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar08",
+      "type": "rebar",
+      "rail": "fwd_L08",
+      "offset_m": 6.0,
+      "label": "L08 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p08a",
+      "type": "pallet",
+      "rail": "fwd_L08",
+      "offset_m": 20.0,
+      "label": "L08 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p08b",
+      "type": "pallet",
+      "rail": "fwd_L08",
+      "offset_m": 40.0,
+      "label": "L08 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p08c",
+      "type": "pallet",
+      "rail": "fwd_L08",
+      "offset_m": 60.0,
+      "label": "L08 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p08d",
+      "type": "pallet",
+      "rail": "fwd_L08",
+      "offset_m": 80.0,
+      "label": "L08 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f08",
+      "type": "form",
+      "rail": "fwd_L08",
+      "offset_m": 100.0,
+      "label": "L08 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c08a",
+      "type": "cure",
+      "rail": "fwd_L08",
+      "offset_m": 140.0,
+      "label": "L08 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c08b",
+      "type": "cure",
+      "rail": "fwd_L08",
+      "offset_m": 160.0,
+      "label": "L08 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c08c",
+      "type": "cure",
+      "rail": "fwd_L08",
+      "offset_m": 180.0,
+      "label": "L08 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "gZ2a",
+      "type": "mover",
+      "rail": "gantry_Z2",
+      "offset_m": 40.0,
+      "label": "Z2 龙门吊1",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "gZ2b",
+      "type": "mover",
+      "rail": "gantry_Z2",
+      "offset_m": 160.0,
+      "label": "Z2 龙门吊2",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "sZ2_1",
+      "type": "storage",
+      "pos_px": [
+        100.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_2",
+      "type": "storage",
+      "pos_px": [
+        290.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_3",
+      "type": "storage",
+      "pos_px": [
+        480.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_4",
+      "type": "storage",
+      "pos_px": [
+        670.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_5",
+      "type": "storage",
+      "pos_px": [
+        860.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁5",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_6",
+      "type": "storage",
+      "pos_px": [
+        1050.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁6",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_7",
+      "type": "storage",
+      "pos_px": [
+        1240.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁7",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_8",
+      "type": "storage",
+      "pos_px": [
+        1430.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁8",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_9",
+      "type": "storage",
+      "pos_px": [
+        1620.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁9",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_10",
+      "type": "storage",
+      "pos_px": [
+        1810.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁10",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_11",
+      "type": "storage",
+      "pos_px": [
+        2000.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁11",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ2_12",
+      "type": "storage",
+      "pos_px": [
+        2190.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 存梁12",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "tZ2",
+      "type": "truck",
+      "pos_px": [
+        2360.0,
+        1240.0
+      ],
+      "zone": "Z2",
+      "label": "Z2 装车台",
+      "plan_w_m": 4.0,
+      "plan_d_m": 10.0
+    },
+    {
+      "id": "jgil09",
+      "type": "jigs",
+      "rail": "fwd_L09",
+      "offset_m": 2.0,
+      "label": "L09 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar09",
+      "type": "rebar",
+      "rail": "fwd_L09",
+      "offset_m": 6.0,
+      "label": "L09 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p09a",
+      "type": "pallet",
+      "rail": "fwd_L09",
+      "offset_m": 20.0,
+      "label": "L09 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p09b",
+      "type": "pallet",
+      "rail": "fwd_L09",
+      "offset_m": 40.0,
+      "label": "L09 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p09c",
+      "type": "pallet",
+      "rail": "fwd_L09",
+      "offset_m": 60.0,
+      "label": "L09 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p09d",
+      "type": "pallet",
+      "rail": "fwd_L09",
+      "offset_m": 80.0,
+      "label": "L09 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f09",
+      "type": "form",
+      "rail": "fwd_L09",
+      "offset_m": 100.0,
+      "label": "L09 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c09a",
+      "type": "cure",
+      "rail": "fwd_L09",
+      "offset_m": 140.0,
+      "label": "L09 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c09b",
+      "type": "cure",
+      "rail": "fwd_L09",
+      "offset_m": 160.0,
+      "label": "L09 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c09c",
+      "type": "cure",
+      "rail": "fwd_L09",
+      "offset_m": 180.0,
+      "label": "L09 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil10",
+      "type": "jigs",
+      "rail": "fwd_L10",
+      "offset_m": 2.0,
+      "label": "L10 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar10",
+      "type": "rebar",
+      "rail": "fwd_L10",
+      "offset_m": 6.0,
+      "label": "L10 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "p10a",
+      "type": "pallet",
+      "rail": "fwd_L10",
+      "offset_m": 20.0,
+      "label": "L10 台座1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p10b",
+      "type": "pallet",
+      "rail": "fwd_L10",
+      "offset_m": 40.0,
+      "label": "L10 台座2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p10c",
+      "type": "pallet",
+      "rail": "fwd_L10",
+      "offset_m": 60.0,
+      "label": "L10 台座3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "p10d",
+      "type": "pallet",
+      "rail": "fwd_L10",
+      "offset_m": 80.0,
+      "label": "L10 台座4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 1.5
+    },
+    {
+      "id": "f10",
+      "type": "form",
+      "rail": "fwd_L10",
+      "offset_m": 100.0,
+      "label": "L10 模板",
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c10a",
+      "type": "cure",
+      "rail": "fwd_L10",
+      "offset_m": 140.0,
+      "label": "L10 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c10b",
+      "type": "cure",
+      "rail": "fwd_L10",
+      "offset_m": 160.0,
+      "label": "L10 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c10c",
+      "type": "cure",
+      "rail": "fwd_L10",
+      "offset_m": 180.0,
+      "label": "L10 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil11",
+      "type": "jigs",
+      "rail": "fwd_L11",
+      "offset_m": 2.0,
+      "label": "L11 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar11",
+      "type": "rebar",
+      "rail": "fwd_L11",
+      "offset_m": 6.0,
+      "label": "L11 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "b11a",
+      "type": "bed",
+      "rail": "fwd_L11",
+      "offset_m": 20.0,
+      "label": "L11 制梁台座1",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b11b",
+      "type": "bed",
+      "rail": "fwd_L11",
+      "offset_m": 50.0,
+      "label": "L11 制梁台座2",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b11c",
+      "type": "bed",
+      "rail": "fwd_L11",
+      "offset_m": 80.0,
+      "label": "L11 制梁台座3",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b11d",
+      "type": "bed",
+      "rail": "fwd_L11",
+      "offset_m": 110.0,
+      "label": "L11 制梁台座4",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "f11",
+      "type": "form",
+      "rail": "fwd_L11",
+      "offset_m": 8.0,
+      "label": "L11 外模",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c11a",
+      "type": "cure",
+      "rail": "fwd_L11",
+      "offset_m": 140.0,
+      "label": "L11 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c11b",
+      "type": "cure",
+      "rail": "fwd_L11",
+      "offset_m": 160.0,
+      "label": "L11 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c11c",
+      "type": "cure",
+      "rail": "fwd_L11",
+      "offset_m": 180.0,
+      "label": "L11 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "jgil12",
+      "type": "jigs",
+      "rail": "fwd_L12",
+      "offset_m": 2.0,
+      "label": "L12 胎架",
+      "plan_w_m": 10.0,
+      "plan_d_m": 4.0
+    },
+    {
+      "id": "rebar12",
+      "type": "rebar",
+      "rail": "fwd_L12",
+      "offset_m": 6.0,
+      "label": "L12 钢筋",
+      "plan_w_m": 10.0,
+      "plan_d_m": 5.0
+    },
+    {
+      "id": "b12a",
+      "type": "bed",
+      "rail": "fwd_L12",
+      "offset_m": 20.0,
+      "label": "L12 制梁台座1",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b12b",
+      "type": "bed",
+      "rail": "fwd_L12",
+      "offset_m": 50.0,
+      "label": "L12 制梁台座2",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b12c",
+      "type": "bed",
+      "rail": "fwd_L12",
+      "offset_m": 80.0,
+      "label": "L12 制梁台座3",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "b12d",
+      "type": "bed",
+      "rail": "fwd_L12",
+      "offset_m": 110.0,
+      "label": "L12 制梁台座4",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "f12",
+      "type": "form",
+      "rail": "fwd_L12",
+      "offset_m": 8.0,
+      "label": "L12 外模",
+      "plan_w_m": 3.5,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c12a",
+      "type": "cure",
+      "rail": "fwd_L12",
+      "offset_m": 140.0,
+      "label": "L12 养护1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c12b",
+      "type": "cure",
+      "rail": "fwd_L12",
+      "offset_m": 160.0,
+      "label": "L12 养护2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c12c",
+      "type": "cure",
+      "rail": "fwd_L12",
+      "offset_m": 180.0,
+      "label": "L12 养护3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "gZ3a",
+      "type": "mover",
+      "rail": "gantry_Z3",
+      "offset_m": 40.0,
+      "label": "Z3 龙门吊1",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "gZ3b",
+      "type": "mover",
+      "rail": "gantry_Z3",
+      "offset_m": 160.0,
+      "label": "Z3 龙门吊2",
+      "params": {
+        "speed_mps": 0.5
+      },
+      "plan_w_m": 6.0,
+      "plan_d_m": 3.0
+    },
+    {
+      "id": "sZ3_1",
+      "type": "storage",
+      "pos_px": [
+        100.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁1",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_2",
+      "type": "storage",
+      "pos_px": [
+        290.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁2",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_3",
+      "type": "storage",
+      "pos_px": [
+        480.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁3",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_4",
+      "type": "storage",
+      "pos_px": [
+        670.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁4",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_5",
+      "type": "storage",
+      "pos_px": [
+        860.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁5",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_6",
+      "type": "storage",
+      "pos_px": [
+        1050.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁6",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_7",
+      "type": "storage",
+      "pos_px": [
+        1240.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁7",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_8",
+      "type": "storage",
+      "pos_px": [
+        1430.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁8",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_9",
+      "type": "storage",
+      "pos_px": [
+        1620.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁9",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_10",
+      "type": "storage",
+      "pos_px": [
+        1810.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁10",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_11",
+      "type": "storage",
+      "pos_px": [
+        2000.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁11",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "sZ3_12",
+      "type": "storage",
+      "pos_px": [
+        2190.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 存梁12",
+      "plan_w_m": 3.0,
+      "plan_d_m": 2.0
+    },
+    {
+      "id": "tZ3",
+      "type": "truck",
+      "pos_px": [
+        2360.0,
+        1940.0
+      ],
+      "zone": "Z3",
+      "label": "Z3 装车台",
+      "plan_w_m": 4.0,
+      "plan_d_m": 10.0
+    },
+    {
+      "id": "f01b",
+      "type": "form",
+      "label": "L01 模板2",
+      "rail": "fwd_L01",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f02b",
+      "type": "form",
+      "label": "L02 模板2",
+      "rail": "fwd_L02",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f03b",
+      "type": "form",
+      "label": "L03 模板2",
+      "rail": "fwd_L03",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f04b",
+      "type": "form",
+      "label": "L04 模板2",
+      "rail": "fwd_L04",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f05b",
+      "type": "form",
+      "label": "L05 模板2",
+      "rail": "fwd_L05",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f06b",
+      "type": "form",
+      "label": "L06 模板2",
+      "rail": "fwd_L06",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f07b",
+      "type": "form",
+      "label": "L07 模板2",
+      "rail": "fwd_L07",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f08b",
+      "type": "form",
+      "label": "L08 模板2",
+      "rail": "fwd_L08",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f09b",
+      "type": "form",
+      "label": "L09 模板2",
+      "rail": "fwd_L09",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "f10b",
+      "type": "form",
+      "label": "L10 模板2",
+      "rail": "fwd_L10",
+      "offset_m": 104.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 6.0
+    },
+    {
+      "id": "c01d",
+      "type": "cure",
+      "label": "L01 养护4",
+      "rail": "fwd_L01",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c02d",
+      "type": "cure",
+      "label": "L02 养护4",
+      "rail": "fwd_L02",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c03d",
+      "type": "cure",
+      "label": "L03 养护4",
+      "rail": "fwd_L03",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c04d",
+      "type": "cure",
+      "label": "L04 养护4",
+      "rail": "fwd_L04",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c05d",
+      "type": "cure",
+      "label": "L05 养护4",
+      "rail": "fwd_L05",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c06d",
+      "type": "cure",
+      "label": "L06 养护4",
+      "rail": "fwd_L06",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c07d",
+      "type": "cure",
+      "label": "L07 养护4",
+      "rail": "fwd_L07",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c08d",
+      "type": "cure",
+      "label": "L08 养护4",
+      "rail": "fwd_L08",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c09d",
+      "type": "cure",
+      "label": "L09 养护4",
+      "rail": "fwd_L09",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c10d",
+      "type": "cure",
+      "label": "L10 养护4",
+      "rail": "fwd_L10",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c11d",
+      "type": "cure",
+      "label": "L11 养护4",
+      "rail": "fwd_L11",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    },
+    {
+      "id": "c12d",
+      "type": "cure",
+      "label": "L12 养护4",
+      "rail": "fwd_L12",
+      "offset_m": 176.0,
+      "plan_w_m": 3.0,
+      "plan_d_m": 8.0
+    }
+  ],
+  "rails": [
+    {
+      "id": "fwd_L01",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          100.0
+        ],
+        [
+          2400.0,
+          100.0
+        ]
+      ],
+      "line_id": "L01",
+      "zone": "Z1",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L02",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          200.0
+        ],
+        [
+          2400.0,
+          200.0
+        ]
+      ],
+      "line_id": "L02",
+      "zone": "Z1",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L03",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          300.0
+        ],
+        [
+          2400.0,
+          300.0
+        ]
+      ],
+      "line_id": "L03",
+      "zone": "Z1",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L04",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          400.0
+        ],
+        [
+          2400.0,
+          400.0
+        ]
+      ],
+      "line_id": "L04",
+      "zone": "Z1",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "ret_Z1",
+      "kind": "pallet",
+      "role": "return",
+      "gauge_m": 1.0,
+      "zone": "Z1",
+      "ends": [
+        [
+          0.0,
+          470.0
+        ],
+        [
+          2400.0,
+          470.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z1_head",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "head",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z1",
+      "ends": [
+        [
+          0.0,
+          100.0
+        ],
+        [
+          0.0,
+          470.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z1_tail",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "tail",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z1",
+      "ends": [
+        [
+          2400.0,
+          100.0
+        ],
+        [
+          2400.0,
+          470.0
+        ]
+      ]
+    },
+    {
+      "id": "gantry_Z1",
+      "kind": "gantry",
+      "gauge_m": 80.0,
+      "zone": "Z1",
+      "ends": [
+        [
+          0.0,
+          540.0
+        ],
+        [
+          2400.0,
+          540.0
+        ]
+      ]
+    },
+    {
+      "id": "fwd_L05",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          800.0
+        ],
+        [
+          2400.0,
+          800.0
+        ]
+      ],
+      "line_id": "L05",
+      "zone": "Z2",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L06",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          900.0
+        ],
+        [
+          2400.0,
+          900.0
+        ]
+      ],
+      "line_id": "L06",
+      "zone": "Z2",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L07",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1000.0
+        ],
+        [
+          2400.0,
+          1000.0
+        ]
+      ],
+      "line_id": "L07",
+      "zone": "Z2",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L08",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1100.0
+        ],
+        [
+          2400.0,
+          1100.0
+        ]
+      ],
+      "line_id": "L08",
+      "zone": "Z2",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "ret_Z2",
+      "kind": "pallet",
+      "role": "return",
+      "gauge_m": 1.0,
+      "zone": "Z2",
+      "ends": [
+        [
+          0.0,
+          1170.0
+        ],
+        [
+          2400.0,
+          1170.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z2_head",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "head",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z2",
+      "ends": [
+        [
+          0.0,
+          800.0
+        ],
+        [
+          0.0,
+          1170.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z2_tail",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "tail",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z2",
+      "ends": [
+        [
+          2400.0,
+          800.0
+        ],
+        [
+          2400.0,
+          1170.0
+        ]
+      ]
+    },
+    {
+      "id": "gantry_Z2",
+      "kind": "gantry",
+      "gauge_m": 80.0,
+      "zone": "Z2",
+      "ends": [
+        [
+          0.0,
+          1240.0
+        ],
+        [
+          2400.0,
+          1240.0
+        ]
+      ]
+    },
+    {
+      "id": "fwd_L09",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1500.0
+        ],
+        [
+          2400.0,
+          1500.0
+        ]
+      ],
+      "line_id": "L09",
+      "zone": "Z3",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L10",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1600.0
+        ],
+        [
+          2400.0,
+          1600.0
+        ]
+      ],
+      "line_id": "L10",
+      "zone": "Z3",
+      "line_kind": "flexible_ring"
+    },
+    {
+      "id": "fwd_L11",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1700.0
+        ],
+        [
+          2400.0,
+          1700.0
+        ]
+      ],
+      "line_id": "L11",
+      "zone": "Z3",
+      "line_kind": "external_mold_quick"
+    },
+    {
+      "id": "fwd_L12",
+      "kind": "pallet",
+      "role": "forward",
+      "gauge_m": 1.0,
+      "ends": [
+        [
+          0.0,
+          1800.0
+        ],
+        [
+          2400.0,
+          1800.0
+        ]
+      ],
+      "line_id": "L12",
+      "zone": "Z3",
+      "line_kind": "external_mold_quick"
+    },
+    {
+      "id": "ret_Z3",
+      "kind": "pallet",
+      "role": "return",
+      "gauge_m": 1.0,
+      "zone": "Z3",
+      "ends": [
+        [
+          0.0,
+          1870.0
+        ],
+        [
+          2400.0,
+          1870.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z3_head",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "head",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z3",
+      "ends": [
+        [
+          0.0,
+          1500.0
+        ],
+        [
+          0.0,
+          1870.0
+        ]
+      ]
+    },
+    {
+      "id": "xfer_Z3_tail",
+      "kind": "pallet",
+      "role": "xfer",
+      "end": "tail",
+      "gauge_m": 3.0,
+      "xfer_time_min": 10.0,
+      "xfer_count": 12,
+      "zone": "Z3",
+      "ends": [
+        [
+          2400.0,
+          1500.0
+        ],
+        [
+          2400.0,
+          1870.0
+        ]
+      ]
+    },
+    {
+      "id": "gantry_Z3",
+      "kind": "gantry",
+      "gauge_m": 80.0,
+      "zone": "Z3",
+      "ends": [
+        [
+          0.0,
+          1940.0
+        ],
+        [
+          2400.0,
+          1940.0
+        ]
+      ]
+    }
+  ],
+  "process_brief": "12 条产线 / 3 个工区；1–10 线柔性环形，11–12 线外模快拆。"
+}

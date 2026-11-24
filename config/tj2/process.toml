@@ -1,0 +1,3494 @@
+# 施工工序流程（工序链，可增删/调序步骤）
+
+# ============================================================
+# 施工工序流程：每片梁按【从上到下的顺序】把下面每个 [[routes.梁型]] 块走一遍
+#
+#  改顺序   = 把整个块上下挪动
+#  删工序   = 整块删除
+#  加工序   = 复制一块改名、填好时长和资源即可（工序链数据驱动，无需改代码）
+#
+# 每块的字段含义：
+#   name         = 工序名（自取；甘特图/报表用）
+#   process_time = 时长(小时)：数组=三角分布[最乐观, 最可能, 最悲观]；单个数=固定时长
+#   acquire      = 本步要『新占用』的资源（已占用的自动跳过）
+#   hold         = 本步新占用的、要『延续到后续步骤』的资源（必须 ⊆ acquire）
+#   release      = 本步要『归还』的已占资源（在更早的步 acquire/hold 过）
+#   release_at   = 'end' 本步做完才释放（默认）/ 'start' 开始前先释放再占用
+#   wait_until   = 'install' 本步等待到该梁架梁时刻才结束（存梁缓冲，别删）
+#   at           = 本步开工时（资源到手后）把被搬运物放到这个轨道节点上（如 at = 'jigs'
+#                  表示骨架此刻在胎架上）；一直有效到下一步把它搬走
+#
+# ★ 资源释放的两套机制（别搞混）：
+#   ① 自动释放：本步『新获取』但没写进 hold 的资源 → 步结束自动归还（一次性使用）
+#      （例：pour 的 concrete_placer、move 里的 gantry 都是用完即还）
+#   ② 显式释放：用 release 归还『之前持有』的资源；release=[] 表示本步不归还
+#   —— 从前面步继承持有的资源（hold 延续下来的）【不写 release 就一直占着】
+#
+# 一句话：新拿的想留着 → 写进 hold；之前占的要还 → 写 release。
+#
+# 资源代号：rebar_station 钢筋加工区 | bed 制梁台座 | form 模板
+#           concrete_placer 浇筑工位 | tension_jack 张拉 | grout_machine 压浆
+#           gantry 龙门吊 | storage 存梁台位
+# ============================================================
+
+# ---- 梁型 X30_L01 的工序链 ----
+[[routes.X30_L01]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L01', 'rebar_crew_L01']
+hold = ['jig_L01']
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L01', to = ['f01', 'f01b'], bind = true, occupy = true }
+
+[[routes.X30_L01]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L01']
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X30_L01]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L01', from = ['f01', 'f01b'], to = ['c01a', 'c01b', 'c01c', 'c01d'], occupy = true }
+
+[[routes.X30_L01]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X30_L01]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z1', to = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12'], from_bound = true, occupy = true }
+
+[[routes.X30_L01]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X30_L01]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L01]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X30_L01]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z1', to = 'tZ1', from_bound = true }
+
+[[routes.X30_L01]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X25_L02 的工序链 ----
+[[routes.X25_L02]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L02', 'rebar_crew_L02']
+hold = ['jig_L02']
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L02', to = ['f02', 'f02b'], bind = true, occupy = true }
+
+[[routes.X25_L02]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L02']
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L02]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L02', from = ['f02', 'f02b'], to = ['c02a', 'c02b', 'c02c', 'c02d'], occupy = true }
+
+[[routes.X25_L02]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L02]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z1', to = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12'], from_bound = true, occupy = true }
+
+[[routes.X25_L02]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X25_L02]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L02]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X25_L02]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z1', to = 'tZ1', from_bound = true }
+
+[[routes.X25_L02]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X25_L03 的工序链 ----
+[[routes.X25_L03]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L03', 'rebar_crew_L03']
+hold = ['jig_L03']
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L03', to = ['f03', 'f03b'], bind = true, occupy = true }
+
+[[routes.X25_L03]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L03']
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L03]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L03', from = ['f03', 'f03b'], to = ['c03a', 'c03b', 'c03c', 'c03d'], occupy = true }
+
+[[routes.X25_L03]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L03]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z1', to = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12'], from_bound = true, occupy = true }
+
+[[routes.X25_L03]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X25_L03]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L03]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X25_L03]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z1', to = 'tZ1', from_bound = true }
+
+[[routes.X25_L03]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X25_L04 的工序链 ----
+[[routes.X25_L04]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L04', 'rebar_crew_L04']
+hold = ['jig_L04']
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L04', to = ['f04', 'f04b'], bind = true, occupy = true }
+
+[[routes.X25_L04]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L04']
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L04]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L04', from = ['f04', 'f04b'], to = ['c04a', 'c04b', 'c04c', 'c04d'], occupy = true }
+
+[[routes.X25_L04]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L04]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z1', to = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12'], from_bound = true, occupy = true }
+
+[[routes.X25_L04]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X25_L04]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L04]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X25_L04]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z1', to = 'tZ1', from_bound = true }
+
+[[routes.X25_L04]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X25_L05 的工序链 ----
+[[routes.X25_L05]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L05', 'rebar_crew_L05']
+hold = ['jig_L05']
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L05', to = ['f05', 'f05b'], bind = true, occupy = true }
+
+[[routes.X25_L05]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L05']
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L05]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L05', from = ['f05', 'f05b'], to = ['c05a', 'c05b', 'c05c', 'c05d'], occupy = true }
+
+[[routes.X25_L05]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L05]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.X25_L05]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X25_L05]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L05]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X25_L05]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.X25_L05]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X25_L06 的工序链 ----
+[[routes.X25_L06]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L06', 'rebar_crew_L06']
+hold = ['jig_L06']
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L06', to = ['f06', 'f06b'], bind = true, occupy = true }
+
+[[routes.X25_L06]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L06']
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L06]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L06', from = ['f06', 'f06b'], to = ['c06a', 'c06b', 'c06c', 'c06d'], occupy = true }
+
+[[routes.X25_L06]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X25_L06]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.X25_L06]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X25_L06]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X25_L06]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X25_L06]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.X25_L06]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X20_L07 的工序链 ----
+[[routes.X20_L07]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L07', 'rebar_crew_L07']
+hold = ['jig_L07']
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L07', to = ['f07', 'f07b'], bind = true, occupy = true }
+
+[[routes.X20_L07]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L07']
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X20_L07]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L07', from = ['f07', 'f07b'], to = ['c07a', 'c07b', 'c07c', 'c07d'], occupy = true }
+
+[[routes.X20_L07]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.X20_L07]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.X20_L07]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.X20_L07]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X20_L07]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X20_L07]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.X20_L07]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T20D_L08_P1 的工序链 ----
+[[routes.T20D_L08_P1]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L08', 'rebar_crew_L08']
+hold = ['jig_L08']
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L08', to = ['f08', 'f08b'], bind = true, occupy = true }
+
+[[routes.T20D_L08_P1]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L08']
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T20D_L08_P1]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L08', from = ['f08', 'f08b'], to = ['c08a', 'c08b', 'c08c', 'c08d'], occupy = true }
+
+[[routes.T20D_L08_P1]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T20D_L08_P1]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.T20D_L08_P1]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T20D_L08_P1]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L08_P1]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T20D_L08_P1]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.T20D_L08_P1]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T13D_L08_P2 的工序链 ----
+[[routes.T13D_L08_P2]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L08', 'rebar_crew_L08']
+hold = ['jig_L08']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L08', to = ['f08', 'f08b'], bind = true, occupy = true }
+
+[[routes.T13D_L08_P2]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L08']
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L08_P2]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L08', from = ['f08', 'f08b'], to = ['c08a', 'c08b', 'c08c', 'c08d'], occupy = true }
+
+[[routes.T13D_L08_P2]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L08_P2]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.T13D_L08_P2]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T13D_L08_P2]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L08_P2]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T13D_L08_P2]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.T13D_L08_P2]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T16D_L08_P3 的工序链 ----
+[[routes.T16D_L08_P3]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L08', 'rebar_crew_L08']
+hold = ['jig_L08']
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L08', to = ['f08', 'f08b'], bind = true, occupy = true }
+
+[[routes.T16D_L08_P3]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L08']
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T16D_L08_P3]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L08', from = ['f08', 'f08b'], to = ['c08a', 'c08b', 'c08c', 'c08d'], occupy = true }
+
+[[routes.T16D_L08_P3]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T16D_L08_P3]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z2', to = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12'], from_bound = true, occupy = true }
+
+[[routes.T16D_L08_P3]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T16D_L08_P3]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L08_P3]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T16D_L08_P3]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z2', to = 'tZ2', from_bound = true }
+
+[[routes.T16D_L08_P3]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T20D_L09_P1 的工序链 ----
+[[routes.T20D_L09_P1]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L09', 'rebar_crew_L09']
+hold = ['jig_L09']
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L09', to = ['f09', 'f09b'], bind = true, occupy = true }
+
+[[routes.T20D_L09_P1]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L09']
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T20D_L09_P1]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L09', from = ['f09', 'f09b'], to = ['c09a', 'c09b', 'c09c', 'c09d'], occupy = true }
+
+[[routes.T20D_L09_P1]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T20D_L09_P1]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], from_bound = true, occupy = true }
+
+[[routes.T20D_L09_P1]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T20D_L09_P1]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T20D_L09_P1]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T20D_L09_P1]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.T20D_L09_P1]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T13D_L09_P2 的工序链 ----
+[[routes.T13D_L09_P2]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L09', 'rebar_crew_L09']
+hold = ['jig_L09']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L09', to = ['f09', 'f09b'], bind = true, occupy = true }
+
+[[routes.T13D_L09_P2]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L09']
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L09_P2]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L09', from = ['f09', 'f09b'], to = ['c09a', 'c09b', 'c09c', 'c09d'], occupy = true }
+
+[[routes.T13D_L09_P2]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L09_P2]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], from_bound = true, occupy = true }
+
+[[routes.T13D_L09_P2]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T13D_L09_P2]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L09_P2]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T13D_L09_P2]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.T13D_L09_P2]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T16D_L10_P1 的工序链 ----
+[[routes.T16D_L10_P1]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L10', 'rebar_crew_L10']
+hold = ['jig_L10']
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L10', to = ['f10', 'f10b'], bind = true, occupy = true }
+
+[[routes.T16D_L10_P1]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L10']
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T16D_L10_P1]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L10', from = ['f10', 'f10b'], to = ['c10a', 'c10b', 'c10c', 'c10d'], occupy = true }
+
+[[routes.T16D_L10_P1]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T16D_L10_P1]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], from_bound = true, occupy = true }
+
+[[routes.T16D_L10_P1]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T16D_L10_P1]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T16D_L10_P1]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T16D_L10_P1]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.T16D_L10_P1]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T13D_L10_P2 的工序链 ----
+[[routes.T13D_L10_P2]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L10', 'rebar_crew_L10']
+hold = ['jig_L10']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'pallet_to_form'
+process_time = 0
+move = { mover = 'pallet_L10', to = ['f10', 'f10b'], bind = true, occupy = true }
+
+[[routes.T13D_L10_P2]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L10']
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'mount_pallet'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'formwork'
+process_time = [10.0, 12.0, 14.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'release_form'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L10_P2]]
+name = 'xfer_tail'
+process_time = 0.16666666666667
+acquire = ['xfer_car_tail']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'pallet_to_cure'
+process_time = 0
+move = { mover = 'pallet_L10', from = ['f10', 'f10b'], to = ['c10a', 'c10b', 'c10c', 'c10d'], occupy = true }
+
+[[routes.T13D_L10_P2]]
+name = 'cure'
+process_time = 72.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'leave_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+[[routes.T13D_L10_P2]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], from_bound = true, occupy = true }
+
+[[routes.T13D_L10_P2]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+release_bound = true
+
+[[routes.T13D_L10_P2]]
+name = 'xfer_head'
+process_time = 0.16666666666667
+acquire = ['xfer_car_head']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T13D_L10_P2]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T13D_L10_P2]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.T13D_L10_P2]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 T30_L11 的工序链 ----
+[[routes.T30_L11]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L11', 'rebar_crew_L11']
+hold = ['jig_L11']
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L11']
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'wait_form_free'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_free = 'form'
+
+[[routes.T30_L11]]
+name = 'mount_bed'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'formwork'
+process_time = 0.0
+acquire = ['form']
+hold = ['form']
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = ['form']
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'cure'
+process_time = 72.0
+acquire = ['curing_shed']
+hold = ['curing_shed']
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'release_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['curing_shed']
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', from = ['b11a', 'b11b', 'b11c', 'b11d'], to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], occupy = true }
+
+[[routes.T30_L11]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+
+[[routes.T30_L11]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.T30_L11]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.T30_L11]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X40_L12_P1 的工序链 ----
+[[routes.X40_L12_P1]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L12', 'rebar_crew_L12']
+hold = ['jig_L12']
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L12']
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'wait_form_free'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_free = 'form'
+
+[[routes.X40_L12_P1]]
+name = 'mount_bed'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'formwork'
+process_time = 0.0
+acquire = ['form']
+hold = ['form']
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = ['form']
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'cure'
+process_time = 72.0
+acquire = ['curing_shed']
+hold = ['curing_shed']
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'release_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['curing_shed']
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', from = ['b12a', 'b12b', 'b12c', 'b12d'], to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], occupy = true }
+
+[[routes.X40_L12_P1]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+
+[[routes.X40_L12_P1]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X40_L12_P1]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.X40_L12_P1]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 梁型 X30_L12_P2 的工序链 ----
+[[routes.X30_L12_P2]]
+name = 'rebar_bind'
+process_time = [12.0, 16.0, 20.0]
+acquire = ['jig_L12', 'rebar_crew_L12']
+hold = ['jig_L12']
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'release_jigs'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['jig_L12']
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'wait_form_free'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_free = 'form'
+
+[[routes.X30_L12_P2]]
+name = 'mount_bed'
+process_time = 0.0
+acquire = ['bed']
+hold = ['bed']
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'formwork'
+process_time = 0.0
+acquire = ['form']
+hold = ['form']
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'pour'
+process_time = [4.0, 5.0, 6.0]
+acquire = ['concrete_placer']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'wait_initial'
+process_time = [3.0, 4.0, 5.0]
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'strip'
+process_time = [6.0, 7.0, 8.0]
+acquire = []
+hold = []
+release = ['form']
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'cure'
+process_time = 72.0
+acquire = ['curing_shed']
+hold = ['curing_shed']
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'release_cure'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['curing_shed']
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'tension'
+process_time = [10.0, 12.0, 14.0]
+acquire = ['tension_jack']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'grout'
+process_time = [8.0, 9.0, 10.0]
+acquire = ['grout_machine']
+hold = []
+release = []
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'move'
+process_time = 0
+move = { mover = 'gantry_Z3', from = ['b12a', 'b12b', 'b12c', 'b12d'], to = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12'], occupy = true }
+
+[[routes.X30_L12_P2]]
+name = 'place_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = ['bed']
+release_at = 'end'
+
+[[routes.X30_L12_P2]]
+name = 'wait_install'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+wait_until = 'install'
+
+[[routes.X30_L12_P2]]
+name = 'to_truck'
+process_time = 0
+move = { mover = 'gantry_Z3', to = 'tZ3', from_bound = true }
+
+[[routes.X30_L12_P2]]
+name = 'leave_storage'
+process_time = 0.0
+acquire = []
+hold = []
+release = []
+release_at = 'end'
+release_slot = true
+
+
+# ---- 产线归属（校验/报表用；引擎调度仍按池与轨道） ----
+[lines.L01]
+zone = 'Z1'
+kind = 'flexible_ring'
+display_name = '1号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L01'
+gantry_pool = 'gantry_Z1'
+stations = ['jgil01', 'rebar01', 'p01a', 'p01b', 'p01c', 'p01d', 'f01', 'c01a', 'c01b', 'c01c', 'f01b', 'c01d']
+storage = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12']
+truck = ['tZ1']
+
+[lines.L02]
+zone = 'Z1'
+kind = 'flexible_ring'
+display_name = '2号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L02'
+gantry_pool = 'gantry_Z1'
+stations = ['jgil02', 'rebar02', 'p02a', 'p02b', 'p02c', 'p02d', 'f02', 'c02a', 'c02b', 'c02c', 'f02b', 'c02d']
+storage = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12']
+truck = ['tZ1']
+
+[lines.L03]
+zone = 'Z1'
+kind = 'flexible_ring'
+display_name = '3号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L03'
+gantry_pool = 'gantry_Z1'
+stations = ['jgil03', 'rebar03', 'p03a', 'p03b', 'p03c', 'p03d', 'f03', 'c03a', 'c03b', 'c03c', 'f03b', 'c03d']
+storage = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12']
+truck = ['tZ1']
+
+[lines.L04]
+zone = 'Z1'
+kind = 'flexible_ring'
+display_name = '4号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L04'
+gantry_pool = 'gantry_Z1'
+stations = ['jgil04', 'rebar04', 'p04a', 'p04b', 'p04c', 'p04d', 'f04', 'c04a', 'c04b', 'c04c', 'f04b', 'c04d']
+storage = ['sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'sZ1_7', 'sZ1_8', 'sZ1_9', 'sZ1_10', 'sZ1_11', 'sZ1_12']
+truck = ['tZ1']
+
+[lines.L05]
+zone = 'Z2'
+kind = 'flexible_ring'
+display_name = '5号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L05'
+gantry_pool = 'gantry_Z2'
+stations = ['jgil05', 'rebar05', 'p05a', 'p05b', 'p05c', 'p05d', 'f05', 'c05a', 'c05b', 'c05c', 'f05b', 'c05d']
+storage = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12']
+truck = ['tZ2']
+
+[lines.L06]
+zone = 'Z2'
+kind = 'flexible_ring'
+display_name = '6号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L06'
+gantry_pool = 'gantry_Z2'
+stations = ['jgil06', 'rebar06', 'p06a', 'p06b', 'p06c', 'p06d', 'f06', 'c06a', 'c06b', 'c06c', 'f06b', 'c06d']
+storage = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12']
+truck = ['tZ2']
+
+[lines.L07]
+zone = 'Z2'
+kind = 'flexible_ring'
+display_name = '7号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L07'
+gantry_pool = 'gantry_Z2'
+stations = ['jgil07', 'rebar07', 'p07a', 'p07b', 'p07c', 'p07d', 'f07', 'c07a', 'c07b', 'c07c', 'f07b', 'c07d']
+storage = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12']
+truck = ['tZ2']
+
+[lines.L08]
+zone = 'Z2'
+kind = 'flexible_ring'
+display_name = '8号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L08'
+gantry_pool = 'gantry_Z2'
+stations = ['jgil08', 'rebar08', 'p08a', 'p08b', 'p08c', 'p08d', 'f08', 'c08a', 'c08b', 'c08c', 'f08b', 'c08d']
+storage = ['sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'sZ2_7', 'sZ2_8', 'sZ2_9', 'sZ2_10', 'sZ2_11', 'sZ2_12']
+truck = ['tZ2']
+
+[lines.L09]
+zone = 'Z3'
+kind = 'flexible_ring'
+display_name = '9号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L09'
+gantry_pool = 'gantry_Z3'
+stations = ['jgil09', 'rebar09', 'p09a', 'p09b', 'p09c', 'p09d', 'f09', 'c09a', 'c09b', 'c09c', 'f09b', 'c09d']
+storage = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12']
+truck = ['tZ3']
+
+[lines.L10]
+zone = 'Z3'
+kind = 'flexible_ring'
+display_name = '10号产线'
+pallets = 4
+template = ''
+pallet_pool = 'pallet_L10'
+gantry_pool = 'gantry_Z3'
+stations = ['jgil10', 'rebar10', 'p10a', 'p10b', 'p10c', 'p10d', 'f10', 'c10a', 'c10b', 'c10c', 'f10b', 'c10d']
+storage = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12']
+truck = ['tZ3']
+
+[lines.L11]
+zone = 'Z3'
+kind = 'external_mold_quick'
+display_name = '11号产线'
+pallets = 0
+template = ''
+pallet_pool = ''
+gantry_pool = 'gantry_Z3'
+stations = ['jgil11', 'rebar11', 'b11a', 'b11b', 'b11c', 'b11d', 'f11', 'c11a', 'c11b', 'c11c', 'c11d']
+storage = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12']
+truck = ['tZ3']
+
+[lines.L12]
+zone = 'Z3'
+kind = 'external_mold_quick'
+display_name = '12号产线'
+pallets = 0
+template = ''
+pallet_pool = ''
+gantry_pool = 'gantry_Z3'
+stations = ['jgil12', 'rebar12', 'b12a', 'b12b', 'b12c', 'b12d', 'f12', 'c12a', 'c12b', 'c12c', 'c12d']
+storage = ['sZ3_1', 'sZ3_2', 'sZ3_3', 'sZ3_4', 'sZ3_5', 'sZ3_6', 'sZ3_7', 'sZ3_8', 'sZ3_9', 'sZ3_10', 'sZ3_11', 'sZ3_12']
+truck = ['tZ3']
+
+
+# ---- 轨道（v1 仅环形 ring；positions 顺时针，末位连回首位的边长也要给） ----
+[tracks.pallet_raceway_fwd_L01]
+kind = 'ring'
+positions = ['jgil01', 'rebar01', 'p01a', 'p01b', 'p01c', 'p01d', 'f01', 'f01b', 'c01a', 'c01b', 'c01d', 'c01c']
+# 相邻边长度（米）
+edges.'jgil01-rebar01' = 4.0
+edges.'rebar01-p01a' = 14.0
+edges.'p01a-p01b' = 20.0
+edges.'p01b-p01c' = 20.0
+edges.'p01c-p01d' = 20.0
+edges.'p01d-f01' = 20.0
+edges.'f01-f01b' = 4.0
+edges.'f01b-c01a' = 36.0
+edges.'c01a-c01b' = 20.0
+edges.'c01b-c01d' = 16.0
+edges.'c01d-c01c' = 4.0
+edges.'c01c-jgil01' = 283.666666666667
+
+[tracks.pallet_raceway_fwd_L02]
+kind = 'ring'
+positions = ['jgil02', 'rebar02', 'p02a', 'p02b', 'p02c', 'p02d', 'f02', 'f02b', 'c02a', 'c02b', 'c02d', 'c02c']
+# 相邻边长度（米）
+edges.'jgil02-rebar02' = 4.0
+edges.'rebar02-p02a' = 14.0
+edges.'p02a-p02b' = 20.0
+edges.'p02b-p02c' = 20.0
+edges.'p02c-p02d' = 20.0
+edges.'p02d-f02' = 20.0
+edges.'f02-f02b' = 4.0
+edges.'f02b-c02a' = 36.0
+edges.'c02a-c02b' = 20.0
+edges.'c02b-c02d' = 16.0
+edges.'c02d-c02c' = 4.0
+edges.'c02c-jgil02' = 267.0
+
+[tracks.pallet_raceway_fwd_L03]
+kind = 'ring'
+positions = ['jgil03', 'rebar03', 'p03a', 'p03b', 'p03c', 'p03d', 'f03', 'f03b', 'c03a', 'c03b', 'c03d', 'c03c']
+# 相邻边长度（米）
+edges.'jgil03-rebar03' = 4.0
+edges.'rebar03-p03a' = 14.0
+edges.'p03a-p03b' = 20.0
+edges.'p03b-p03c' = 20.0
+edges.'p03c-p03d' = 20.0
+edges.'p03d-f03' = 20.0
+edges.'f03-f03b' = 4.0
+edges.'f03b-c03a' = 36.0
+edges.'c03a-c03b' = 20.0
+edges.'c03b-c03d' = 16.0
+edges.'c03d-c03c' = 4.0
+edges.'c03c-jgil03' = 250.333333333333
+
+[tracks.pallet_raceway_fwd_L04]
+kind = 'ring'
+positions = ['jgil04', 'rebar04', 'p04a', 'p04b', 'p04c', 'p04d', 'f04', 'f04b', 'c04a', 'c04b', 'c04d', 'c04c']
+# 相邻边长度（米）
+edges.'jgil04-rebar04' = 4.0
+edges.'rebar04-p04a' = 14.0
+edges.'p04a-p04b' = 20.0
+edges.'p04b-p04c' = 20.0
+edges.'p04c-p04d' = 20.0
+edges.'p04d-f04' = 20.0
+edges.'f04-f04b' = 4.0
+edges.'f04b-c04a' = 36.0
+edges.'c04a-c04b' = 20.0
+edges.'c04b-c04d' = 16.0
+edges.'c04d-c04c' = 4.0
+edges.'c04c-jgil04' = 233.666666666667
+
+[tracks.pallet_raceway_fwd_L05]
+kind = 'ring'
+positions = ['jgil05', 'rebar05', 'p05a', 'p05b', 'p05c', 'p05d', 'f05', 'f05b', 'c05a', 'c05b', 'c05d', 'c05c']
+# 相邻边长度（米）
+edges.'jgil05-rebar05' = 4.0
+edges.'rebar05-p05a' = 14.0
+edges.'p05a-p05b' = 20.0
+edges.'p05b-p05c' = 20.0
+edges.'p05c-p05d' = 20.0
+edges.'p05d-f05' = 20.0
+edges.'f05-f05b' = 4.0
+edges.'f05b-c05a' = 36.0
+edges.'c05a-c05b' = 20.0
+edges.'c05b-c05d' = 16.0
+edges.'c05d-c05c' = 4.0
+edges.'c05c-jgil05' = 283.666666666667
+
+[tracks.pallet_raceway_fwd_L06]
+kind = 'ring'
+positions = ['jgil06', 'rebar06', 'p06a', 'p06b', 'p06c', 'p06d', 'f06', 'f06b', 'c06a', 'c06b', 'c06d', 'c06c']
+# 相邻边长度（米）
+edges.'jgil06-rebar06' = 4.0
+edges.'rebar06-p06a' = 14.0
+edges.'p06a-p06b' = 20.0
+edges.'p06b-p06c' = 20.0
+edges.'p06c-p06d' = 20.0
+edges.'p06d-f06' = 20.0
+edges.'f06-f06b' = 4.0
+edges.'f06b-c06a' = 36.0
+edges.'c06a-c06b' = 20.0
+edges.'c06b-c06d' = 16.0
+edges.'c06d-c06c' = 4.0
+edges.'c06c-jgil06' = 267.0
+
+[tracks.pallet_raceway_fwd_L07]
+kind = 'ring'
+positions = ['jgil07', 'rebar07', 'p07a', 'p07b', 'p07c', 'p07d', 'f07', 'f07b', 'c07a', 'c07b', 'c07d', 'c07c']
+# 相邻边长度（米）
+edges.'jgil07-rebar07' = 4.0
+edges.'rebar07-p07a' = 14.0
+edges.'p07a-p07b' = 20.0
+edges.'p07b-p07c' = 20.0
+edges.'p07c-p07d' = 20.0
+edges.'p07d-f07' = 20.0
+edges.'f07-f07b' = 4.0
+edges.'f07b-c07a' = 36.0
+edges.'c07a-c07b' = 20.0
+edges.'c07b-c07d' = 16.0
+edges.'c07d-c07c' = 4.0
+edges.'c07c-jgil07' = 250.333333333333
+
+[tracks.pallet_raceway_fwd_L08]
+kind = 'ring'
+positions = ['jgil08', 'rebar08', 'p08a', 'p08b', 'p08c', 'p08d', 'f08', 'f08b', 'c08a', 'c08b', 'c08d', 'c08c']
+# 相邻边长度（米）
+edges.'jgil08-rebar08' = 4.0
+edges.'rebar08-p08a' = 14.0
+edges.'p08a-p08b' = 20.0
+edges.'p08b-p08c' = 20.0
+edges.'p08c-p08d' = 20.0
+edges.'p08d-f08' = 20.0
+edges.'f08-f08b' = 4.0
+edges.'f08b-c08a' = 36.0
+edges.'c08a-c08b' = 20.0
+edges.'c08b-c08d' = 16.0
+edges.'c08d-c08c' = 4.0
+edges.'c08c-jgil08' = 233.666666666667
+
+[tracks.pallet_raceway_fwd_L09]
+kind = 'ring'
+positions = ['jgil09', 'rebar09', 'p09a', 'p09b', 'p09c', 'p09d', 'f09', 'f09b', 'c09a', 'c09b', 'c09d', 'c09c']
+# 相邻边长度（米）
+edges.'jgil09-rebar09' = 4.0
+edges.'rebar09-p09a' = 14.0
+edges.'p09a-p09b' = 20.0
+edges.'p09b-p09c' = 20.0
+edges.'p09c-p09d' = 20.0
+edges.'p09d-f09' = 20.0
+edges.'f09-f09b' = 4.0
+edges.'f09b-c09a' = 36.0
+edges.'c09a-c09b' = 20.0
+edges.'c09b-c09d' = 16.0
+edges.'c09d-c09c' = 4.0
+edges.'c09c-jgil09' = 283.666666666667
+
+[tracks.pallet_raceway_fwd_L10]
+kind = 'ring'
+positions = ['jgil10', 'rebar10', 'p10a', 'p10b', 'p10c', 'p10d', 'f10', 'f10b', 'c10a', 'c10b', 'c10d', 'c10c']
+# 相邻边长度（米）
+edges.'jgil10-rebar10' = 4.0
+edges.'rebar10-p10a' = 14.0
+edges.'p10a-p10b' = 20.0
+edges.'p10b-p10c' = 20.0
+edges.'p10c-p10d' = 20.0
+edges.'p10d-f10' = 20.0
+edges.'f10-f10b' = 4.0
+edges.'f10b-c10a' = 36.0
+edges.'c10a-c10b' = 20.0
+edges.'c10b-c10d' = 16.0
+edges.'c10d-c10c' = 4.0
+edges.'c10c-jgil10' = 267.0
+
+[tracks.pallet_raceway_fwd_L11]
+kind = 'ring'
+positions = ['jgil11', 'rebar11', 'f11', 'b11a', 'b11b', 'b11c', 'b11d', 'c11a', 'c11b', 'c11d', 'c11c']
+# 相邻边长度（米）
+edges.'jgil11-rebar11' = 4.0
+edges.'rebar11-f11' = 2.0
+edges.'f11-b11a' = 12.0
+edges.'b11a-b11b' = 30.0
+edges.'b11b-b11c' = 30.0
+edges.'b11c-b11d' = 30.0
+edges.'b11d-c11a' = 30.0
+edges.'c11a-c11b' = 20.0
+edges.'c11b-c11d' = 16.0
+edges.'c11d-c11c' = 4.0
+edges.'c11c-jgil11' = 250.333333333333
+
+[tracks.pallet_raceway_fwd_L12]
+kind = 'ring'
+positions = ['jgil12', 'rebar12', 'f12', 'b12a', 'b12b', 'b12c', 'b12d', 'c12a', 'c12b', 'c12d', 'c12c']
+# 相邻边长度（米）
+edges.'jgil12-rebar12' = 4.0
+edges.'rebar12-f12' = 2.0
+edges.'f12-b12a' = 12.0
+edges.'b12a-b12b' = 30.0
+edges.'b12b-b12c' = 30.0
+edges.'b12c-b12d' = 30.0
+edges.'b12d-c12a' = 30.0
+edges.'c12a-c12b' = 20.0
+edges.'c12b-c12d' = 16.0
+edges.'c12d-c12c' = 4.0
+edges.'c12c-jgil12' = 233.666666666667
+
+[tracks.gantry_Z1_line]
+kind = 'path'
+positions = ['jgil01', 'jgil02', 'jgil03', 'jgil04', 'rebar01', 'rebar02', 'rebar03', 'rebar04', 'sZ1_1', 'sZ1_2', 'sZ1_3', 'sZ1_4', 'sZ1_5', 'sZ1_6', 'f01', 'f02', 'f03', 'f04', 'sZ1_7', 'f01b', 'f02b', 'f03b', 'f04b', 'sZ1_8', 'sZ1_9', 'c01a', 'c02a', 'c03a', 'c04a', 'sZ1_10', 'c01b', 'c02b', 'c03b', 'c04b', 'sZ1_11', 'c01d', 'c02d', 'c03d', 'c04d', 'c01c', 'c02c', 'c03c', 'c04c', 'sZ1_12', 'tZ1']
+# 相邻边长度（米）
+edges.'jgil01-jgil02' = 8.33333333333333
+edges.'jgil02-jgil03' = 8.33333333333333
+edges.'jgil03-jgil04' = 8.33333333333333
+edges.'jgil04-rebar01' = 29.0
+edges.'rebar01-rebar02' = 8.33333333333333
+edges.'rebar02-rebar03' = 8.33333333333333
+edges.'rebar03-rebar04' = 8.33333333333333
+edges.'rebar04-sZ1_1' = 14.0
+edges.'sZ1_1-sZ1_2' = 15.8333333333333
+edges.'sZ1_2-sZ1_3' = 15.8333333333333
+edges.'sZ1_3-sZ1_4' = 15.8333333333333
+edges.'sZ1_4-sZ1_5' = 15.8333333333333
+edges.'sZ1_5-sZ1_6' = 15.8333333333333
+edges.'sZ1_6-f01' = 49.1666666666667
+edges.'f01-f02' = 8.33333333333333
+edges.'f02-f03' = 8.33333333333333
+edges.'f03-f04' = 8.33333333333333
+edges.'f04-sZ1_7' = 15.0
+edges.'sZ1_7-f01b' = 37.3333333333333
+edges.'f01b-f02b' = 8.33333333333333
+edges.'f02b-f03b' = 8.33333333333333
+edges.'f03b-f04b' = 8.33333333333333
+edges.'f04b-sZ1_8' = 26.8333333333333
+edges.'sZ1_8-sZ1_9' = 15.8333333333333
+edges.'sZ1_9-c01a' = 41.6666666666667
+edges.'c01a-c02a' = 8.33333333333333
+edges.'c02a-c03a' = 8.33333333333333
+edges.'c03a-c04a' = 8.33333333333333
+edges.'c04a-sZ1_10' = 22.5
+edges.'sZ1_10-c01b' = 45.8333333333333
+edges.'c01b-c02b' = 8.33333333333333
+edges.'c02b-c03b' = 8.33333333333333
+edges.'c03b-c04b' = 8.33333333333333
+edges.'c04b-sZ1_11' = 18.3333333333333
+edges.'sZ1_11-c01d' = 46.0
+edges.'c01d-c02d' = 8.33333333333333
+edges.'c02d-c03d' = 8.33333333333333
+edges.'c03d-c04d' = 8.33333333333333
+edges.'c04d-c01c' = 29.0
+edges.'c01c-c02c' = 8.33333333333333
+edges.'c02c-c03c' = 8.33333333333333
+edges.'c03c-c04c' = 8.33333333333333
+edges.'c04c-sZ1_12' = 14.1666666666667
+edges.'sZ1_12-tZ1' = 14.1666666666667
+
+[tracks.gantry_Z2_line]
+kind = 'path'
+positions = ['jgil05', 'jgil06', 'jgil07', 'jgil08', 'rebar05', 'rebar06', 'rebar07', 'rebar08', 'sZ2_1', 'sZ2_2', 'sZ2_3', 'sZ2_4', 'sZ2_5', 'sZ2_6', 'f05', 'f06', 'f07', 'f08', 'sZ2_7', 'f05b', 'f06b', 'f07b', 'f08b', 'sZ2_8', 'sZ2_9', 'c05a', 'c06a', 'c07a', 'c08a', 'sZ2_10', 'c05b', 'c06b', 'c07b', 'c08b', 'sZ2_11', 'c05d', 'c06d', 'c07d', 'c08d', 'c05c', 'c06c', 'c07c', 'c08c', 'sZ2_12', 'tZ2']
+# 相邻边长度（米）
+edges.'jgil05-jgil06' = 8.33333333333333
+edges.'jgil06-jgil07' = 8.33333333333333
+edges.'jgil07-jgil08' = 8.33333333333333
+edges.'jgil08-rebar05' = 29.0
+edges.'rebar05-rebar06' = 8.33333333333333
+edges.'rebar06-rebar07' = 8.33333333333333
+edges.'rebar07-rebar08' = 8.33333333333333
+edges.'rebar08-sZ2_1' = 14.0
+edges.'sZ2_1-sZ2_2' = 15.8333333333333
+edges.'sZ2_2-sZ2_3' = 15.8333333333333
+edges.'sZ2_3-sZ2_4' = 15.8333333333333
+edges.'sZ2_4-sZ2_5' = 15.8333333333333
+edges.'sZ2_5-sZ2_6' = 15.8333333333333
+edges.'sZ2_6-f05' = 49.1666666666667
+edges.'f05-f06' = 8.33333333333333
+edges.'f06-f07' = 8.33333333333333
+edges.'f07-f08' = 8.33333333333333
+edges.'f08-sZ2_7' = 15.0
+edges.'sZ2_7-f05b' = 37.3333333333333
+edges.'f05b-f06b' = 8.33333333333333
+edges.'f06b-f07b' = 8.33333333333333
+edges.'f07b-f08b' = 8.33333333333333
+edges.'f08b-sZ2_8' = 26.8333333333333
+edges.'sZ2_8-sZ2_9' = 15.8333333333333
+edges.'sZ2_9-c05a' = 41.6666666666667
+edges.'c05a-c06a' = 8.33333333333333
+edges.'c06a-c07a' = 8.33333333333333
+edges.'c07a-c08a' = 8.33333333333333
+edges.'c08a-sZ2_10' = 22.5
+edges.'sZ2_10-c05b' = 45.8333333333333
+edges.'c05b-c06b' = 8.33333333333333
+edges.'c06b-c07b' = 8.33333333333333
+edges.'c07b-c08b' = 8.33333333333333
+edges.'c08b-sZ2_11' = 18.3333333333333
+edges.'sZ2_11-c05d' = 46.0
+edges.'c05d-c06d' = 8.33333333333333
+edges.'c06d-c07d' = 8.33333333333333
+edges.'c07d-c08d' = 8.33333333333333
+edges.'c08d-c05c' = 29.0
+edges.'c05c-c06c' = 8.33333333333333
+edges.'c06c-c07c' = 8.33333333333333
+edges.'c07c-c08c' = 8.33333333333333
+edges.'c08c-sZ2_12' = 14.1666666666667
+edges.'sZ2_12-tZ2' = 14.1666666666667
+
+[tracks.gantry_Z3_line]
+kind = 'path'
+positions = ['jgil09', 'jgil10', 'jgil11', 'jgil12', 'rebar09', 'rebar10', 'rebar11', 'rebar12', 'f11', 'f12', 'sZ3_1', 'b11a', 'b12a', 'sZ3_2', 'sZ3_3', 'b11b', 'b12b', 'sZ3_4', 'sZ3_5', 'b11c', 'b12c', 'sZ3_6', 'f09', 'f10', 'sZ3_7', 'f09b', 'f10b', 'b11d', 'b12d', 'sZ3_8', 'sZ3_9', 'c09a', 'c10a', 'c11a', 'c12a', 'sZ3_10', 'c09b', 'c10b', 'c11b', 'c12b', 'sZ3_11', 'c09d', 'c10d', 'c11d', 'c12d', 'c09c', 'c10c', 'c11c', 'c12c', 'sZ3_12', 'tZ3']
+# 相邻边长度（米）
+edges.'jgil09-jgil10' = 8.33333333333333
+edges.'jgil10-jgil11' = 8.33333333333333
+edges.'jgil11-jgil12' = 8.33333333333333
+edges.'jgil12-rebar09' = 29.0
+edges.'rebar09-rebar10' = 8.33333333333333
+edges.'rebar10-rebar11' = 8.33333333333333
+edges.'rebar11-rebar12' = 8.33333333333333
+edges.'rebar12-f11' = 10.3333333333333
+edges.'f11-f12' = 8.33333333333333
+edges.'f12-sZ3_1' = 12.0
+edges.'sZ3_1-b11a' = 31.6666666666667
+edges.'b11a-b12a' = 8.33333333333333
+edges.'b12a-sZ3_2' = 15.8333333333333
+edges.'sZ3_2-sZ3_3' = 15.8333333333333
+edges.'sZ3_3-b11b' = 30.0
+edges.'b11b-b12b' = 8.33333333333333
+edges.'b12b-sZ3_4' = 17.5
+edges.'sZ3_4-sZ3_5' = 15.8333333333333
+edges.'sZ3_5-b11c' = 28.3333333333333
+edges.'b11c-b12c' = 8.33333333333333
+edges.'b12c-sZ3_6' = 19.1666666666667
+edges.'sZ3_6-f09' = 49.1666666666667
+edges.'f09-f10' = 8.33333333333333
+edges.'f10-sZ3_7' = 31.6666666666667
+edges.'sZ3_7-f09b' = 37.3333333333333
+edges.'f09b-f10b' = 8.33333333333333
+edges.'f10b-b11d' = 14.3333333333333
+edges.'b11d-b12d' = 8.33333333333333
+edges.'b12d-sZ3_8' = 20.8333333333333
+edges.'sZ3_8-sZ3_9' = 15.8333333333333
+edges.'sZ3_9-c09a' = 41.6666666666667
+edges.'c09a-c10a' = 8.33333333333333
+edges.'c10a-c11a' = 8.33333333333333
+edges.'c11a-c12a' = 8.33333333333333
+edges.'c12a-sZ3_10' = 22.5
+edges.'sZ3_10-c09b' = 45.8333333333333
+edges.'c09b-c10b' = 8.33333333333333
+edges.'c10b-c11b' = 8.33333333333333
+edges.'c11b-c12b' = 8.33333333333333
+edges.'c12b-sZ3_11' = 18.3333333333333
+edges.'sZ3_11-c09d' = 46.0
+edges.'c09d-c10d' = 8.33333333333333
+edges.'c10d-c11d' = 8.33333333333333
+edges.'c11d-c12d' = 8.33333333333333
+edges.'c12d-c09c' = 29.0
+edges.'c09c-c10c' = 8.33333333333333
+edges.'c10c-c11c' = 8.33333333333333
+edges.'c11c-c12c' = 8.33333333333333
+edges.'c12c-sZ3_12' = 14.1666666666667
+edges.'sZ3_12-tZ3' = 14.1666666666667
+
+
+# ---- 轨道移动体（龙门吊/轨道小车等）----
+[movers.p01a]
+track = 'pallet_raceway_fwd_L01'
+start = 'p01a'
+speed = 1.0   # 米/秒
+
+[movers.p01b]
+track = 'pallet_raceway_fwd_L01'
+start = 'p01b'
+speed = 1.0   # 米/秒
+
+[movers.p01c]
+track = 'pallet_raceway_fwd_L01'
+start = 'p01c'
+speed = 1.0   # 米/秒
+
+[movers.p01d]
+track = 'pallet_raceway_fwd_L01'
+start = 'p01d'
+speed = 1.0   # 米/秒
+
+[movers.p02a]
+track = 'pallet_raceway_fwd_L02'
+start = 'p02a'
+speed = 1.0   # 米/秒
+
+[movers.p02b]
+track = 'pallet_raceway_fwd_L02'
+start = 'p02b'
+speed = 1.0   # 米/秒
+
+[movers.p02c]
+track = 'pallet_raceway_fwd_L02'
+start = 'p02c'
+speed = 1.0   # 米/秒
+
+[movers.p02d]
+track = 'pallet_raceway_fwd_L02'
+start = 'p02d'
+speed = 1.0   # 米/秒
+
+[movers.p03a]
+track = 'pallet_raceway_fwd_L03'
+start = 'p03a'
+speed = 1.0   # 米/秒
+
+[movers.p03b]
+track = 'pallet_raceway_fwd_L03'
+start = 'p03b'
+speed = 1.0   # 米/秒
+
+[movers.p03c]
+track = 'pallet_raceway_fwd_L03'
+start = 'p03c'
+speed = 1.0   # 米/秒
+
+[movers.p03d]
+track = 'pallet_raceway_fwd_L03'
+start = 'p03d'
+speed = 1.0   # 米/秒
+
+[movers.p04a]
+track = 'pallet_raceway_fwd_L04'
+start = 'p04a'
+speed = 1.0   # 米/秒
+
+[movers.p04b]
+track = 'pallet_raceway_fwd_L04'
+start = 'p04b'
+speed = 1.0   # 米/秒
+
+[movers.p04c]
+track = 'pallet_raceway_fwd_L04'
+start = 'p04c'
+speed = 1.0   # 米/秒
+
+[movers.p04d]
+track = 'pallet_raceway_fwd_L04'
+start = 'p04d'
+speed = 1.0   # 米/秒
+
+[movers.p05a]
+track = 'pallet_raceway_fwd_L05'
+start = 'p05a'
+speed = 1.0   # 米/秒
+
+[movers.p05b]
+track = 'pallet_raceway_fwd_L05'
+start = 'p05b'
+speed = 1.0   # 米/秒
+
+[movers.p05c]
+track = 'pallet_raceway_fwd_L05'
+start = 'p05c'
+speed = 1.0   # 米/秒
+
+[movers.p05d]
+track = 'pallet_raceway_fwd_L05'
+start = 'p05d'
+speed = 1.0   # 米/秒
+
+[movers.p06a]
+track = 'pallet_raceway_fwd_L06'
+start = 'p06a'
+speed = 1.0   # 米/秒
+
+[movers.p06b]
+track = 'pallet_raceway_fwd_L06'
+start = 'p06b'
+speed = 1.0   # 米/秒
+
+[movers.p06c]
+track = 'pallet_raceway_fwd_L06'
+start = 'p06c'
+speed = 1.0   # 米/秒
+
+[movers.p06d]
+track = 'pallet_raceway_fwd_L06'
+start = 'p06d'
+speed = 1.0   # 米/秒
+
+[movers.p07a]
+track = 'pallet_raceway_fwd_L07'
+start = 'p07a'
+speed = 1.0   # 米/秒
+
+[movers.p07b]
+track = 'pallet_raceway_fwd_L07'
+start = 'p07b'
+speed = 1.0   # 米/秒
+
+[movers.p07c]
+track = 'pallet_raceway_fwd_L07'
+start = 'p07c'
+speed = 1.0   # 米/秒
+
+[movers.p07d]
+track = 'pallet_raceway_fwd_L07'
+start = 'p07d'
+speed = 1.0   # 米/秒
+
+[movers.p08a]
+track = 'pallet_raceway_fwd_L08'
+start = 'p08a'
+speed = 1.0   # 米/秒
+
+[movers.p08b]
+track = 'pallet_raceway_fwd_L08'
+start = 'p08b'
+speed = 1.0   # 米/秒
+
+[movers.p08c]
+track = 'pallet_raceway_fwd_L08'
+start = 'p08c'
+speed = 1.0   # 米/秒
+
+[movers.p08d]
+track = 'pallet_raceway_fwd_L08'
+start = 'p08d'
+speed = 1.0   # 米/秒
+
+[movers.p09a]
+track = 'pallet_raceway_fwd_L09'
+start = 'p09a'
+speed = 1.0   # 米/秒
+
+[movers.p09b]
+track = 'pallet_raceway_fwd_L09'
+start = 'p09b'
+speed = 1.0   # 米/秒
+
+[movers.p09c]
+track = 'pallet_raceway_fwd_L09'
+start = 'p09c'
+speed = 1.0   # 米/秒
+
+[movers.p09d]
+track = 'pallet_raceway_fwd_L09'
+start = 'p09d'
+speed = 1.0   # 米/秒
+
+[movers.p10a]
+track = 'pallet_raceway_fwd_L10'
+start = 'p10a'
+speed = 1.0   # 米/秒
+
+[movers.p10b]
+track = 'pallet_raceway_fwd_L10'
+start = 'p10b'
+speed = 1.0   # 米/秒
+
+[movers.p10c]
+track = 'pallet_raceway_fwd_L10'
+start = 'p10c'
+speed = 1.0   # 米/秒
+
+[movers.p10d]
+track = 'pallet_raceway_fwd_L10'
+start = 'p10d'
+speed = 1.0   # 米/秒
+
+[movers.gZ1a]
+track = 'gantry_Z1_line'
+start = 'jgil01'
+speed = 0.5   # 米/秒
+
+[movers.gZ1b]
+track = 'gantry_Z1_line'
+start = 'jgil01'
+speed = 0.5   # 米/秒
+
+[movers.gZ2a]
+track = 'gantry_Z2_line'
+start = 'jgil05'
+speed = 0.5   # 米/秒
+
+[movers.gZ2b]
+track = 'gantry_Z2_line'
+start = 'jgil05'
+speed = 0.5   # 米/秒
+
+[movers.gZ3a]
+track = 'gantry_Z3_line'
+start = 'jgil09'
+speed = 0.5   # 米/秒
+
+[movers.gZ3b]
+track = 'gantry_Z3_line'
+start = 'jgil09'
+speed = 0.5   # 米/秒
+
+
+# ---- 移动体池：move 步可引用池名，运行时自动选一台空闲台车 ----
+[mover_pools.gantry_Z1]
+movers = ['gZ1a', 'gZ1b']
+
+[mover_pools.gantry_Z2]
+movers = ['gZ2a', 'gZ2b']
+
+[mover_pools.gantry_Z3]
+movers = ['gZ3a', 'gZ3b']
+
+[mover_pools.pallet_L01]
+movers = ['p01a', 'p01b', 'p01c', 'p01d']
+
+[mover_pools.pallet_L02]
+movers = ['p02a', 'p02b', 'p02c', 'p02d']
+
+[mover_pools.pallet_L03]
+movers = ['p03a', 'p03b', 'p03c', 'p03d']
+
+[mover_pools.pallet_L04]
+movers = ['p04a', 'p04b', 'p04c', 'p04d']
+
+[mover_pools.pallet_L05]
+movers = ['p05a', 'p05b', 'p05c', 'p05d']
+
+[mover_pools.pallet_L06]
+movers = ['p06a', 'p06b', 'p06c', 'p06d']
+
+[mover_pools.pallet_L07]
+movers = ['p07a', 'p07b', 'p07c', 'p07d']
+
+[mover_pools.pallet_L08]
+movers = ['p08a', 'p08b', 'p08c', 'p08d']
+
+[mover_pools.pallet_L09]
+movers = ['p09a', 'p09b', 'p09c', 'p09d']
+
+[mover_pools.pallet_L10]
+movers = ['p10a', 'p10b', 'p10c', 'p10d']

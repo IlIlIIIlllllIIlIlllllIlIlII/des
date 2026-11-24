@@ -278,12 +278,15 @@ func lateral_px(node: String) -> float:
 ## 为什么需要它：最短路径会从"线尾的横移轨"抄近路、倒着退回另一条线 ——
 ## 而跑道的实际流程是"走到线尾 → 过横移轨 → 沿返回线回来 → 过横移轨 → 回到线头"。
 ## 没有返回线时退化为最短路径。
-func path_via_return(a: String, b: String) -> PackedVector2Array:
-	if _return_rail == "":
+## `return_rail_id` 为空 = 用全局第一条返回轨（旧布局）；多工区时必须按工区传，
+## 否则二区/三区的回程会走一区的返回线。
+func path_via_return(a: String, b: String, return_rail_id := "") -> PackedVector2Array:
+	var rid := return_rail_id if return_rail_id != "" else _return_rail
+	if rid == "":
 		return path(a, b, "pallet")
-	var p_in := path(a, _return_rail + "@1", "pallet")    # 到返回线尾端
-	var p_mid := path(_return_rail + "@1", _return_rail + "@0", "pallet")  # 沿返回线走一遍
-	var p_out := path(_return_rail + "@0", b, "pallet")   # 从返回线头端到终点
+	var p_in := path(a, rid + "@1", "pallet")    # 到返回线尾端
+	var p_mid := path(rid + "@1", rid + "@0", "pallet")  # 沿返回线走一遍
+	var p_out := path(rid + "@0", b, "pallet")   # 从返回线头端到终点
 	if p_in.size() < 2 or p_out.size() < 2:
 		return path(a, b, "pallet")
 	var out := PackedVector2Array()

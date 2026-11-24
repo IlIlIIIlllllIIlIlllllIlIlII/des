@@ -1,0 +1,235 @@
+# TJ2 多梁型 / 多工区 / 多产线 — 当前状态与断点
+
+> **新对话先读这份**，再读计划文件：
+> `C:\Users\Lenovo\.claude\plans\e-workingproject-des-tj2-2026-10-26-1-xl-mossy-llama.md`
+>
+> 状态日期：2026-11-24。工作分支：`main`（未提交，改动都在工作区）。
+> 本文只记"现在到哪了、下一步从哪接"，不重复计划里的设计论证。
+
+---
+
+## 1. 一句话结论
+
+**多梁型 / 多工区 / 多产线的数据模型、配置生成、后端归属校验、真实 Excel 导入、7231 片端到端仿真、按线/区/型 KPI、trace v6 与回放颜色分组，均已打通并各有测试。**
+
+**还没做的**：通用 Excel 映射界面（Batch 7）、严格 25 片/月 ±15% 的节拍标定（Batch 9）、回放的可折叠分组树与监视器分组、文档同步。
+
+---
+
+## 2. 需求对照
+
+| 需求 | 状态 | 说明 |
+|---|---|---|
+| 多梁型 | ✅ | 17 个生产阶段 → 17 条 `[[routes.*]]`；中文梁型只进 `label` |
+| 多产线 | ✅ | 12 条前进轨；每线独立 `pallet_L01..L10`、`jig_Lxx`、`rebar_crew_Lxx` |
+| 多工区 | ✅ | 3 个工区；`gantry_Z1/2/3` 池；龙门吊轨只投影本区工位 |
+| 真实 Excel 导入 | ✅（CLI） | `全布产线` + `Sheet1` + `Sheet3` 确定性解析；未确认不落盘 |
+| 端到端 7231 片 | ✅ | 无死锁、全部产完；makespan 33,455h（46.5 月） |
+| 按线/区/型报表 | ✅ | `report.json.kpis` + `report.txt` 三张表 |
+| trace v6 / 回放分组 | ✅ | 梁带 line/zone/type_label；回放可按梁型/产线/工区着色 |
+| Excel 导入界面 | ❌ | 下一轮；当前只有 `python -m beamyard.import_xlsx` |
+| 严格 25±15% | ❌ | 软线 20.1–21.2；默认软闸（25% 下限）过，严格闸不绿 |
+| 起重吨位匹配 | ❌ | 用户已定后续单独立项 |
+| 产线换型硬时间窗 | ❌ | 用 `release_time` 近似（用户已定） |
+
+---
+
+## 3. 已完成到哪
+
+### Batch 0–5（全部完成）
+
+| Batch | 产物 |
+|---|---|
+| 0 锁表格事实 | `tests/test_excel_fixture.py` |
+| 1 Excel 解析器 | `beamyard/import_xlsx.py`、`tests/test_excel_import.py` |
+| 2 数据模型 + TOML | `LineDef` / `BeamTypeDef` / `DemandPlan.types`；`tests/test_toml_lines.py`、`tests/test_frontend_field_parity.py` |
+| 3 12 线布局 + 池 | `godot/tests/fixtures/tj2_12line.layout.json`、`config/tj2/layout.json`；`test_tj2_layout.gd`、`test_line_pools.gd` |
+| 4 17 条路线 | `godot/scripts/claude/config_fallback.gd`、`generator_util.gd`、`toml_writer.gd`；`test_multitype_generation.gd`、`test_multitype_prompt.gd`、`test_line_zone_model.gd` |
+| 5 归属校验 | `beamyard/ownership.py`；`tests/test_ownership.py`；空需求文件拒绝回落默认需求 |
+
+### Batch 6（完成）
+
+- `config/tj2/{scenario,process,demand}.toml` 已落库（由 12 线布局 + 17 阶段需求生成）。
+- `tests/test_tj2_e2e.py`：
+  - 结构闸：12 线 / 3 区 / 17 路线 / 40 台座 / 7231 片；
+  - 17 型冒烟：每型 1 片；
+  - 全量闸：`TJ2_E2E=1` 才跑（约 100s），按线检查达成率；
+  - 默认软闸：不低于 25 片/月 × 75%；严格闸：`TJ2_STRICT_RATE=1` 时按 25±15% 的下限卡。
+
+### Batch 8（基本完成）
+
+- `beamyard/kpi.py`：按线/区/型聚合（计划/产出/首末产成/速率/瓶颈/龙门吊/存梁/平均交付/逾期）。
+- `report.json` 增加 `kpis`；`report.txt` 增加「按产线 / 按工区 / 按梁型」。
+- `analyze.py` 删除 `bid.split('-')[0]` 梁型推断；梁级明细显示「梁型 / 线-区」。
+- trace v6：`beams[]` 带 `line/zone/type_label`；meta 增加 `lines/zones/type_registry/resource_meta`。
+- `TraceDoc.MIN_VERSION = 6`；旧 trace 明确要求重导。
+- 回放：新增「梁色按：梁型 / 产线 / 工区」下拉；梁行显示梁型与线/区。
+- 方案对比：新增「最慢线」列；tooltip 列出各线与各工区达成率。
+
+---
+
+## 4. 真实数字（当前最全一次）
+
+运行：`results/tj2/final/report.json`、`results/tj2/final/report.txt`
+
+- 需求：**7231 片**（产线表）；未分配 **652** 片（10m 板 496 + 10m T 156）；排产对齐 **7883**；未修正账 **8110**。
+- 规模：12 线 / 3 区 / 17 阶段 / 40 台座（L01–L10）/ 6 台龙门吊（2/区）。
+- makespan：**33,455.13 h ≈ 46.5 个月**。
+- 分线达成率（片/月）：
+
+| 线 | 速率 | 线 | 速率 |
+|---|---|---|---|
+| L01 | 20.1 | L07 | 20.5 |
+| L02–L06 | 20.2–20.3 | L08 | 21.2 |
+| L09 / L10 | 21.8 | L11 / L12 | 43.7 / 32.2 |
+
+- 严格下限 21.25：L01–L08 未达，L09/L10 刚过；L11/L12 高于目标（提前干完，不算错）。
+- 默认软闸下限 18.75：全部通过。
+- 瓶颈：软线每线 **4 台座 + 4 胎架**，台座周转约 **143h**；L09 胎架均等约 **10,503h**（排队在等台座池）。
+- 按区：Z1 81.0 / Z2 67.1 / Z3 63.6 片/月（跨线合计）。
+
+> **注意**：计划文件里写"总计约 29 个月"来自「全部产线」第 19 行总时长，那一行对换型线不可靠。
+> 按阶段累加，最长线是 L09：20.56 + 20 = **40.56 个月**。46.5 个月比它多约 14.6%。
+
+---
+
+## 5. 标定过程中修掉的真问题
+
+1. **watchdog 上界只取单片最坏值**（`beamyard/model.py`）
+   489 片梁在第 ~5755h 被误判死锁。改为按梁数求和；牙在 `tests/test_guard.py`。
+2. **全局胎架池**被一条线占满（等台座时一直占着胎架），12 线总产能塌到 ~28 片/月。
+   改为每线 `jig_<line>`（4 个）。
+3. **全局钢筋班组**跨线抢用。改为每线 `rebar_crew_<line>`（1 个）。
+4. **外模线先抢扁平 `bed` 槽**，饿死 10 条台车线（总 makespan 18.7 万小时）。
+   在上台座前加 `wait_free = "form"` 闸门。
+5. **标定容量**：L01–L10 每线补第二个模板位（`f0Xb`，offset 104m）；
+   全部 12 线补第四养护位（`c0Xd`，offset 176m）。布局 187 个站。
+
+---
+
+## 6. 未完成 / 欠账
+
+| 项 | 说明 |
+|---|---|
+| **Batch 7 Excel 界面** | 通用 `xlsx → grid` + 粘贴/Excel 入口 + 长表/矩阵/产线排产三种映射 + 保存 profile；TJ2 作为第一个内置方案。AI 只建议映射，不产出数字。 |
+| **Batch 9 标定** | 要严格 25±15%，需要真实节拍（浇筑/初凝/拆模/张拉/压浆/养护）、台座/胎架/模板/养护位数量；或把 25 片/月当设计目标、保留软闸。 |
+| 存梁滞留 / 架梁节奏 | 当前 `install_h` 不设，梁移入存梁即放行；30% 存梁数未用于容量。 |
+| 起重吨位 | 10T/60T/80T/100T 与单梁重匹配，用户已定后续。 |
+| 回放分组打磨 | 可折叠「区 → 线 → 梁」树、监视器按 `resource_meta` 分组。当前是颜色分组 + 行内标注。 |
+| 文档同步 | 计划文件 Batch 3 还写「每线 1 模板 / 3 养护位」；实际已标定为 2 / 4。计划里的"29 个月"也应改为 L09 的 40.56 个月。 |
+| 真实 TJ2 trace v6 | 未导出（体量大）；trace v6 已在 `raceway_demo` 和小夹具上验证。 |
+
+---
+
+## 7. 复现命令
+
+### 测试
+
+```bash
+# Python（默认 286 通过，1 跳过 = 全量 e2e）
+python -m pytest -q
+
+# TJ2 全量 e2e（约 100s，软闸）
+TJ2_E2E=1 python -m pytest tests/test_tj2_e2e.py -q -s
+
+# 严格 25±15% 闸门（当前会失败，用于标定验收）
+TJ2_STRICT_RATE=1 TJ2_E2E=1 python -m pytest tests/test_tj2_e2e.py -q -s
+```
+
+```bash
+# Godot（不在 PATH，用桌面 console exe；新增 class_name 后先 --import）
+GODOT="C:/Users/Lenovo/Desktop/Godot_v4.7-stable_win64_console.exe"
+"$GODOT" --headless --path godot --import
+for f in godot/tests/test_*.gd; do
+  s="${f#godot/}"
+  "$GODOT" --headless --path godot --script "res://$s" && echo "OK $s"
+done
+```
+
+### 重新生成 TJ2 三份 TOML
+
+```bash
+"$GODOT" --headless --path godot --script res://tests/gen_multitype.gd -- \
+  "E:/WorkingProject/des/godot/tests/fixtures/tj2_12line.layout.json" \
+  "E:/WorkingProject/des/godot/tests/fixtures/tj2_demand.json" \
+  "E:/WorkingProject/des/results/tj2/stage"
+# 然后手动拷到 config/tj2/（或直接输出到 config/tj2/）
+```
+
+### 导入 Excel
+
+```bash
+# 预览（不写盘）
+python -m beamyard.import_xlsx \
+  --xlsx "汕汾改扩建TJ2标预制梁统计2026.10.26(1).xlsx" \
+  --out-preview results/tj2/preview.json
+
+# 确认写入项目计划
+python -m beamyard.import_xlsx --xlsx ... --confirm \
+  --demand-json <项目>/demand.json
+```
+
+### 跑真实梁场
+
+```bash
+python -m beamyard.main run \
+  --scenario config/tj2/scenario.toml \
+  --process config/tj2/process.toml \
+  --demand-file config/tj2/demand.toml \
+  -r 1 --seed 42 --no-detail \
+  --out results/tj2/final \
+  --export-json results/tj2/final/report.json
+```
+
+---
+
+## 8. 关键文件地图
+
+**后端**
+- `beamyard/import_xlsx.py` — 专用 Excel 解析器（预览/确认）。
+- `beamyard/ownership.py` — 多线归属硬校验；`SimulationEngine._validate()` 调用。
+- `beamyard/kpi.py` — 按线/区/型 KPI。
+- `beamyard/config.py` — `LineDef` / `BeamTypeDef` / `RunConfig.lines/beam_types`；空需求文件闸门。
+- `beamyard/model.py` — `_guard_h` 修正。
+- `beamyard/trace.py` — trace v6 元数据。
+- `beamyard/analyze.py` — 报表三张 KPI 表 + 梁级明细去掉前缀推断。
+
+**前端**
+- `godot/scripts/claude/config_fallback.gd` — 17 条路线、每线池/班次、`_build_fixed_bed_route`、`line_contexts`。
+- `godot/scripts/util/generator_util.gd` — 每线/区池、工区过滤、`zone_errors`、`gantry_span_warnings`。
+- `godot/scripts/io/toml_writer.gd` — `[lines.*]` / `[[beam_types]]`、归属校验。
+- `godot/scripts/claude/{prompt_builder,section_gate}.gd` — 提示词归属段、AI 禁写归属节。
+- `godot/scripts/data/{line_def,beam_type_def,demand_plan,demand_row,station_def}.gd`。
+- `godot/scripts/trace/trace_doc.gd` — MIN_VERSION 6 + 四张归属表。
+- `godot/scenes/workbench/replay_panel.gd` + `ReplayPanel.tscn` — 梁色分组。
+- `godot/scenes/workbench/run_compare_dialog.gd` + `RunCompareDialog.tscn` — 最慢线/区 tooltip。
+
+**配置 / 夹具**
+- `config/tj2/{layout,scenario,process,demand}.toml`。
+- `godot/tests/fixtures/tj2_12line.layout.json`、`tj2_demand.json`。
+- `results/tj2/final/{report.json,report.txt}`（最新结果）。
+
+---
+
+## 9. 设计红线（不要踩回去）
+
+1. **调度语义不改**：引擎只加了归属校验、watchdog 修正、trace 元数据；资源请求/锁序/绑定一行没动。
+2. **多线模式禁止全局 `pallet` / `jig` / `rebar_crew` / `gantry1`**：必须按线/区切；池成员互斥。
+3. **外模线先 `wait_free = "form"` 再 `mount_bed`**：否则扁平 `bed` 会被抢光，饿死台车线。
+4. **`_guard_h` 必须随梁数增长**：不能退回 `max`。
+5. **trace v6 闸门**：旧 trace 不许静默按新分组显示。
+6. **确定性数字不交给 AI**：Excel 的数量/合计由程序算；AI 最多建议映射。
+7. **不从 `beam_id` 前缀推断梁型**：一律读 `cfg.beam_types`。
+8. **布局夹具的 `version` 必须是 1|2**：`LayoutIO` 不认 3（尽管有 rails）。
+
+---
+
+## 10. 新对话建议的第一件事
+
+1. 读本文 + 计划文件。
+2. 跑 `python -m pytest -q` 和 Godot 循环，确认 286/1skip、53/0。
+3. 让用户二选一：
+   - **Batch 9 标定**：向用户要真实节拍/台座/胎架/模板/养护位/存梁与架梁节奏；目标把软线从 20.1 拉到 21.25+。
+   - **Batch 7 通用导入**：先做 `xlsx_to_grid` + 映射对话框 + profile；TJ2 变内置方案；AI 只建议映射。
+4. 若继续标定，优先看 `results/tj2/final/report.txt` 的「按产线」与资源表里的 `jig_Lxx` / `pallet_Lxx` 等待。
+5. 若做通用导入，先定三种形态（长表 / 矩阵 / 产线排产）的 profile schema，再动 UI。

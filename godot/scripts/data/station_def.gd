@@ -16,6 +16,9 @@ var rail: String = ""              # v3：依附的直线轨道 id（空 = 自�
 var offset_m: float = 0.0          # v3：沿该轨道起点的里程偏移（米）
 var plan_w_m: float = 1.0          # 平面尺寸：宽（米）
 var plan_d_m: float = 1.0          # 平面尺寸：深（米）
+## 工区（Z1/Z2/Z3）。依附轨道的站**不用填**：从轨道继承；只有自由站
+## （存梁位/装车台等不挂轨的）才需要显式写。两条都有且冲突时生成前硬报错。
+var zone: String = ""
 
 
 func pos_m(scale_m_per_px: float) -> Vector2:
@@ -37,6 +40,8 @@ func to_dict() -> Dictionary:
 		d.erase("plan_d_m")
 	if not params.is_empty():
 		d["params"] = params.duplicate(true)
+	if zone != "":
+		d["zone"] = zone
 	return d
 
 
@@ -61,4 +66,5 @@ static func from_dict(d: Dictionary) -> StationDef:
 	var p: Variant = d.get("params", {})
 	if p is Dictionary:
 		s.params = (p as Dictionary).duplicate(true)
+	s.zone = str(d.get("zone", ""))
 	return s

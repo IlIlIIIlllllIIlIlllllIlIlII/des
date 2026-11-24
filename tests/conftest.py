@@ -122,3 +122,61 @@ def two_const_runs():
       makespan = 183h
     """
     return const_run(2)  # beds=1，其余默认单容量（rebar 除外=2）
+
+
+def small_multiline_cfg():
+    """两条线/两个梁型的最小多线配置（KPI / trace v6 测试共用）。"""
+    from beamyard.config import BeamTypeDef, LineDef, MoverDef, TrackDef
+    tracks = {
+        "ring_L01": TrackDef(kind="ring", positions=("f01", "c01"),
+                             edges={"f01-c01": 10.0, "c01-f01": 10.0}),
+        "ring_L02": TrackDef(kind="ring", positions=("f02", "c02"),
+                             edges={"f02-c02": 10.0, "c02-f02": 10.0}),
+        "gantry": TrackDef(kind="path", positions=("s1", "s2"),
+                           edges={"s1-s2": 10.0}),
+    }
+    movers = {
+        "p1": MoverDef(track="ring_L01", start="f01", speed=1.0),
+        "p2": MoverDef(track="ring_L02", start="f02", speed=1.0),
+        "g1": MoverDef(track="gantry", start="s1", speed=0.5),
+    }
+    pools = {"pallet_L01": ("p1",), "pallet_L02": ("p2",),
+             "gantry_Z1": ("g1",)}
+    lines = {
+        "L01": LineDef(line_id="L01", zone="Z1", display_name="1号产线",
+                       pallet_pool="pallet_L01", gantry_pool="gantry_Z1",
+                       stations=("f01", "c01"), storage=("s1", "s2"),
+                       truck=("s2",)),
+        "L02": LineDef(line_id="L02", zone="Z1", display_name="2号产线",
+                       pallet_pool="pallet_L02", gantry_pool="gantry_Z1",
+                       stations=("f02", "c02"), storage=("s1", "s2"),
+                       truck=("s2",)),
+    }
+    routes = {
+        "T_L01": (StepDef("work", 10.0),
+                  StepDef("go", 0.0, move={"mover": "pallet_L01", "to": "c01"})),
+        "T_L02": (StepDef("work", 10.0),
+                  StepDef("go", 0.0, move={"mover": "pallet_L02", "to": "c02"})),
+    }
+    types = {
+        "T_L01": BeamTypeDef(key="T_L01", label="甲型", line="L01", zone="Z1", qty=2),
+        "T_L02": BeamTypeDef(key="T_L02", label="乙型", line="L02", zone="Z1", qty=2),
+    }
+    demand = tuple(
+        BeamItem(f"T_L0{i}-{n:03d}", f"T_L0{i}", release_time=0.0, due_h=1000.0)
+        for i in (1, 2) for n in (1, 2)
+    )
+    return RunConfig(
+        scenario=ScenarioParams(replications=1, collect_detail=False,
+                                truck_out=False, debug=True),
+        routes=routes, demand=demand, tracks=tracks, movers=movers,
+        mover_pools=pools, lines=lines, beam_types=types,
+    )
+
+
+@pytest.fixture
+def small_multiline_run():
+    from beamyard.scenarios import run_scenario
+    cfg = small_multiline_cfg()
+    res = run_scenario(cfg)
+    return cfg, res.rep_outputs[0]

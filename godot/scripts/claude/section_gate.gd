@@ -27,6 +27,9 @@ const FORBIDDEN := [
 	"[mover_pools", "[[mover_pools",
 	"[scenario", "[[scenario",
 	"[demand", "[[demand",
+	# 多梁型/多产线归属：程序按布局 + 计划生成，AI 只写 routes/parallel
+	"[lines", "[[lines",
+	"[beam_types", "[[beam_types",
 ]
 
 

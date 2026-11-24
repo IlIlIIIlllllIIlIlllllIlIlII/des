@@ -6,7 +6,7 @@ extends RefCounted
 ## 回放认得的最低 trace 版本。**这里是唯一的一份** ——
 ## `parse_gate.gd` 的"试运行到底成没成"也读它。在两处各写一个 `5`，
 ## 下次升版就会漏掉一处，而漏掉的那处**正好是判据**（"假绿灯"的老病）。
-const MIN_VERSION := 5
+const MIN_VERSION := 6
 
 var path := ""
 var meta: Dictionary = {}
@@ -14,7 +14,13 @@ var events: Array = []            # 按 t 升序（后端已排好，这里再�
 var resources: Dictionary = {}    # key -> {cap, label}
 var tracks: Dictionary = {}       # name -> {kind, positions, edges}
 var movers: Dictionary = {}       # name -> {track, start, speed_mps}
-var beams: Array = []             # [{id, type, release_time_h, due_h, install_h}]
+var beams: Array = []             # [{id, type, line, zone, type_label, ...}]
+## v6：多梁型/多产线/多工区的归属表。回放按梁型/产线/工区分组时**读表**，
+## 不从梁号前缀或资源名反推（两处反推迟早会与配置漂开）。
+var type_registry: Dictionary = {}  # 梁型 key -> {label,line,zone,kind,qty,...}
+var lines: Dictionary = {}          # line_id -> {zone,kind,display_name,stations,...}
+var zones: Dictionary = {}          # zone -> {lines,gantry_pools,storage,truck}
+var resource_meta: Dictionary = {}  # 资源键 -> {line,zone,kind}
 ## 时间轴总长：meta.horizon_h 是"完工口径"的时刻，装车等事件可能在其之后，取两者最大。
 ##
 ## ⚠ **这不是报表里的那个「统计窗口」。** 报表的分母是 `meta.horizon_h`（= makespan，
@@ -97,13 +103,19 @@ func ingest(d: Dictionary) -> void:
 			+ "（空车会被画成载着梁）、v4 之前段事件缺 `mover`"
 			+ "（一片梁被两辆车交替搬时，后一辆的行程段会整段丢失）、"
 			+ "v5 之前缺 `load_placed`（梁停在哪个节点只能从资源账本反推，"
-			+ "台车已占模板位而骨架还在胎架上时，同一片梁会被画两份）。"
+			+ "台车已占模板位而骨架还在胎架上时，同一片梁会被画两份）、"
+			+ "v6 之前缺 line/zone/type_label 与 resource_meta"
+			+ "（多梁型/多产线时只能按梁号着色，分组会错）。"
 			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
 	tracks = meta.get("tracks", {}) as Dictionary
 	movers = meta.get("movers", {}) as Dictionary
 	beams = meta.get("beams", []) as Array
+	type_registry = meta.get("type_registry", {}) as Dictionary
+	lines = meta.get("lines", {}) as Dictionary
+	zones = meta.get("zones", {}) as Dictionary
+	resource_meta = meta.get("resource_meta", {}) as Dictionary
 	_stable_sort_by_t()
 	horizon_h = float(meta.get("horizon_h", 0.0))
 	for e0 in events:

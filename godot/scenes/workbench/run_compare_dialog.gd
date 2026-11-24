@@ -21,9 +21,10 @@ extends ConfirmationDialog
 ##（**不能在这里自己换** —— 换布局要动自动保存与指纹，那是工作台的知识）。
 signal restore_requested(run_dir: String)
 
-## 列：方案 / 时刻 / 站数 / makespan / 架梁满足率 / 产能 / 瓶颈
-const COLS := 7
-const COL_TITLES := ["方案", "时刻", "站数", "makespan", "架梁满足率", "产能", "瓶颈"]
+## 列：方案 / 时刻 / 站数 / makespan / 架梁满足率 / 产能 / 瓶颈 / 最慢线
+## 最后一列来自 report.json 的 `kpis.by_line`（多梁型 trace 才有）；老 run 标「—」。
+const COLS := 8
+const COL_TITLES := ["方案", "时刻", "站数", "makespan", "架梁满足率", "产能", "瓶颈", "最慢线"]
 
 @onready var _table: Tree = %Table
 @onready var _note: Label = %Note
@@ -82,12 +83,16 @@ func _add_row(d: Dictionary) -> void:
 		var days := maxf(float(d["mean_h"]) / 24.0, 1e-6)
 		it.set_text(5, "%.2f 片/天" % (float(d["beams"]) / days))
 		it.set_text(6, str(d["bottleneck"]))
+		it.set_text(7, str(d.get("slow_line", "—")))
 	else:
 		# **缺什么就说缺什么** —— 别留空白让人以为是 0
-		for c in [3, 4, 5, 6]:
+		for c in [3, 4, 5, 6, 7]:
 			it.set_text(c, "—")
 		it.set_tooltip_text(3, "这一次没有 report.json（它是 2026-09-21 之后才导出的）")
 	it.set_tooltip_text(0, str(d["run_dir"]))
+	var rates := str(d.get("line_rates", ""))
+	if rates != "":
+		it.set_tooltip_text(7, rates)
 
 
 ## 扫一个项目下**所有方案**的 `runs/*/`。
@@ -123,6 +128,7 @@ func _read_run(scheme_name: String, run_dir: String, stamp: String) -> Dictionar
 		"scheme": scheme_name, "run_dir": run_dir, "stamp": stamp,
 		"stations": 0, "beams": 0, "has_report": false,
 		"mean_h": 0.0, "meet_pct": 0.0, "bottleneck": "",
+		"slow_line": "", "line_rates": "",
 	}
 	# 站数/梁数：`variant.json` 有就读它（那是这次跑的时候写下的），没有从布局数
 	var vj := run_dir.path_join("variant.json")
@@ -170,6 +176,36 @@ func _read_run(scheme_name: String, run_dir: String, stamp: String) -> Dictionar
 			best = str(k)
 	if best != "":
 		d["bottleneck"] = "%s %.0f%%" % [best, best_v * 100.0]
+	# 按线 KPI：只取"最慢的那条线"进列，完整表放 tooltip（表宽有限）。
+	# 老 run 没有 kpis → 保持空，列显示「—」。
+	var kpis: Dictionary = one.get("kpis", {})
+	var by_line: Dictionary = kpis.get("by_line", {})
+	var slow_lid := ""
+	var slow_rate := INF
+	var parts: Array = []
+	for lid in by_line:
+		var x: Dictionary = by_line[lid]
+		var r: Variant = x.get("rate_per_month")
+		if r == null:
+			continue
+		parts.append("%s %.1f" % [str(lid), float(r)])
+		if float(r) < slow_rate:
+			slow_rate = float(r)
+			slow_lid = str(lid)
+	if slow_lid != "":
+		d["slow_line"] = "%s %.1f 片/月" % [slow_lid, slow_rate]
+		parts.sort()
+		var tip := "各线达成率（片/月）：" + " · ".join(PackedStringArray(parts))
+		var by_zone: Dictionary = kpis.get("by_zone", {})
+		var zparts: Array = []
+		for z in by_zone:
+			var zr: Variant = (by_zone[z] as Dictionary).get("rate_per_month")
+			if zr != null:
+				zparts.append("%s %.1f" % [str(z), float(zr)])
+		if not zparts.is_empty():
+			zparts.sort()
+			tip += "\n各工区达成率：" + " · ".join(PackedStringArray(zparts))
+		d["line_rates"] = tip
 	return d
 
 

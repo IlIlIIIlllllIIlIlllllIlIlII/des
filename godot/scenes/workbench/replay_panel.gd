@@ -67,6 +67,9 @@ var _speed := 1.0
 var _slow_moves := true
 var _beam_rows: Dictionary = {}
 var _beam_colors: Dictionary = {}
+## 梁色按什么分组：0=梁型 1=产线 2=工区（v6 trace 才有 line/zone）。
+## 老 trace 没有 lines/type_registry 时退回"按梁号"，保持原来的观感。
+var _beam_group_mode := 0
 
 ## 时间轴那四个：**节点在 `ReplayTimeline.tscn`，句柄由 `attach_timeline()` 收进来。**
 ## 名字保持原样，是为了让下面两千行里的 `_slider` / `_play_btn` 一处都不用改。
@@ -85,6 +88,7 @@ var _speed_opt: OptionButton
 @onready var _monitor_empty: Label = %MonitorEmpty
 @onready var _monitor_pick: OptionButton = %MonitorPick
 @onready var _monitor_add: Button = %AddMonitorBtn
+@onready var _beam_group: OptionButton = %BeamGroup
 var _trace_paths: PackedStringArray = PackedStringArray()
 ## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
 signal restore_layout_requested(run_dir: String)
@@ -129,6 +133,14 @@ func _bind_ui() -> void:
 		(head as Label).add_theme_color_override("font_color", UiStyle.ACCENT)
 	_monitor_empty.add_theme_color_override("font_color", UiStyle.MUTED)
 	_monitor_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+
+	# 梁色分组：结构在 .tscn，条目在这里（数据驱动的三选一）
+	for item in ["梁型", "产线", "工区"]:
+		_beam_group.add_item(item)
+	_beam_group.selected = 0
+	_beam_group.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	_beam_group.item_selected.connect(_on_beam_group_changed)
+	_beam_group.tooltip_text = "按梁型/产线/工区给梁上色；老 trace 没有归属表时退回按梁号"
 
 	# 历史选择器：**每份 trace 自带它当时用的 layout**
 	_picker.item_selected.connect(_on_pick)
@@ -366,6 +378,7 @@ func _load_trace_abs(path: String) -> void:
 	_doc = doc
 	_rc = ReplayController.new(doc)
 	_rebuild_beam_colors()
+	_update_beam_head()
 	_playing = false
 	if _play_btn != null:
 		_play_btn.text = "▶ 播放"
@@ -664,6 +677,15 @@ func _build_beam_rows() -> void:
 		head.add_theme_font_size_override("font_size", 14)
 		head.add_theme_color_override("font_color", _beam_color(id))
 		row.add_child(head)
+		# v6：梁型 / 产线 / 工区（老 trace 没有这些字段时只显示梁型）
+		var sub := Label.new()
+		var tl := str(b.get("type_label", b.get("type", "")))
+		var ln := str(b.get("line", ""))
+		var zn := str(b.get("zone", ""))
+		sub.text = ("%s · %s/%s" % [tl, ln, zn]) if (ln != "" or zn != "") else tl
+		sub.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		sub.add_theme_color_override("font_color", UiStyle.MUTED)
+		row.add_child(sub)
 		var line := HBoxContainer.new()
 		line.add_theme_constant_override("separation", 8)
 		var step_lbl := Label.new()
@@ -963,13 +985,83 @@ func _beam_color(id: String) -> Color:
 	return _beam_colors.get(id, Color(0.6, 0.62, 0.68)) as Color
 
 
+## 按分组给梁上色。纯函数，回放面板与测试共用。
+## mode: 0=梁型 1=产线 2=工区。缺字段的梁退回按自己的 id 成组（各自一色）。
+static func group_beam_colors(beams: Array, mode: int) -> Dictionary:
+	var groups: Dictionary = {}
+	var order: Array = []
+	for b0 in beams:
+		var b := b0 as Dictionary
+		var id := str(b.get("id", ""))
+		if id == "":
+			continue
+		var key := ""
+		match mode:
+			0:
+				key = str(b.get("type_label", ""))
+				if key == "":
+					key = str(b.get("type", ""))
+			1:
+				key = str(b.get("line", ""))
+			2:
+				key = str(b.get("zone", ""))
+		if key == "":
+			key = id
+		if not groups.has(key):
+			groups[key] = []
+			order.append(key)
+		(groups[key] as Array).append(id)
+	var out: Dictionary = {}
+	for i in order.size():
+		var c: Color = BEAM_COLORS[i % BEAM_COLORS.size()]
+		for id in groups[order[i]]:
+			out[str(id)] = c
+	return out
+
+
 func _rebuild_beam_colors() -> void:
 	_beam_colors.clear()
 	if _doc == null:
 		return
+	var mode := _beam_group_mode
+	var use_group := false
+	if mode == 0 and not _doc.type_registry.is_empty():
+		use_group = true
+	elif mode == 1 and not _doc.lines.is_empty():
+		use_group = true
+	elif mode == 2 and not _doc.zones.is_empty():
+		use_group = true
+	if use_group:
+		var m := group_beam_colors(_doc.beams, mode)
+		for k in m:
+			_beam_colors[k] = m[k]
+		return
+	# 老 trace：没有归属表 → 仍按梁号循环上色
 	var ids := _doc.beam_ids()
 	for i in ids.size():
 		_beam_colors[str(ids[i])] = BEAM_COLORS[i % BEAM_COLORS.size()]
+
+
+func _on_beam_group_changed(i: int) -> void:
+	_beam_group_mode = i
+	_update_beam_head()
+	_rebuild_beam_colors()
+	_build_beam_rows()
+	if _doc != null and _layout != null and _rc != null:
+		_rebuild_static()
+
+
+func _update_beam_head() -> void:
+	var labels := ["梁型", "产线", "工区"]
+	var label: String = str(labels[clampi(_beam_group_mode, 0, labels.size() - 1)])
+	if _doc != null:
+		if _beam_group_mode == 0 and _doc.type_registry.is_empty():
+			label = "梁号"
+		elif _beam_group_mode == 1 and _doc.lines.is_empty():
+			label = "梁号"
+		elif _beam_group_mode == 2 and _doc.zones.is_empty():
+			label = "梁号"
+	%BeamHead.text = "梁 / 当前工序（按%s着色）" % label
 
 
 func _push_status(msg: String) -> void:

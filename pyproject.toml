@@ -7,6 +7,7 @@ dependencies = ["simpy>=4.0", "matplotlib>=3.7", "pillow>=9.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "pytest-cov>=4.0"]
+excel = ["openpyxl>=3.1"]
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -14,3 +15,6 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 packages = ["beamyard"]
+
+[tool.pytest.ini_options]
+markers = ["slow: 长时间端到端（TJ2 全量需设置 TJ2_E2E=1）"]

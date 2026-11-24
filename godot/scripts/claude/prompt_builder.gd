@@ -157,6 +157,26 @@ static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 		lines.append("demand: beam_type=%s qty=%s release_time_h=%s due_h=%s install_h=%s%s" % [
 			row.beam_type, row.qty, _fmt_num(row.release_time),
 			_fmt_opt(row.due_h), _fmt_opt(row.install_h), extra])
+	# 多梁型：把"哪个梁型能用哪条线/哪个池/哪些工位"写进硬约束。
+	# 不写这段，模型会给所有梁型生成一模一样的链 —— 跑得通、exit 0、数字全错（TODO §33）。
+	if not plan.types.is_empty():
+		var ctxs := ConfigFallback.line_contexts(layout)
+		lines.append("## 梁型归属（每个梁型单独一条 [[routes.<key>]]；只能用本线的池与工位）")
+		for t0 in plan.types:
+			var t := t0 as BeamTypeDef
+			if t == null:
+				continue
+			var ctx := ctxs.get(t.line, {}) as Dictionary
+			lines.append("梁型 %s（%s）: line=%s zone=%s kind=%s qty=%d release_time_h=%s due_h=%s" % [
+				t.key, t.label, t.line, t.zone, t.kind, t.qty,
+				_fmt_num(t.release_time_h), _fmt_opt(t.due_h)])
+			lines.append("  允许台座池=%s  允许龙门吊池=%s" % [
+				str(ctx.get("pallet_pool", "")), str(ctx.get("gantry_pool", ""))])
+			lines.append("  允许工位=%s" % str(ctx.get("stations", [])))
+			lines.append("  允许存梁位=%s  装车台=%s" % [
+				str(ctx.get("storage", [])), str(ctx.get("truck", []))])
+		lines.append("**每型一条链，链里的 move 只能引用上面这一型允许的池；"
+			+ "引用别的线的池/工位、或写成全局 pallet/gantry1，会被后端归属校验拒收。**")
 	lines.append("只能使用以上数值；不得增加、删除或变更任何一项。")
 	return "\n".join(lines)
 

@@ -1,0 +1,430 @@
+
+# ============================================================
+# 梁数与架梁计划
+# 下面每个 [[demand]] 块 = 一批梁。常用写法（批量）：
+#   beam_type   = 梁型，必须和 process.toml 中的 [[routes.梁型]] 对应
+#                 （内置：B32=32m箱梁 T24=24mT梁，可自行改名/增删）
+#   qty         = 这一批几片梁；不写 beam_id 时自动编号 B32-001、B32-002…
+#   release_time= 最早可开工时间(小时)。0=一开始就全力生产；
+#                 想分批进场就分多个块写 24 / 48 …
+#   due_h       = 自定工期截止(小时)，到点未产成记'逾期'；不填=不考核
+#   install_h   = 架梁/放行时刻(小时)：梁在存梁区等到此刻才被拉走安装；
+#                 不填=交给 [install] 节奏自动排；再没有=移梁后立即放行
+# 要逐片单独指定：把 qty 换成 beam_id 即可（优先级高于批量编号）
+# ============================================================
+
+[[demand]]
+beam_type = 'X30_L01'
+qty = 489
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14083.2   # = 586.8 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X25_L02'
+qty = 502
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14469.12   # = 602.88 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X25_L03'
+qty = 502
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14457.6   # = 602.4 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X25_L04'
+qty = 502
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14457.6   # = 602.4 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X25_L05'
+qty = 503
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14486.4   # = 603.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X25_L06'
+qty = 503
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14486.4   # = 603.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X20_L07'
+qty = 559
+release_time = 0.0   # 第 0 天起可开工
+due_h = 16099.2   # = 670.8 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T20D_L08_P1'
+qty = 200
+release_time = 0.0   # 第 0 天起可开工
+due_h = 5760.0   # = 240 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T13D_L08_P2'
+qty = 408
+release_time = 5760.0   # 第 240 天起可开工
+due_h = 17510.4   # = 729.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T16D_L08_P3'
+qty = 120
+release_time = 17510.4   # 第 729.6 天起可开工
+due_h = 20966.4   # = 873.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T20D_L09_P1'
+qty = 514
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14803.2   # = 616.8 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T13D_L09_P2'
+qty = 500
+release_time = 14803.2   # 第 616.8 天起可开工
+due_h = 29203.2   # = 1216.8 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T16D_L10_P1'
+qty = 503
+release_time = 0.0   # 第 0 天起可开工
+due_h = 14486.4   # = 603.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T13D_L10_P2'
+qty = 500
+release_time = 14486.4   # 第 603.6 天起可开工
+due_h = 28886.4   # = 1203.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'T30_L11'
+qty = 448
+release_time = 0.0   # 第 0 天起可开工
+due_h = 12902.4   # = 537.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X40_L12_P1'
+qty = 228
+release_time = 0.0   # 第 0 天起可开工
+due_h = 6566.4   # = 273.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+[[demand]]
+beam_type = 'X30_L12_P2'
+qty = 250
+release_time = 6566.4   # 第 273.6 天起可开工
+due_h = 13766.4   # = 573.6 天到期
+# install_h = 1000.0   # 不填=由底部 [install] 节奏排（缺省即 None）
+
+# ---- 梁型/生产阶段（每段一条，key 对应 [[routes.key]]） ----
+
+[[beam_types]]
+key = 'X30_L01'
+label = '30米箱梁'
+line = 'L01'
+zone = 'Z1'
+kind = 'flexible_ring'
+qty = 489
+qty_raw = 489.0
+rate_per_month = 25.0
+months = 19.56
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14083.2
+route_template = 'flexible_ring'
+template = '中梁1套'
+source = '全部产线!B5:B7'
+
+[[beam_types]]
+key = 'X25_L02'
+label = '25米箱梁'
+line = 'L02'
+zone = 'Z1'
+kind = 'flexible_ring'
+qty = 502
+qty_raw = 502.4
+rate_per_month = 25.0
+months = 20.096
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14469.12
+route_template = 'flexible_ring'
+template = '中梁1套'
+source = '全部产线!C5:C7'
+
+[[beam_types]]
+key = 'X25_L03'
+label = '25米箱梁'
+line = 'L03'
+zone = 'Z1'
+kind = 'flexible_ring'
+qty = 502
+qty_raw = 502.0
+rate_per_month = 25.0
+months = 20.08
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14457.6
+route_template = 'flexible_ring'
+template = '中梁1套'
+source = '全部产线!D5:D7'
+
+[[beam_types]]
+key = 'X25_L04'
+label = '25米箱梁'
+line = 'L04'
+zone = 'Z1'
+kind = 'flexible_ring'
+qty = 502
+qty_raw = 502.0
+rate_per_month = 25.0
+months = 20.08
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14457.6
+route_template = 'flexible_ring'
+template = '中梁1套'
+source = '全部产线!E5:E7'
+
+[[beam_types]]
+key = 'X25_L05'
+label = '25米箱梁'
+line = 'L05'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 503
+qty_raw = 503.0
+rate_per_month = 25.0
+months = 20.12
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14486.4
+route_template = 'flexible_ring'
+template = '中边共用1套'
+source = '全部产线!F5:F7'
+
+[[beam_types]]
+key = 'X25_L06'
+label = '25米箱梁'
+line = 'L06'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 503
+qty_raw = 503.0
+rate_per_month = 25.0
+months = 20.12
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14486.4
+route_template = 'flexible_ring'
+template = '中边共用1套'
+source = '全部产线!G5:G7'
+
+[[beam_types]]
+key = 'X20_L07'
+label = '20米箱梁'
+line = 'L07'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 559
+qty_raw = 559.0
+rate_per_month = 25.0
+months = 22.36
+start_month = 0.0
+release_time_h = 0.0
+due_h = 16099.2
+route_template = 'flexible_ring'
+template = '中边共用1套'
+source = '全部产线!H5:H7'
+
+[[beam_types]]
+key = 'T20D_L08_P1'
+label = '20米双T'
+line = 'L08'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 200
+qty_raw = 200.0
+rate_per_month = 25.0
+months = 8.0
+start_month = 0.0
+release_time_h = 0.0
+due_h = 5760.0
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!I5:I7'
+
+[[beam_types]]
+key = 'T13D_L08_P2'
+label = '13米双T'
+line = 'L08'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 408
+qty_raw = 408.0
+rate_per_month = 25.0
+months = 16.32
+start_month = 8.0
+release_time_h = 5760.0
+due_h = 17510.4
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!I10:I12'
+
+[[beam_types]]
+key = 'T16D_L08_P3'
+label = '16米双T'
+line = 'L08'
+zone = 'Z2'
+kind = 'flexible_ring'
+qty = 120
+qty_raw = 120.0
+rate_per_month = 25.0
+months = 4.8
+start_month = 24.32
+release_time_h = 17510.4
+due_h = 20966.4
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!I15:I17'
+
+[[beam_types]]
+key = 'T20D_L09_P1'
+label = '20米双T'
+line = 'L09'
+zone = 'Z3'
+kind = 'flexible_ring'
+qty = 514
+qty_raw = 514.0
+rate_per_month = 25.0
+months = 20.56
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14803.2
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!J5:J7'
+
+[[beam_types]]
+key = 'T13D_L09_P2'
+label = '13米双T'
+line = 'L09'
+zone = 'Z3'
+kind = 'flexible_ring'
+qty = 500
+qty_raw = 500.0
+rate_per_month = 25.0
+months = 20.0
+start_month = 20.56
+release_time_h = 14803.2
+due_h = 29203.2
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!J10:J12'
+
+[[beam_types]]
+key = 'T16D_L10_P1'
+label = '16米双T'
+line = 'L10'
+zone = 'Z3'
+kind = 'flexible_ring'
+qty = 503
+qty_raw = 503.0
+rate_per_month = 25.0
+months = 20.12
+start_month = 0.0
+release_time_h = 0.0
+due_h = 14486.4
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!K5:K7'
+
+[[beam_types]]
+key = 'T13D_L10_P2'
+label = '13米双T'
+line = 'L10'
+zone = 'Z3'
+kind = 'flexible_ring'
+qty = 500
+qty_raw = 500.0
+rate_per_month = 25.0
+months = 20.0
+start_month = 20.12
+release_time_h = 14486.4
+due_h = 28886.4
+route_template = 'flexible_ring'
+template = '1套'
+source = '全部产线!K10:K12'
+
+[[beam_types]]
+key = 'T30_L11'
+label = '30米T梁'
+line = 'L11'
+zone = 'Z3'
+kind = 'external_mold_quick'
+qty = 448
+qty_raw = 448.0
+rate_per_month = 25.0
+months = 17.92
+start_month = 0.0
+release_time_h = 0.0
+due_h = 12902.4
+route_template = 'external_mold_quick'
+template = '中边共用1套'
+source = '全部产线!L5:L7'
+
+[[beam_types]]
+key = 'X40_L12_P1'
+label = '40米箱梁'
+line = 'L12'
+zone = 'Z3'
+kind = 'external_mold_quick'
+qty = 228
+qty_raw = 228.0
+rate_per_month = 25.0
+months = 9.12
+start_month = 0.0
+release_time_h = 0.0
+due_h = 6566.4
+route_template = 'external_mold_quick'
+template = '中边共用1套'
+source = '全部产线!M5:M7'
+
+[[beam_types]]
+key = 'X30_L12_P2'
+label = '30米箱梁'
+line = 'L12'
+zone = 'Z3'
+kind = 'external_mold_quick'
+qty = 250
+qty_raw = 250.0
+rate_per_month = 25.0
+months = 10.0
+start_month = 9.12
+release_time_h = 6566.4
+due_h = 13766.4
+route_template = 'external_mold_quick'
+template = '中边共用1套'
+source = '全部产线!M10:M12'
+
+# 架梁节奏（可选）：把下面三行首的 # 去掉即启用 ——
+# 从 start_h 起，每 24/per_day 小时放行一片（自动给没写 install_h 的梁排）
+# [install]
+# start_h = 240.0
+# per_day = 1.0

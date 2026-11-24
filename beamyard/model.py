@@ -198,6 +198,12 @@ class SimulationEngine:
     def _validate(self) -> None:
         s: ScenarioParams = self.cfg.scenario
         validate_demand(self.cfg.demand, self.cfg.routes)
+        # 多梁型/多产线/多工区的归属：越界照样能跑、exit 0、数字全错，必须硬拒。
+        from .ownership import OwnershipError, validate_ownership
+        try:
+            validate_ownership(self.cfg)
+        except OwnershipError as e:
+            raise ModelConfigError(str(e)) from e
         if (s.install_start is None) != (s.install_per_day is None):
             raise ModelConfigError(
                 "install_start 与 install_per_day 必须同时给出（或都不给）")
@@ -587,8 +593,14 @@ class SimulationEngine:
         return h * 2 if ("from" in step.move or step.move.get("from_bound")) else h
 
     def _guard_h(self) -> float:
-        """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待/走行）× 5 + 余量。"""
-        worst = 0.0
+        """watchdog 上界：所有梁串行最悲观节拍之和（含架梁等待/走行）× 5 + 余量。
+
+        **不能取 max**：旧实现只取单片最坏值，100 片梁的上界和 1 片一样。
+        真实数据（489 片/线）在第 ~5755h 就把"还在正常生产"误判成死锁。
+        取和是松，但 watchdog 本来就只是"有没有卡死"的兜底；真卡死时没有别的
+        事件，SimPy 会直接跳到这个时刻，松不会拖慢检测。
+        """
+        total_worst = 0.0
         for item in self.cfg.demand:
             total = item.release_time
             for s in self.cfg.routes[item.beam_type]:
@@ -609,8 +621,8 @@ class SimulationEngine:
                     total += _worst_of(s.process_time)
             if item.install_h is not None:
                 total = max(total, item.install_h)
-            worst = max(worst, total)
-        return worst * 5.0 + 5000.0
+            total_worst += total
+        return total_worst * 5.0 + 5000.0
 
     def run_replication(
         self,
