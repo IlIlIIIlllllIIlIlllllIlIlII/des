@@ -25,6 +25,7 @@ func _initialize() -> void:
 	_test_line_mixed_spec_error()
 	_test_jig_spec()
 	_test_split_jigs()
+	_test_pallet_spec()
 	_test_legacy_unchanged()
 	if _fails.is_empty():
 		printerr("SPEC OK")
@@ -118,6 +119,7 @@ func _test_pallet_split() -> void:
 	_tag(l, "f01", 40.0, "box", "edge")
 	_tag(l, "f01b", 40.0, "box", "mid")
 	_tag(l, "jgil01", 40.0, "box", "")
+	_tag_l01_pallets(l, 40.0, "box")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("E40_L01", "40米边梁", "L01", "Z1", "flexible_ring", 40.0, "box", "edge"),
@@ -137,6 +139,7 @@ func _test_both() -> void:
 	_tag(l, "f01", 40.0, "box", "both")
 	_tag(l, "f01b", 40.0, "box", "both")
 	_tag(l, "jgil01", 40.0, "box", "")
+	_tag_l01_pallets(l, 40.0, "box")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("E40_L01", "40米边梁", "L01", "Z1", "flexible_ring", 40.0, "box", "edge"),
@@ -206,6 +209,7 @@ func _test_jig_spec() -> void:
 	_tag(l, "f01", 40.0, "box", "both")
 	_tag(l, "f01b", 40.0, "box", "both")
 	_tag(l, "jgil01", 40.0, "box", "")
+	_tag_l01_pallets(l, 40.0, "box")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
@@ -238,6 +242,11 @@ func _test_jig_spec() -> void:
 	GeneratorUtil.ensure_derived(l4)
 	var sc4 := ConfigFallback._build_scenario(l4, plan, [])
 	_eq(int(sc4.extra_resources.get("jig_L01", -1)), 4, "老布局胎架容量仍是 4")
+
+
+func _tag_l01_pallets(l: YardLayout, length_m: float, section: String) -> void:
+	for pid in ["p01a", "p01b", "p01c", "p01d"]:
+		_tag(l, pid, length_m, section, "")
 
 
 func _add_jig(l: YardLayout, id: String, rail: String, offset_m: float,
@@ -277,6 +286,7 @@ func _test_split_jigs() -> void:
 	_set_part(l, "jgil01", "top")
 	_tag(l, "jgil01", 40.0, "box", "")
 	_add_jig(l, "jgb01", "fwd_L01", 4.0, 40.0, "box", "bottom")
+	_tag_l01_pallets(l, 40.0, "box")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
@@ -302,6 +312,7 @@ func _test_split_jigs() -> void:
 	_tag(l2, "f01b", 30.0, "t", "both")
 	_set_part(l2, "jgil01", "top")
 	_tag(l2, "jgil01", 30.0, "t", "")
+	_tag_l01_pallets(l2, 30.0, "t")
 	GeneratorUtil.ensure_derived(l2)
 	var plan2 := _plan([
 		_type("T30_L01", "30米T梁", "L01", "Z1", "flexible_ring", 30.0, "t", "mid"),
@@ -318,6 +329,7 @@ func _test_split_jigs() -> void:
 	_set_part(l3, "jgil01", "top")
 	_tag(l3, "jgil01", 40.0, "box", "")
 	_add_jig(l3, "jgg01", "fwd_L01", 4.0, 40.0, "box")
+	_tag_l01_pallets(l3, 40.0, "box")
 	GeneratorUtil.ensure_derived(l3)
 	var text := "\n".join(ConfigFallback._mold_errors(l3, plan))
 	_ok(text.contains("不能同时用通用胎架和顶板/底板胎架"), "通用+顶板混用必须硬错")
@@ -330,9 +342,48 @@ func _test_split_jigs() -> void:
 	for s in l4.stations:
 		if (s as StationDef).id == "jgil01":
 			(s as StationDef).rail = ""
+	_tag_l01_pallets(l4, 40.0, "box")
 	GeneratorUtil.ensure_derived(l4)
 	var text4 := "\n".join(ConfigFallback._mold_errors(l4, plan))
 	_ok(text4.contains("没挂在前进线上"), "自由放置的顶板胎架必须硬错")
+
+
+func _test_pallet_spec() -> void:
+	# 40m 线：4 台移动台座都必须写 40m/box
+	var l := _load_layout()
+	_tag(l, "f01", 40.0, "box", "both")
+	_tag(l, "f01b", 40.0, "box", "both")
+	_tag(l, "jgil01", 40.0, "box", "")
+	for pid in ["p01a", "p01b", "p01c", "p01d"]:
+		_tag(l, pid, 40.0, "box", "")
+	GeneratorUtil.ensure_derived(l)
+	var plan := _plan([
+		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
+	])
+	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "40m 线 + 40m 台座不该报错")
+
+	# 30m 台座跑 40m 线：硬错
+	var l2 := _load_layout()
+	_tag(l2, "f01", 40.0, "box", "both")
+	_tag(l2, "f01b", 40.0, "box", "both")
+	_tag(l2, "jgil01", 40.0, "box", "")
+	for pid in ["p01a", "p01b", "p01c", "p01d"]:
+		_tag(l2, pid, 40.0, "box", "")
+	_tag(l2, "p01b", 30.0, "box", "")
+	GeneratorUtil.ensure_derived(l2)
+	var text := "\n".join(ConfigFallback._mold_errors(l2, plan))
+	_ok(text.contains("p01b") and text.contains("移动台座") and text.contains("不一致"),
+		"30m 台座跑 40m 线必须硬错")
+
+	# 台座没写规格：硬错
+	var l3 := _load_layout()
+	_tag(l3, "f01", 40.0, "box", "both")
+	_tag(l3, "f01b", 40.0, "box", "both")
+	_tag(l3, "jgil01", 40.0, "box", "")
+	GeneratorUtil.ensure_derived(l3)
+	var text3 := "\n".join(ConfigFallback._mold_errors(l3, plan))
+	_ok(text3.contains("p01a") and text3.contains("没写梁长/截面"),
+		"台座缺规格必须硬错")
 
 
 func _test_legacy_unchanged() -> void:

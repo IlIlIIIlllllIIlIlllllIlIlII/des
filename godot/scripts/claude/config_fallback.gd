@@ -587,6 +587,7 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var cures: Array = []
 		var beds: Array = []
 		var pallets: Array = []
+		var pallet_specs := {}
 		var stations: Array = []
 		for s in layout.stations:
 			var sd := s as StationDef
@@ -631,7 +632,12 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 							line_molds.append(accepted)
 				"cure": cures.append(sd.id)
 				"bed": beds.append(sd.id)
-				"pallet": pallets.append(sd.id)
+				"pallet":
+					pallets.append(sd.id)
+					pallet_specs[sd.id] = {
+						"length_m": _station_length(sd),
+						"section": _station_section(sd),
+					}
 		var storage: Array = []
 		var trucks: Array = []
 		for s in layout.stations:
@@ -660,7 +666,8 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"line_id": lid, "zone": zone,
 			"kind": str(rd.get("line_kind", "flexible_ring")),
 			"display_name": _line_display_name(lid, rd),
-			"pallets": pallets, "forms": forms, "forms_by_mold": forms_by_mold,
+			"pallets": pallets, "pallet_specs": pallet_specs,
+			"forms": forms, "forms_by_mold": forms_by_mold,
 			"form_specs": form_specs,
 			"jigs": jigs, "jigs_top": jigs_top, "jigs_bottom": jigs_bottom,
 			"jig_specs": jig_specs, "jig_keys": jig_keys, "jig_mixed": jig_mixed,
@@ -773,26 +780,33 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 			seen_bottom[str(jid)] = true
 	for s in layout.stations:
 		var sd0 := s as StationDef
-		if sd0.type != "jigs":
-			continue
-		var p0 := str(sd0.params.get("part", "")).strip_edges()
-		if not SPEC_JIG_PARTS.has(p0):
-			errs.append("胎架 %s：部位 %s 只能用 top / bottom（或留空）"
-				% [sd0.id, p0])
-			continue
-		if p0 == "top" and not seen_top.has(sd0.id):
-			errs.append("顶板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
-				% sd0.id)
-		elif p0 == "bottom" and not seen_bottom.has(sd0.id):
-			errs.append("底板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
-				% sd0.id)
-		var jfl := _station_length(sd0)
-		var jfs := _station_section(sd0)
-		if jfl < 0.0:
-			errs.append("胎架 %s：梁长不能为负（%.1f）" % [sd0.id, jfl])
-		if not SPEC_SECTIONS.has(jfs):
-			errs.append("胎架 %s：截面 %s 只能用 box / t / double_t（或留空）"
-				% [sd0.id, jfs])
+		if sd0.type == "jigs":
+			var p0 := str(sd0.params.get("part", "")).strip_edges()
+			if not SPEC_JIG_PARTS.has(p0):
+				errs.append("胎架 %s：部位 %s 只能用 top / bottom（或留空）"
+					% [sd0.id, p0])
+				continue
+			if p0 == "top" and not seen_top.has(sd0.id):
+				errs.append("顶板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
+					% sd0.id)
+			elif p0 == "bottom" and not seen_bottom.has(sd0.id):
+				errs.append("底板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
+					% sd0.id)
+			var jfl := _station_length(sd0)
+			var jfs := _station_section(sd0)
+			if jfl < 0.0:
+				errs.append("胎架 %s：梁长不能为负（%.1f）" % [sd0.id, jfl])
+			if not SPEC_SECTIONS.has(jfs):
+				errs.append("胎架 %s：截面 %s 只能用 box / t / double_t（或留空）"
+					% [sd0.id, jfs])
+		elif sd0.type == "pallet":
+			var pfl := _station_length(sd0)
+			var pfs := _station_section(sd0)
+			if pfl < 0.0:
+				errs.append("移动台座 %s：梁长不能为负（%.1f）" % [sd0.id, pfl])
+			if not SPEC_SECTIONS.has(pfs):
+				errs.append("移动台座 %s：截面 %s 只能用 box / t / double_t（或留空）"
+					% [sd0.id, pfs])
 
 	# ① 站点自己的字段合法
 	for s in layout.stations:
@@ -853,6 +867,27 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 				if float(js.get("length_m", 0.0)) > 0.0 or str(js.get("section", "")) != "":
 					errs.append("产线 %s：胎架 %s 写了规格，但本线模板没声明梁长/截面"
 						% [str(lid), str(jid)])
+
+		# 移动台座同理：40m 台座只能跑在 40m 线（本线模板规格）上。
+		var p_specs: Dictionary = ctx.get("pallet_specs", {})
+		var p_ids: Array = ctx.get("pallets", [])
+		if has_len_spec:
+			for pid in p_ids:
+				var ps: Dictionary = p_specs.get(pid, {})
+				var pl := float(ps.get("length_m", 0.0))
+				var psec := str(ps.get("section", ""))
+				if pl <= 0.0 or psec == "":
+					errs.append("产线 %s：移动台座 %s 没写梁长/截面（模板已声明规格）"
+						% [str(lid), str(pid)])
+				elif not is_equal_approx(pl, line_len) or psec != line_sec:
+					errs.append("产线 %s：移动台座 %s 规格 %.1fm/%s 与本线模板 %.1fm/%s 不一致"
+						% [str(lid), str(pid), pl, psec, line_len, line_sec])
+		else:
+			for pid in p_ids:
+				var ps: Dictionary = p_specs.get(pid, {})
+				if float(ps.get("length_m", 0.0)) > 0.0 or str(ps.get("section", "")) != "":
+					errs.append("产线 %s：移动台座 %s 写了规格，但本线模板没声明梁长/截面"
+						% [str(lid), str(pid)])
 
 	# ③ 型与线/模板位必须精确匹配
 	for t0 in plan.types:

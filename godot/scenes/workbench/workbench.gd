@@ -2895,6 +2895,52 @@ func _rebuild_inspector() -> void:
 		_inspector_box.add_child(_label("速度（米/秒）"))
 		_inspector_box.add_child(sp)
 
+	# 移动台座也要跟线路规格一致：40m 台座只能跑 40m 线。
+	if sd.type == "pallet":
+		_inspector_box.add_child(_auto_size_check(sd))
+		var plen := SpinBox.new()
+		plen.name = "PalletLength"
+		plen.min_value = 0.0
+		plen.max_value = 200.0
+		plen.step = 1.0
+		plen.value = float(sd.params.get("length_m", 0.0))
+		plen.tooltip_text = "这台移动台座能承载的梁长（米）；0 = 未设置"
+		plen.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可承载梁长（米，0 = 未设置）"))
+		_inspector_box.add_child(plen)
+
+		var psec_values := ["", "box", "t", "double_t"]
+		var psec_names := ["未设置", "小箱梁", "单T梁", "双T梁"]
+		var psec := OptionButton.new()
+		psec.name = "PalletSection"
+		for n in psec_names:
+			psec.add_item(n)
+		psec.selected = maxi(0, psec_values.find(str(sd.params.get("section", ""))))
+		psec.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(psec_values[clampi(idx, 0, psec_values.size() - 1)])
+			if v == "":
+				sd.params.erase("section")
+			else:
+				sd.params["section"] = v
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("截面"))
+		_inspector_box.add_child(psec)
+
+		var ph := Label.new()
+		ph.text = "移动台座的梁长/截面必须与本线模板一致：40m 台座不能跑 30m 线。"
+		ph.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(ph)
+		ph.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		ph.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(ph)
+
 	if sd.type == "equipment":
 		var keys := ["form_sets", "concrete_placers", "tension_jacks", "grout_machines"]
 		var names := ["模板套数", "浇筑工位", "张拉设备", "压浆设备"]
@@ -3482,7 +3528,7 @@ func _auto_size_check(sd: StationDef) -> CheckBox:
 
 
 func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
-	if sd.type == "form" or sd.type == "jigs":
+	if sd.type == "form" or sd.type == "jigs" or sd.type == "pallet":
 		sd.params["auto_size"] = false
 		if _insp_auto_check != null:
 			_insp_auto_check.set_pressed_no_signal(false)
@@ -3513,7 +3559,8 @@ func _rail_is_horizontal(sd: StationDef) -> bool:
 
 
 func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
-	if (sd.type != "form" and sd.type != "jigs") or not _auto_size_on(sd):
+	if (sd.type != "form" and sd.type != "jigs" and sd.type != "pallet") \
+			or not _auto_size_on(sd):
 		return
 	var lm := float(sd.params.get("length_m", 0.0))
 	var sec := str(sd.params.get("section", ""))

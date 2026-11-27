@@ -28,6 +28,8 @@ func _check(editor: Node) -> void:
 	l.rails = [
 		{"id": "railA", "kind": "pallet", "role": "forward", "gauge_m": 1.0,
 			"ends": [[0.0, 0.0], [1200.0, 0.0]]},
+		{"id": "railB", "kind": "pallet", "role": "forward", "gauge_m": 1.0,
+			"ends": [[0.0, 600.0], [1200.0, 600.0]]},
 	]
 	var sd := StationDef.new()
 	sd.id = "f1f"
@@ -143,6 +145,39 @@ func _check(editor: Node) -> void:
 	await process_frame
 	_expect(str(jg.params.get("part", "")) == "bottom", "胎架部位应能改成底板")
 	_expect(jg.type == "jigs", "顶/底板仍应是同一个 jigs 站型")
+
+	# 移动台座：也要能写梁长/截面，并按规格自动尺寸
+	var p := StationDef.new()
+	p.id = "p1"
+	p.type = "pallet"
+	p.label = "台座1"
+	p.rail = "railB"
+	p.offset_m = 20.0
+	p.plan_w_m = 12.0
+	p.plan_d_m = 3.0
+	p.params["speed_mps"] = 1.0
+	l.stations.append(p)
+	editor.call("_rebuild_tracks")
+	editor.call("_set_selection", [p], [])
+	editor.call("_rebuild_inspector")
+	await process_frame
+	var plen := box.find_child("PalletLength", true, false) as SpinBox
+	var psec := box.find_child("PalletSection", true, false) as OptionButton
+	var pauto := box.find_child("AutoSize", true, false) as CheckBox
+	_expect(plen != null, "移动台座缺「可承载梁长」")
+	_expect(psec != null, "移动台座缺「截面」")
+	_expect(pauto != null and pauto.button_pressed, "移动台座自动尺寸应默认开启")
+	if plen != null and psec != null:
+		plen.value = 30.0
+		plen.value_changed.emit(30.0)
+		psec.select(2)          # 单T梁
+		psec.item_selected.emit(2)
+		await process_frame
+		_expect(is_equal_approx(float(p.params.get("length_m", 0.0)), 30.0),
+			"移动台座梁长没写进 params")
+		_expect(str(p.params.get("section", "")) == "t", "移动台座截面没写进 params")
+		_expect(is_equal_approx(p.plan_w_m, 30.0), "移动台座自动长度应为 30")
+		_expect(is_equal_approx(p.plan_d_m, 0.8), "单T移动台座宽应为 0.8")
 
 
 func _expect(cond: bool, msg: String) -> void:
