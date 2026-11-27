@@ -32,6 +32,24 @@ func _initialize() -> void:
 	var rail_len_m: float = p0.distance_to(p1) * layout.scale_m_per_px
 	_expect(pallet.def.offset_m <= rail_len_m + 1.0, "沿轨拖拽 clamp：offset 不超轨长")
 	_expect(absf(pallet.def.pos_px.y - p0.y) < 1.0, "沿轨拖拽：位置仍在轨线上（同 y）")
+	# 站心不能停在轨端：末端至少留半个站长（按画出来的框）
+	var sz := StationNode.geom_size(pallet.def, layout.scale_m_per_px)
+	var half_m := sz.x * 0.5 * layout.scale_m_per_px
+	_expect(pallet.def.offset_m <= rail_len_m - half_m + 1.0,
+		"沿轨拖拽：末端留半个站（offset=%s half=%s len=%s）"
+			% [pallet.def.offset_m, half_m, rail_len_m])
+
+	# ①b 网格吸附：拖到非网格点，offset 应落在网格档上
+	var g_px := 50.0
+	var gl: Node = editor.get("_grid_layer")
+	if gl != null:
+		g_px = maxf(float(gl.call("minor_px")), 1.0)
+	editor.set("_mouse_world", p0 + (p1 - p0).normalized() * 333.0 + Vector2(0, 800))
+	editor.call("_drag_station_on_rail", pallet)
+	# 横向轨吸 x（网格原点在世界 0，不是轨起点）
+	var k := pallet.def.pos_px.x / g_px
+	_expect(absf(k - roundf(k)) < 0.01,
+		"沿轨拖动吸附网格（x=%s grid=%s）" % [pallet.def.pos_px.x, g_px])
 
 	# ② 沿轨拖动后移动轨道 → offset 保留，站点随轨道走
 	var off_before: float = pallet.def.offset_m

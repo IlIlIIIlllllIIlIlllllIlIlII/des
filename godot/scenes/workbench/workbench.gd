@@ -1339,7 +1339,7 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	# 吸附判定（模板/养护棚/移动台座→台车轨；龙门吊→龙门吊轨）；不吸附资源自动移出轨
 	# 放置点先吸附网格顶点，再判定挂轨/推出
 	var sp := _snap_point(world_pos)
-	var snap := _snap_or_push(sd.type, sp)
+	var snap := _snap_or_push(sd, sp)
 	sd.pos_px = snap["pos"]
 	if str(snap["rail"]) != "":
 		sd.rail = str(snap["rail"])
@@ -1394,9 +1394,68 @@ func _rail_allows(type: String, kind: String) -> bool:
 
 
 ## 布置点判定：可挂轨资源靠轨吸附；其余自动推离轨道。
-func _snap_or_push(type: String, pos: Vector2) -> Dictionary:
+## 网格最小格（像素）。挂轨资源沿轨移动时用它吸附，跟自由站的网格是同一档。
+func _grid_step_px() -> float:
+	if _grid_layer != null:
+		return maxf(float(_grid_layer.call("minor_px")), 1.0)
+	return 50.0
+
+
+## 把"沿轨 offset"吸到最近网格线：横向轨吸 x，纵向轨吸 y；斜轨吸主导轴后重新投影回轨。
+func _snap_offset_on_rail(p0: Vector2, ab: Vector2, off_m: float) -> float:
+	var len_px := ab.length()
+	if len_px <= 1e-6:
+		return off_m
+	var dir := ab / len_px
+	var foot := p0 + dir * (off_m / maxf(_layout.scale_m_per_px, 1e-3))
+	var g := _grid_step_px()
+	if absf(dir.x) >= absf(dir.y):
+		foot.x = roundf(foot.x / g) * g
+	else:
+		foot.y = roundf(foot.y / g) * g
+	return (foot - p0).dot(dir) * _layout.scale_m_per_px
+
+
+## 站沿轨方向的半长（米，按画出来的框算，含 96×68 保底）。
+func _half_along_m(sd: StationDef, dir: Vector2) -> float:
+	var sz := StationNode.geom_size(sd, _layout.scale_m_per_px)
+	var along_px := sz.x if absf(dir.x) >= absf(dir.y) else sz.y
+	return along_px * 0.5 * _layout.scale_m_per_px
+
+
+## 挂轨站心的合法 offset：离两端至少半个站长；站比轨还长时放中间。
+func _clamp_offset_on_rail(sd: StationDef, off_m: float) -> float:
+	if sd.rail == "":
+		return off_m
+	var rail := _find_rail(sd.rail)
+	var ends: Array = rail.get("ends", [])
+	if ends.size() != 2:
+		return off_m
+	var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var ab := p1 - p0
+	var rail_len_m := ab.length() * _layout.scale_m_per_px
+	var half := _half_along_m(sd, ab.normalized())
+	if rail_len_m <= 2.0 * half:
+		return rail_len_m * 0.5
+	return clampf(off_m, half, rail_len_m - half)
+
+
+## 设置挂轨 offset 并同步 pos（不做重叠检查）。
+func _set_offset_on_rail(sd: StationDef, off_m: float) -> void:
+	sd.offset_m = _clamp_offset_on_rail(sd, off_m)
+	if sd.rail != "":
+		var rail := _find_rail(sd.rail)
+		var ends: Array = rail.get("ends", [])
+		if ends.size() == 2:
+			var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			sd.pos_px = p0 + (p1 - p0).normalized() * (sd.offset_m / maxf(_layout.scale_m_per_px, 1e-3))
+
+
+func _snap_or_push(sd: StationDef, pos: Vector2) -> Dictionary:
 	const SNAP := 22.0
-	if not _rail_capable(type):
+	if not _rail_capable(sd.type):
 		return {"pos": _push_off_rails(pos), "rail": "", "offset": 0.0}
 	var best := {}
 	var best_dist := SNAP
@@ -1404,7 +1463,7 @@ func _snap_or_push(type: String, pos: Vector2) -> Dictionary:
 		var rd := r as Dictionary
 		if str(rd.get("role", "")) == "xfer":
 			continue  # 横移轨不挂载资源
-		if not _rail_allows(type, str(rd.get("kind", ""))):
+		if not _rail_allows(sd.type, str(rd.get("kind", ""))):
 			continue
 		var ends: Array = rd.get("ends", [])
 		if ends.size() != 2:
@@ -1412,13 +1471,24 @@ func _snap_or_push(type: String, pos: Vector2) -> Dictionary:
 		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 		var ab := p1 - p0
+		var rail_len_m := ab.length() * _layout.scale_m_per_px
 		var t := clampf((pos - p0).dot(ab) / max(ab.length_squared(), 1e-6), 0.0, 1.0)
-		var foot := p0 + ab * t
-		var d := pos.distance_to(foot)
-		if d < best_dist:
-			best_dist = d
-			best = {"pos": foot, "rail": str(rd.get("id", "")),
-					"offset": t * ab.length() * _layout.scale_m_per_px}
+		# **吸附判定用"投影到轨上的原始点"**；夹到轨内后的点可能离鼠标很远，
+		# 拿它判距离会让"放在轨端"永远吸不上（cure 就是这么红的）。
+		var raw_foot := p0 + ab * t
+		var d := pos.distance_to(raw_foot)
+		if d >= best_dist:
+			continue
+		var off_m := t * rail_len_m
+		off_m = _snap_offset_on_rail(p0, ab, off_m)
+		var half := _half_along_m(sd, ab.normalized())
+		if rail_len_m <= 2.0 * half:
+			off_m = rail_len_m * 0.5
+		else:
+			off_m = clampf(off_m, half, rail_len_m - half)
+		var foot := p0 + ab.normalized() * (off_m / maxf(_layout.scale_m_per_px, 1e-3))
+		best_dist = d
+		best = {"pos": foot, "rail": str(rd.get("id", "")), "offset": off_m}
 	return best if not best.is_empty() else {"pos": pos, "rail": "", "offset": 0.0}
 
 
@@ -1461,7 +1531,7 @@ func _unique_id(base: String) -> String:
 func _drag_free_station(node: StationNode) -> void:
 	var sd := node.def
 	var raw := _snap_point(_mouse_world - _drag_off)  # 自由拖动吸附网格顶点
-	var snap := _snap_or_push(sd.type, raw)
+	var snap := _snap_or_push(sd, raw)
 	if str(snap["rail"]) != "" and sd.rail == "":
 		sd.rail = str(snap["rail"])
 		sd.offset_m = float(snap["offset"])
@@ -1486,10 +1556,9 @@ func _drag_station_on_rail(node: StationNode) -> void:
 	var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 	var dir := (p1 - p0).normalized()
-	var rail_len_m := p0.distance_to(p1) * _layout.scale_m_per_px
-	var off_m := clampf((_mouse_world - p0).dot(dir) * _layout.scale_m_per_px, 0.0, rail_len_m)
-	sd.offset_m = off_m
-	sd.pos_px = p0 + dir * (off_m / _layout.scale_m_per_px)
+	var raw_m := (_mouse_world - p0).dot(dir) * _layout.scale_m_per_px
+	var snapped_m := _snap_offset_on_rail(p0, p1 - p0, raw_m)
+	_set_offset_on_rail(sd, snapped_m)
 	node.position = sd.pos_px
 	_mark_overlap(node)
 
@@ -1856,7 +1925,13 @@ func _process(_delta: float) -> void:
 			var gpos := _mouse_world
 			var ttype := str(_template_drag.get("type", ""))
 			if _rail_capable(ttype):
-				var sp := _snap_or_push(ttype, _mouse_world)
+				# 幽灵预览只按模板默认尺寸算吸附；真正放置时还会按规格自动尺寸再夹一次。
+				var tmp := StationDef.new()
+				tmp.type = ttype
+				var plan := _default_plan(ttype)
+				tmp.plan_w_m = plan.x
+				tmp.plan_d_m = plan.y
+				var sp := _snap_or_push(tmp, _mouse_world)
 				if str(sp["rail"]) != "":
 					gpos = sp["pos"] as Vector2
 					_ghost_snap_active = true
@@ -3472,18 +3547,9 @@ func _set_station_y_m(sd: StationDef, y_m: float) -> void:
 
 ## 挂轨站：按沿线偏移（米）设位置，约束在轨内；pos_px 由轨道端点派生
 func _set_station_offset_m(sd: StationDef, off_m: float) -> void:
-	var rail := _find_rail(sd.rail)
-	var ends: Array = rail.get("ends", [])
-	if ends.size() != 2:
-		return
-	var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
-	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
-	var dir := (p1 - p0).normalized()
-	var rail_len_m := p0.distance_to(p1) * _layout.scale_m_per_px
 	var old_pos := sd.pos_px
 	var old_off := sd.offset_m
-	sd.offset_m = clampf(off_m, 0.0, rail_len_m)
-	sd.pos_px = p0 + dir * (sd.offset_m / maxf(_layout.scale_m_per_px, 1e-3))
+	_set_offset_on_rail(sd, off_m)   # 手填值不吸网格，只夹在轨内
 	if not _accept_or_revert(sd, old_pos, old_off):
 		return
 	_sync_station_node(sd)
@@ -3587,13 +3653,20 @@ func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
 		return
 	var ow := sd.plan_w_m
 	var od := sd.plan_d_m
+	var old_off := sd.offset_m
+	var old_pos := sd.pos_px
 	sd.plan_w_m = w
 	sd.plan_d_m = d
+	# 尺寸变大后，站心可能被推到轨道两端外 —— 按新尺寸重新夹回轨内。
+	if sd.rail != "":
+		_set_offset_on_rail(sd, sd.offset_m)
 	if check_overlap:
 		var hit := _find_overlap(sd, sd.pos_px)
 		if hit != null:
 			sd.plan_w_m = ow
 			sd.plan_d_m = od
+			sd.offset_m = old_off
+			sd.pos_px = old_pos
 			_show_toast("按规格自动尺寸会与 %s 重叠，已保留原尺寸" % _overlap_msg(sd, hit))
 			_sync_inspector_live()
 			return
@@ -3606,15 +3679,24 @@ func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
 func _set_plan_size(sd: StationDef, w: float, d: float) -> void:
 	var ow := sd.plan_w_m
 	var od := sd.plan_d_m
+	var old_off := sd.offset_m
+	var old_pos := sd.pos_px
 	sd.plan_w_m = w
 	sd.plan_d_m = d
+	if sd.rail != "":
+		_set_offset_on_rail(sd, sd.offset_m)
 	var hit := _find_overlap(sd, sd.pos_px)
 	if hit != null:
 		sd.plan_w_m = ow
 		sd.plan_d_m = od
+		sd.offset_m = old_off
+		sd.pos_px = old_pos
 		_show_toast("已回退尺寸：%s（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
 		_sync_inspector_live()
+		return
 	_mark_station_dirty(sd)
+	_sync_station_node(sd)
+	_sync_inspector_live()
 
 
 ## 轨道：按米改端点（idx 0..3 = 起点X/起点Y/终点X/终点Y）

@@ -32,9 +32,17 @@ func _initialize() -> void:
 	_expect(s.offset_m > 0.0, "吸附后 offset > 0")
 
 	# 1b) 养护棚（type=cure）也吸附到台车轨（放到线尾空段）
+	# 新规则：站心必须留半个站长在轨内，原 58m 轨放不下 24m 养护棚 —— 先把线延长。
+	var rail0: Dictionary = layout.rails[0] as Dictionary
+	var ends0: Array = (rail0.get("ends", []) as Array).duplicate(true)
+	if ends0.size() == 2:
+		ends0[1] = [2200.0, 320.0]
+		rail0["ends"] = ends0
+		editor.call("_rebuild_tracks")
 	before = layout.stations.size()
-	editor.call("_place_template", {"type": "cure", "label": "养护棚", "cap": 1}, Vector2(780, 324))
+	editor.call("_place_template", {"type": "cure", "label": "养护棚", "cap": 1}, Vector2(1980, 324))
 	var sc: StationDef = layout.stations[layout.stations.size() - 1]
+	_expect(layout.stations.size() == before + 1, "养护棚应真的放下（未被重叠回退）")
 	_expect(sc.rail == "pallet_line", "养护棚(cure)应吸附到 pallet_line，实际 %s" % sc.rail)
 
 	# 2) 不吸附资源（存梁台座）不会挂轨；落点被网格吸附挪出轨面 → y 不再是 330
