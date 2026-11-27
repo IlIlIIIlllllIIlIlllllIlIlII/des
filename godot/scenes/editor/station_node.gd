@@ -8,6 +8,8 @@ var draggable := true
 var overlap_highlight := false   # 拖动中与别的资源重叠 → 画成红色（松手会被回退）
 var _scale := 1.0 / 12.0   # 米/像素（与全局换算一致，setup 传入 layout.scale_m_per_px）
 var _size := Vector2(96, 58)
+## Workbench 把文字交给屏幕空间层画（字不随缩放变粗）；这里关掉，避免画两遍。
+var draw_labels := true
 
 const TYPE_COLORS := {
 	"bed": Color(0.30, 0.55, 0.90),
@@ -109,19 +111,22 @@ func _draw() -> void:
 		base = Color(1.0, 0.30, 0.28)
 		bg = Color(1.0, 0.25, 0.22, 0.34)
 	draw_rect(rect, bg, true)
-	draw_rect(rect, base, false, maxf(1.0, roundf(2.0 * k)), false)   # 描边宽取整、关羽化，避免亚像素模糊
+	# 描边屏上恒 2px：世界线宽 = 2/zoom；**不要再用 1.0 世界像素当下限**，
+	# 否则放大 8 倍就变成 8px 粗边（和网格线同一个坑）。
+	draw_rect(rect, base, false, 2.0 * k, true)
 	# 中文名标签画在矩形上方；MSDF 距离场固定字号，缩放不发糊（不再 ×1/zoom 压缩）
-	var font := MsdfFonts.get_font()
-	var title := def.label if def.label != "" else def.id
-	var tpos := Vector2(-half.x + 2.0, -half.y - 8.0)
-	var sub := str(def.id)
-	if def.type == "mover" or def.type == "pallet":
-		sub += "  %.1fm/s" % float(def.params.get("speed_mps", 1.0))
-	draw_string(font, tpos, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
-	draw_string(font, Vector2(-half.x + 2.0, -half.y + 9.0), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
-	# 尺寸标注（右下）
-	draw_string(font, Vector2(half.x, half.y + 13.0), "%.1f×%.1fm" % [def.plan_w_m, def.plan_d_m],
-		HORIZONTAL_ALIGNMENT_RIGHT, -1, 10, Color(0.7, 0.8, 0.9))
+	if draw_labels:
+		var font := MsdfFonts.get_font()
+		var title := def.label if def.label != "" else def.id
+		var tpos := Vector2(-half.x + 2.0, -half.y - 8.0)
+		var sub := str(def.id)
+		if def.type == "mover" or def.type == "pallet":
+			sub += "  %.1fm/s" % float(def.params.get("speed_mps", 1.0))
+		draw_string(font, tpos, title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
+		draw_string(font, Vector2(-half.x + 2.0, -half.y + 9.0), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
+		# 尺寸标注（右下）
+		draw_string(font, Vector2(half.x, half.y + 13.0), "%.1f×%.1fm" % [def.plan_w_m, def.plan_d_m],
+			HORIZONTAL_ALIGNMENT_RIGHT, -1, 10, Color(0.7, 0.8, 0.9))
 	# 选中框外圈角标
 	if selected:
-		draw_rect(rect.grow(4), Color(1, 0.85, 0.3), false, 2.0, false)
+		draw_rect(rect.grow(4.0 * k), Color(1, 0.85, 0.3), false, 2.0 * k, true)

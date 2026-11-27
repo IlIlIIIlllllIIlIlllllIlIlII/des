@@ -40,6 +40,14 @@ var camera: Camera2D
 var overlay: Control
 var grid_layer: Node2D
 var track_layer: Node2D
+## 屏幕空间图层（方案 2）：网格/刻度 + 站点文字不跟相机缩放，线宽和字号恒定。
+## 网格层在 -1（世界之下），站点文字层在 +1（世界之上）。
+var screen_grid_canvas: CanvasLayer
+var screen_grid = null          # ScreenGridLayer
+var screen_rail_canvas: CanvasLayer
+var screen_rails = null         # ScreenRailLayer
+var screen_label_canvas: CanvasLayer
+var screen_labels = null        # ScreenLabelLayer
 
 ## 画布这一刻接受什么输入。**在唯一的鼠标入口一刀切**（`PLAN_ui.md` §4 D3）——
 ## 不是给十几个"改画布"的分支各加一个 `if`，那样早晚漏一个。
@@ -89,10 +97,38 @@ func _init() -> void:
 
 	grid_layer = GridLayer.new()
 	grid_layer.z_index = Z_GRID
+	grid_layer.visible = false   # 只留它的 `minor_px()` 给吸附用；画改到屏幕层
 	world.add_child(grid_layer)
 	track_layer = TrackLayer.new()
 	track_layer.z_index = Z_TRACK
+	track_layer.visible = false   # 本体改由屏幕空间层画；这层只留数据/兼容
 	world.add_child(track_layer)
+
+	# 屏幕空间网格：CanvasLayer -2，画在世界层和最底；坐标是视口像素。
+	screen_grid_canvas = CanvasLayer.new()
+	screen_grid_canvas.layer = -2
+	screen_grid_canvas.follow_viewport_enabled = false
+	viewport.add_child(screen_grid_canvas)
+	screen_grid = ScreenGridLayer.new()
+	screen_grid.world = world
+	screen_grid_canvas.add_child(screen_grid)
+	# 轨道本体：-1（网格之上、世界之下），线宽/枕木/徽标全部屏幕恒定。
+	screen_rail_canvas = CanvasLayer.new()
+	screen_rail_canvas.layer = -1
+	screen_rail_canvas.follow_viewport_enabled = false
+	viewport.add_child(screen_rail_canvas)
+	screen_rails = ScreenRailLayer.new()
+	screen_rails.world = world
+	screen_rail_canvas.add_child(screen_rails)
+	# 站点文字：+1，画在世界层上面；只在编辑态由 Workbench 打开。
+	screen_label_canvas = CanvasLayer.new()
+	screen_label_canvas.layer = 1
+	screen_label_canvas.follow_viewport_enabled = false
+	viewport.add_child(screen_label_canvas)
+	screen_labels = ScreenLabelLayer.new()
+	screen_labels.world = world
+	screen_labels.visible = false
+	screen_label_canvas.add_child(screen_labels)
 
 	overlay = Control.new()
 	overlay.name = "CanvasOverlay"
@@ -142,6 +178,7 @@ func sync_viewport_size() -> void:
 	# 窗口拉伸会改变 canvas transform 的缩放，网格档位需重算
 	if grid_layer != null:
 		grid_layer.queue_redraw()
+	_redraw_screen_layers()
 
 
 ## 屏幕坐标（全局）→ 世界坐标。**减 `canvas_rect.global_position`** ——
@@ -163,6 +200,23 @@ func zoom_by(factor: float) -> void:
 	# 网格步长/线宽依赖屏幕缩放：zoom 变化后必须让 GridLayer 重算重绘
 	if grid_layer != null:
 		grid_layer.queue_redraw()
+	_redraw_screen_layers()
+
+
+func _redraw_screen_layers() -> void:
+	if screen_grid != null:
+		screen_grid.queue_redraw()
+	if screen_rails != null:
+		screen_rails.queue_redraw()
+	if screen_labels != null:
+		screen_labels.queue_redraw()
+
+
+## 编辑态显示站点文字；回放/其他模式关掉（回放有自己的文字层）。
+func set_station_labels_enabled(on: bool) -> void:
+	if screen_labels != null:
+		screen_labels.visible = on
+		screen_labels.queue_redraw()
 
 
 ## 把全部站点 + 轨道端点框进视野（载入布局 / 启动时调一次）。
@@ -196,6 +250,7 @@ func fit_view(layout: YardLayout) -> void:
 	camera.zoom = Vector2.ONE * clampf(z, ZOOM_MIN, ZOOM_MAX)
 	if grid_layer != null:
 		grid_layer.queue_redraw()
+	_redraw_screen_layers()
 
 
 ## 紧跟布局的数据：网格刻度按比例尺换算，轨道层按 rails/tracks 画。
@@ -204,11 +259,274 @@ func set_layout(layout: YardLayout) -> void:
 		return
 	grid_layer.set_scale_m(layout.scale_m_per_px)
 	track_layer.set_layout(layout)
+	if screen_grid != null:
+		screen_grid.set_scale_m(layout.scale_m_per_px)
+	if screen_rails != null:
+		screen_rails.set_layout(layout)
+	if screen_labels != null:
+		screen_labels.set_layout(layout)
+	_redraw_screen_layers()
 
 
 # ==================================================================
 # 画布图层（内部子类）
 # ==================================================================
+
+## 屏幕空间网格（方案 2）：线宽 1px、字号 10px 不随相机缩放。
+## 位置仍从世界坐标投影过来 —— 所以缩放/平移时格子间距照常变化，只是“墨”不变。
+class ScreenGridLayer:
+	extends Node2D
+	var world: Node2D
+	var _scale := 1.0 / 12.0
+	var _last_xf := Transform2D()
+
+	func set_scale_m(v: float) -> void:
+		_scale = v
+		queue_redraw()
+
+	func _process(_dt: float) -> void:
+		if world == null:
+			return
+		var xf := world.get_canvas_transform()
+		if not xf.is_equal_approx(_last_xf):
+			_last_xf = xf
+			queue_redraw()
+
+	func _draw() -> void:
+		if world == null:
+			return
+		var xf := world.get_canvas_transform()
+		var vs := get_viewport_rect().size
+		var zoom := maxf(absf(xf.get_scale().x), 1e-3)
+		var px_per_m := 1.0 / maxf(_scale, 1e-3)
+		var screen_px_per_m := px_per_m * zoom
+		var inv := xf.affine_inverse()
+		var v0 := inv * Vector2.ZERO
+		var v1 := inv * vs
+		var lo := minf(v0.x, v1.x)
+		var hi := maxf(v0.x, v1.x)
+		var top := minf(v0.y, v1.y)
+		var bot := maxf(v0.y, v1.y)
+		var minor := _nice_step(screen_px_per_m, 0.5)
+		var major := _nice_step(screen_px_per_m, minor * 2.0)
+		var font := MsdfFonts.get_font()
+
+		var c := Color(0.85, 0.88, 1.0, 0.15)
+		var mx := ceilf(lo * _scale / minor) * minor
+		while mx * px_per_m <= hi:
+			var sx := roundf((xf * Vector2(mx * px_per_m, 0.0)).x)
+			draw_line(Vector2(sx, 0.0), Vector2(sx, vs.y), c, 1.0, false)
+			mx += minor
+		var my := ceilf(top * _scale / minor) * minor
+		while my * px_per_m <= bot:
+			var sy := roundf((xf * Vector2(0.0, my * px_per_m)).y)
+			draw_line(Vector2(0.0, sy), Vector2(vs.x, sy), c, 1.0, false)
+			my += minor
+
+		var mc := Color(0.9, 0.93, 1.0, 0.42)
+		var tc := Color(0.9, 0.92, 1.0, 0.95)
+		var mx2 := ceilf(lo * _scale / major) * major
+		while mx2 * px_per_m <= hi:
+			var sx2 := roundf((xf * Vector2(mx2 * px_per_m, 0.0)).x)
+			draw_line(Vector2(sx2, 0.0), Vector2(sx2, vs.y), mc, 1.0, false)
+			draw_string(font, Vector2(sx2 + 4.0, 14.0), _m_label(mx2 * px_per_m) + "m",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+			mx2 += major
+		var my2 := ceilf(top * _scale / major) * major
+		while my2 * px_per_m <= bot:
+			var sy2 := roundf((xf * Vector2(0.0, my2 * px_per_m)).y)
+			draw_line(Vector2(0.0, sy2), Vector2(vs.x, sy2), mc, 1.0, false)
+			draw_string(font, Vector2(4.0, sy2 - 5.0), _m_label(my2 * px_per_m) + "m",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
+			my2 += major
+
+		var axis := Color(0.95, 0.95, 1.0, 0.9)
+		var zero := xf * Vector2.ZERO
+		if top <= 0.0 and bot >= 0.0:
+			draw_line(Vector2(0.0, roundf(zero.y)), Vector2(vs.x, roundf(zero.y)),
+				axis, 1.0, false)
+		if lo <= 0.0 and hi >= 0.0:
+			draw_line(Vector2(roundf(zero.x), 0.0), Vector2(roundf(zero.x), vs.y),
+				axis, 1.0, false)
+		if lo <= 0.0 and hi >= 0.0 and top <= 0.0 and bot >= 0.0:
+			draw_circle(zero, 4.0, Color(0.95, 0.35, 0.35))
+			draw_string(font, zero + Vector2(8.0, 18.0), "0m,0m",
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.95, 0.6, 0.6))
+
+	func _nice_step(screen_px_per_m: float, base: float) -> float:
+		var ladder := [0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0]
+		for s in ladder:
+			if s >= base and s * screen_px_per_m >= 40.0:
+				return s
+		return 1000.0
+
+	func _m_label(px: float) -> String:
+		return str(int(roundf(px * _scale)))
+
+
+## 屏幕空间轨道本体：几何（轨距/枕木间距）跟缩放，墨（线宽/徽标字号）屏幕恒定。
+class ScreenRailLayer:
+	extends Node2D
+	var world: Node2D
+	var _layout: YardLayout = null
+	var _scale := 1.0 / 12.0
+	var _pos_map := {}
+	var _last_xf := Transform2D()
+
+	func set_layout(l: YardLayout) -> void:
+		_layout = l
+		_scale = l.scale_m_per_px
+		_pos_map.clear()
+		for s in l.stations:
+			_pos_map[s.id] = s.pos_px
+		queue_redraw()
+
+	func _process(_dt: float) -> void:
+		if world == null:
+			return
+		var xf := world.get_canvas_transform()
+		if not xf.is_equal_approx(_last_xf):
+			_last_xf = xf
+			queue_redraw()
+
+	func _draw() -> void:
+		if world == null or _layout == null:
+			return
+		var xf := world.get_canvas_transform()
+		var zoom := maxf(absf(xf.get_scale().x), 1e-3)
+		if not _layout.rails.is_empty():
+			for r in _layout.rails:
+				_draw_rail(r as Dictionary, xf, zoom)
+		else:
+			_draw_tracks(xf, zoom)
+
+	func _draw_rail(r: Dictionary, xf: Transform2D, zoom: float) -> void:
+		var ends: Array = r.get("ends", [])
+		if ends.size() != 2:
+			return
+		var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		var a := xf * p0
+		var b := xf * p1
+		var dir := b - a
+		if dir.length() < 0.5:
+			return
+		var role := str(r.get("role", ""))
+		var kind := str(r.get("kind", ""))
+		var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" \
+			else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" \
+			else Color(0.5, 0.7, 1.0, 0.9))
+		var screen_px_per_m := (1.0 / maxf(_scale, 1e-3)) * zoom
+		var off := maxf(float(r.get("gauge_m", 1.0)) * 0.5 * screen_px_per_m, 3.0)
+		# 轨距是物理量，跟缩放；道砟/钢轨的“墨”封顶 10px，放大不会变成粗灰带。
+		var vw := minf(off, 10.0)
+		var n := dir.normalized().orthogonal() * off
+		var v := dir.normalized().orthogonal() * vw
+		for sgn in [-1.0, 1.0]:
+			draw_line(a + n * sgn, b + n * sgn, Color(0.30, 0.32, 0.38, 0.9), vw * 2.0 + 6.0, true)
+			draw_line(a + n * sgn, b + n * sgn, col, maxf(vw * 0.28, 1.5), false)
+		# 枕木：物理间距 4m；屏幕间距太小就直接不画（LOD），不压缩成一条灰线。
+		var step := 4.0 * screen_px_per_m
+		if step >= 6.0:
+			var cnt := int(dir.length() / step)
+			for i in cnt + 1:
+				var q := a + dir * (float(i) / float(maxi(cnt, 1)))
+				for sgn2 in [-1.0, 1.0]:
+					draw_line(q + n * sgn2 - v * 1.25, q + n * sgn2 + v * 1.25,
+						Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), false)
+		if zoom >= 0.6:
+			var badge := "龙门吊轨" if kind == "gantry" \
+				else ("前进线" if role == "forward" \
+				else ("返回线" if role == "return" \
+				else ("横移轨" if role == "xfer" else "台车线")))
+			draw_string(MsdfFonts.get_font(), (a + b) * 0.5 + Vector2(-16.0, -minf(off, 24.0) - 6.0),
+				badge, HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
+
+	## 老 v2 布局没有 rails，只有 tracks；也画屏幕空间，线宽/边长字保持不变。
+	func _draw_tracks(xf: Transform2D, _zoom: float) -> void:
+		for t in _layout.tracks:
+			var td := t as Dictionary
+			var order: Array = td.get("order", [])
+			if order.size() < 2:
+				continue
+			var pts := PackedVector2Array()
+			for o in order:
+				var key := str(o)
+				if _pos_map.has(key):
+					pts.append(xf * (_pos_map[key] as Vector2))
+			if pts.size() < 2:
+				continue
+			var closed := pts.duplicate()
+			closed.append(pts[0])
+			var is_pallet := str(td.get("id", "")).begins_with("pallet")
+			draw_polyline(closed,
+				Color(0.6, 0.78, 1.0, 0.75) if not is_pallet else Color(0.55, 0.85, 0.6, 0.75),
+				2.0, false)
+			var edges: Dictionary = td.get("edges", {})
+			for key2 in edges:
+				var pair := str(key2).split("-")
+				if pair.size() != 2:
+					continue
+				var pa: Vector2 = _pos_map.get(pair[0], Vector2.ZERO)
+				var pb: Vector2 = _pos_map.get(pair[1], Vector2.ZERO)
+				var mid: Vector2 = (xf * pa + xf * pb) * 0.5
+				draw_string(MsdfFonts.get_font(), mid + Vector2(0, -5),
+					str(int(float(edges[key2]))) + "m", HORIZONTAL_ALIGNMENT_CENTER, -1, 10,
+					Color(0.75, 0.85, 1.0, 0.9))
+
+
+## 屏幕空间站点文字：字永远 15/11/10px，不随缩放变大变粗。
+## 缩放太小（整场视野）时直接不画，避免几百个站名糊成一团。
+class ScreenLabelLayer:
+	extends Node2D
+	var world: Node2D
+	var _layout: YardLayout = null
+	var _scale := 1.0 / 12.0
+	var _last_xf := Transform2D()
+
+	func set_layout(l: YardLayout) -> void:
+		_layout = l
+		_scale = l.scale_m_per_px
+		queue_redraw()
+
+	func _process(_dt: float) -> void:
+		if world == null:
+			return
+		var xf := world.get_canvas_transform()
+		if not xf.is_equal_approx(_last_xf):
+			_last_xf = xf
+			queue_redraw()
+
+	func _draw() -> void:
+		if world == null or _layout == null:
+			return
+		var xf := world.get_canvas_transform()
+		var vs := get_viewport_rect().size
+		var zoom := maxf(absf(xf.get_scale().x), 1e-3)
+		# 整场视野下站名会互相压住；缩到 0.6 以下先不画，放大后自然出现。
+		if zoom < 0.6:
+			return
+		var font := MsdfFonts.get_font()
+		for s in _layout.stations:
+			var sd := s as StationDef
+			var sp := xf * sd.pos_px
+			var sz := StationNode.geom_size(sd, _scale) * zoom
+			var half := sz * 0.5
+			if sp.x + half.x < -240.0 or sp.x - half.x > vs.x + 240.0 \
+					or sp.y + half.y < -80.0 or sp.y - half.y > vs.y + 80.0:
+				continue
+			var title := sd.label if sd.label != "" else sd.id
+			draw_string(font, sp + Vector2(-half.x + 2.0, -half.y - 8.0), title,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
+			var sub := str(sd.id)
+			if sd.type == "mover" or sd.type == "pallet":
+				sub += "  %.1fm/s" % float(sd.params.get("speed_mps", 1.0))
+			draw_string(font, sp + Vector2(-half.x + 2.0, -half.y + 9.0), sub,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
+			draw_string(font, sp + Vector2(half.x, half.y + 13.0),
+				"%.1f×%.1fm" % [sd.plan_w_m, sd.plan_d_m],
+				HORIZONTAL_ALIGNMENT_RIGHT, -1, 10, Color(0.7, 0.8, 0.9))
+
 
 ## 米制网格。**按当前视野画线**（不是钉在原点周围固定一段），
 ## 所以视野一变就必须重算 —— 它自己盯住 local→屏幕变换，不指望调用方记得。

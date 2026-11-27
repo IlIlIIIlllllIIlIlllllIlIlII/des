@@ -162,7 +162,6 @@ var _overlay: Control
 var _vp: SubViewport
 var _world: Node2D
 var _camera: Camera2D
-var _track_layer: Node2D
 var _rails_layer: Node2D
 var _stations_layer: Node2D
 var _grid_layer: Node2D
@@ -217,6 +216,8 @@ var _ghost_snap_active := false
 var _ghost_snap_pos := Vector2.ZERO
 var _mouse_world := Vector2.ZERO
 var _panning := false
+## 编辑层“墨”的缩放基线：站点框/轨道选中框按 1/zoom 算线宽，缩放变了必须重绘。
+var _ink_zoom := Vector2(-1, -1)
 var _pan_last := Vector2.ZERO
 
 # 面板引用
@@ -542,6 +543,9 @@ func _ensure_session() -> GenerateSession:
 ## 把一个模式"装上去"：可见性 + 交互开关 + 输入处理开关。**唯一的施加点。**
 func _apply_mode() -> void:
 	var editing := _mode == WorkbenchMode.M.EDIT
+	# 站点文字改由画布的屏幕空间层画（字不随缩放变粗）；只在编辑态显示。
+	if _canvas != null:
+		_canvas.set_station_labels_enabled(editing)
 	for c in _edit_only:
 		c.visible = editing
 	if _right_panel != null:
@@ -820,7 +824,7 @@ func _rebuild_tracks() -> void:
 		GeneratorUtil.rebuild_gantry_ring(_layout)
 		GeneratorUtil.rebuild_pallet_loop(_layout)
 		GeneratorUtil.sync_movers(_layout)
-	_track_layer.set_layout(_layout)
+	_canvas.set_layout(_layout)   # 轨道/网格/文字三层一起拿最新布局
 	_rebuild_station_nodes()
 	_rebuild_rail_nodes()
 
@@ -926,7 +930,6 @@ func _bind_ui() -> void:
 	_world = _canvas.world
 	_camera = _canvas.camera
 	_grid_layer = _canvas.grid_layer
-	_track_layer = _canvas.track_layer
 	_overlay = _canvas.overlay
 	# 覆盖层的接线**留在本文件** —— "点一下该干什么"是编辑器的知识，不是画布的知识
 	_overlay.gui_input.connect(_on_canvas_input)
@@ -1198,6 +1201,7 @@ func _place_storage_matrix(origin: Vector2) -> void:
 	for sd in batch:
 		_layout.stations.append(sd)
 		var node := StationNode.new()
+		node.draw_labels = false
 		node.setup(sd, _layout.scale_m_per_px)
 		_stations_layer.add_child(node)
 	_show_toast("已布置 %d×%d 个存梁台座" % [rows, cols])
@@ -1309,6 +1313,7 @@ func _rebuild_station_nodes() -> void:
 	_sel_defs = keep
 	for sd in _layout.stations:
 		var node := StationNode.new()
+		node.draw_labels = false
 		node.setup(sd, _layout.scale_m_per_px)
 		_stations_layer.add_child(node)
 	_sync_selection_visuals()   # 选中集存的是模型对象，所以重建节点后选中不丢
@@ -1375,6 +1380,7 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 func _commit_placement(sd: StationDef) -> void:
 	_layout.stations.append(sd)
 	var node := StationNode.new()
+	node.draw_labels = false
 	node.setup(sd, _layout.scale_m_per_px)
 	_stations_layer.add_child(node)
 	_refresh_scenario_label()
@@ -1887,6 +1893,21 @@ func _delete_station_def(sd: StationDef) -> void:
 # 画布交互
 # ---------------------------------------------------------------------------
 
+## 缩放变了就重绘编辑层：`StationNode` / `RailNode` 的描边宽度是按 1/zoom 算的，
+## 但缩放只改 Canvas 变换、不会自动重跑 `_draw()`。以前要“点一下”才刷新。
+func _watch_ink_zoom() -> void:
+	if _canvas == null or _canvas.camera == null:
+		return
+	var z := _canvas.camera.zoom
+	if z.is_equal_approx(_ink_zoom):
+		return
+	_ink_zoom = z
+	for c in _stations_layer.get_children():
+		c.queue_redraw()
+	for c in _rails_layer.get_children():
+		c.queue_redraw()
+
+
 func _process(_delta: float) -> void:
 	# 会话的推进**只在主循环里**：它不挂 autoload 轮询（那样 `--script` 的 headless
 	# 测试就驱动不了它），而是由调用方每帧 `tick()` —— 见 `generate_session.gd` 的头注释。
@@ -1897,6 +1918,7 @@ func _process(_delta: float) -> void:
 	# （下面那句冻结 `return` 之后就跑不到了，而模式二/三里改布局的路
 	#  ——比如 AI 落盘——也是要存下来的）。**必须在 `return` 之前**。
 	_autosave_tick(_delta)
+	_watch_ink_zoom()
 	# **冻结时只留平移轮询** —— 拖拽/幽灵/框选在非编辑态本来就不可达
 	# （输入入口已经拦掉了），但显式写在这里，是为了不依赖"上面已经拦住了"这件事。
 	if not _canvas.is_editable() and not _panning:
@@ -3990,8 +4012,10 @@ class RailNode:
 			return
 		var n := ab.normalized().orthogonal() * rail_offsets_px()
 		var hi := Color(1.0, 0.95, 0.55, 0.95)
+		# 选中框/手柄屏幕恒定；缩放后由 Workbench 统一重绘（`_watch_ink_zoom`）。
+		var k := 1.0 / maxf(absf(get_canvas_transform().get_scale().x), 0.05)
 		for sgn in [-1.0, 1.0]:
-			draw_line(p0 + n * sgn, p1 + n * sgn, hi, 2.0, false)
+			draw_line(p0 + n * sgn, p1 + n * sgn, hi, 2.0 * k, true)
 		# 端点手柄：拖轨道端点用的抓手
-		draw_circle(p0, 5.0, Color(1, 0.85, 0.3))
-		draw_circle(p1, 5.0, Color(1, 0.85, 0.3))
+		draw_circle(p0, 5.0 * k, Color(1, 0.85, 0.3))
+		draw_circle(p1, 5.0 * k, Color(1, 0.85, 0.3))
