@@ -67,7 +67,7 @@ func _check(editor: Node) -> void:
 	_expect(str(sd.params.get("mold", "")) == "both", "边中共用没写进 params")
 	# 自动尺寸：梁长沿轨道 x，截面宽按 box = 12
 	_expect(is_equal_approx(sd.plan_w_m, 40.0), "自动长度应为 40（实际 %s）" % sd.plan_w_m)
-	_expect(is_equal_approx(sd.plan_d_m, 12.0), "自动截面宽应为 12（实际 %s）" % sd.plan_d_m)
+	_expect(is_equal_approx(sd.plan_d_m, 2.5), "小箱梁自动宽应为 2.5（实际 %s）" % sd.plan_d_m)
 	var auto_chk := box.find_child("AutoSize", true, false) as CheckBox
 	_expect(auto_chk != null and auto_chk.button_pressed, "自动尺寸应默认开启")
 
@@ -85,8 +85,8 @@ func _check(editor: Node) -> void:
 		auto_chk.set_pressed_no_signal(true)
 		auto_chk.toggled.emit(true)
 		await process_frame
-		_expect(is_equal_approx(sd.plan_w_m, 50.0) and is_equal_approx(sd.plan_d_m, 12.0),
-			"重新开启自动应套用 50×12（实际 %s×%s）" % [sd.plan_w_m, sd.plan_d_m])
+		_expect(is_equal_approx(sd.plan_w_m, 50.0) and is_equal_approx(sd.plan_d_m, 2.5),
+			"重新开启自动应套用 50×2.5（实际 %s×%s）" % [sd.plan_w_m, sd.plan_d_m])
 
 	# 选回“未设置 / 不区分”必须把键擦掉（不能留 0/假值）
 	len_spin.value = 0.0
@@ -135,7 +135,7 @@ func _check(editor: Node) -> void:
 	_expect(str(jg.params.get("section", "")) == "t", "胎架截面没写进 params")
 	_expect(str(jg.params.get("part", "")) == "top", "胎架部位没写进 params")
 	_expect(is_equal_approx(jg.plan_w_m, 30.0), "胎架自动长度应为 30（实际 %s）" % jg.plan_w_m)
-	_expect(is_equal_approx(jg.plan_d_m, 6.0), "T 梁胎架宽应为 6（实际 %s）" % jg.plan_d_m)
+	_expect(is_equal_approx(jg.plan_d_m, 0.8), "单T梁胎架宽应为 0.8（实际 %s）" % jg.plan_d_m)
 
 	# 底板：同一个站型，只换部位属性
 	jpart.select(2)

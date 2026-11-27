@@ -2929,7 +2929,7 @@ func _rebuild_inspector() -> void:
 		_inspector_box.add_child(len_spin)
 
 		var sec_values := ["", "box", "t", "double_t"]
-		var sec_names := ["未设置", "箱梁", "T梁", "双T梁"]
+		var sec_names := ["未设置", "小箱梁", "单T梁", "双T梁"]
 		var sec_opt := OptionButton.new()
 		sec_opt.name = "FormSection"
 		for n in sec_names:
@@ -3010,7 +3010,7 @@ func _rebuild_inspector() -> void:
 		_inspector_box.add_child(jlen)
 
 		var jsec_values := ["", "box", "t", "double_t"]
-		var jsec_names := ["未设置", "箱梁", "T梁", "双T梁"]
+		var jsec_names := ["未设置", "小箱梁", "单T梁", "双T梁"]
 		var jsec := OptionButton.new()
 		jsec.name = "JigSection"
 		for n in jsec_names:
@@ -3468,7 +3468,7 @@ func _auto_size_check(sd: StationDef) -> CheckBox:
 	chk.name = "AutoSize"
 	chk.text = "按规格自动尺寸"
 	chk.button_pressed = _auto_size_on(sd)
-	chk.tooltip_text = "梁长沿轨道方向自动；截面宽按 箱12 / T6 / 双T12。手动改尺寸会自动关闭。"
+	chk.tooltip_text = "梁长沿轨道方向自动；截面宽按 小箱梁2.5m / 单T梁0.8m / 双T梁2.0m。手动改尺寸会自动关闭。"
 	chk.toggled.connect(func(on: bool) -> void:
 		if on:
 			sd.params.erase("auto_size")
@@ -3489,11 +3489,12 @@ func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
 	_set_plan_size(sd, w, d)
 
 
+## 截面默认宽度（米）：小箱梁 250cm / 单T梁 80cm / 双T梁 200cm。
 func _section_width_m(sec: String) -> float:
 	match sec:
-		"box": return 12.0
-		"t": return 6.0
-		"double_t": return 12.0
+		"box": return 2.5
+		"t": return 0.8
+		"double_t": return 2.0
 	return 0.0
 
 
