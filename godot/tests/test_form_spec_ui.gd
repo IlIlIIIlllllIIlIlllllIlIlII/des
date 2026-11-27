@@ -65,6 +65,28 @@ func _check(editor: Node) -> void:
 	_expect(is_equal_approx(float(sd.params.get("length_m", 0.0)), 40.0), "梁长没写进 params")
 	_expect(str(sd.params.get("section", "")) == "box", "截面没写进 params")
 	_expect(str(sd.params.get("mold", "")) == "both", "边中共用没写进 params")
+	# 自动尺寸：梁长沿轨道 x，截面宽按 box = 12
+	_expect(is_equal_approx(sd.plan_w_m, 40.0), "自动长度应为 40（实际 %s）" % sd.plan_w_m)
+	_expect(is_equal_approx(sd.plan_d_m, 12.0), "自动截面宽应为 12（实际 %s）" % sd.plan_d_m)
+	var auto_chk := box.find_child("AutoSize", true, false) as CheckBox
+	_expect(auto_chk != null and auto_chk.button_pressed, "自动尺寸应默认开启")
+
+	# 手动改尺寸 → 自动关闭；再改梁长也不再覆盖
+	editor.call("_on_manual_plan_size", sd, 25.0, 5.0)
+	_expect(bool(sd.params.get("auto_size", true)) == false, "手动改尺寸应关闭自动")
+	len_spin.value = 50.0
+	len_spin.value_changed.emit(50.0)
+	await process_frame
+	_expect(is_equal_approx(sd.plan_w_m, 25.0) and is_equal_approx(sd.plan_d_m, 5.0),
+		"自动关闭后改梁长不该覆盖手填尺寸")
+
+	# 重新开启自动 → 立刻按当前规格套尺寸
+	if auto_chk != null:
+		auto_chk.set_pressed_no_signal(true)
+		auto_chk.toggled.emit(true)
+		await process_frame
+		_expect(is_equal_approx(sd.plan_w_m, 50.0) and is_equal_approx(sd.plan_d_m, 12.0),
+			"重新开启自动应套用 50×12（实际 %s×%s）" % [sd.plan_w_m, sd.plan_d_m])
 
 	# 选回“未设置 / 不区分”必须把键擦掉（不能留 0/假值）
 	len_spin.value = 0.0
@@ -84,10 +106,11 @@ func _check(editor: Node) -> void:
 	jg.type = "jigs"
 	jg.label = "1#胎架"
 	jg.rail = "railA"
-	jg.offset_m = 10.0
+	jg.offset_m = 80.0
 	jg.plan_w_m = 10.0
 	jg.plan_d_m = 4.0
 	l.stations.append(jg)
+	editor.call("_rebuild_tracks")   # 新加的挂轨站要派生 pos_px，重叠检查才有意义
 	editor.call("_set_selection", [jg], [])
 	editor.call("_rebuild_inspector")
 	await process_frame
@@ -111,6 +134,8 @@ func _check(editor: Node) -> void:
 		"胎架梁长没写进 params")
 	_expect(str(jg.params.get("section", "")) == "t", "胎架截面没写进 params")
 	_expect(str(jg.params.get("part", "")) == "top", "胎架部位没写进 params")
+	_expect(is_equal_approx(jg.plan_w_m, 30.0), "胎架自动长度应为 30（实际 %s）" % jg.plan_w_m)
+	_expect(is_equal_approx(jg.plan_d_m, 6.0), "T 梁胎架宽应为 6（实际 %s）" % jg.plan_d_m)
 
 	# 底板：同一个站型，只换部位属性
 	jpart.select(2)

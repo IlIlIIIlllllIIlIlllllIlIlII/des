@@ -225,6 +225,9 @@ var _pan_last := Vector2.ZERO
 var _insp_pos_x: SpinBox = null
 var _insp_pos_y: SpinBox = null
 var _insp_offset: SpinBox = null
+var _insp_plan_w: SpinBox = null
+var _insp_plan_d: SpinBox = null
+var _insp_auto_check: CheckBox = null
 var _insp_anchor_ro: Label = null
 var _insp_rail_spins: Array = []   # 轨道端点：起点X/Y、终点X/Y 四个 SpinBox
 var _insp_rail_len: SpinBox = null
@@ -1350,6 +1353,8 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 		_show_toast("已吸附到轨道 %s" % sd.rail)
 	elif not _rail_capable(sd.type):
 		_show_toast("「%s」不挂轨道，已自动移至轨外" % sd.label)
+	# 预置了规格（梁长/截面）的模板：放置时就按规格套尺寸；重叠交给下面那道检查。
+	_apply_auto_size(sd, false)
 	var hit := _find_overlap(sd, sd.pos_px)
 	if hit != null:
 		_show_toast("%s，无法放置（资源不可重叠；移动台座可穿过模板/养护棚）" % _overlap_msg(sd, hit))
@@ -2775,6 +2780,9 @@ func _rebuild_inspector() -> void:
 	_insp_pos_x = null
 	_insp_pos_y = null
 	_insp_offset = null
+	_insp_plan_w = null
+	_insp_plan_d = null
+	_insp_auto_check = null
 	_insp_anchor_ro = null
 	_insp_rail_spins = []
 	_insp_rail_len = null
@@ -2815,16 +2823,18 @@ func _rebuild_inspector() -> void:
 	pw.max_value = 200.0
 	pw.step = 0.1
 	pw.value = sd.plan_w_m
-	pw.value_changed.connect(func(v): _set_plan_size(sd, float(v), sd.plan_d_m))
+	pw.value_changed.connect(func(v): _on_manual_plan_size(sd, float(v), sd.plan_d_m))
 	plan_row.add_child(pw)
 	var pd := SpinBox.new()
 	pd.min_value = 0.1
 	pd.max_value = 200.0
 	pd.step = 0.1
 	pd.value = sd.plan_d_m
-	pd.value_changed.connect(func(v): _set_plan_size(sd, sd.plan_w_m, float(v)))
+	pd.value_changed.connect(func(v): _on_manual_plan_size(sd, sd.plan_w_m, float(v)))
 	plan_row.add_child(pd)
 	_inspector_box.add_child(plan_row)
+	_insp_plan_w = pw
+	_insp_plan_d = pd
 
 	# 锚点位置：自由站可精确输入 X/Y（米）；挂轨站位置由轨道派生 → 显示依附轨道 + 沿线偏移
 	if sd.rail == "":
@@ -2900,6 +2910,7 @@ func _rebuild_inspector() -> void:
 	# 模板位决定"这一套能产什么梁"（MVP）：梁长 / 截面 / 边中能力。
 	# **只认这里的显式设置**，不从模板 id、label 或 Excel 文字反推。
 	if sd.type == "form":
+		_inspector_box.add_child(_auto_size_check(sd))
 		var len_spin := SpinBox.new()
 		len_spin.name = "FormLength"
 		len_spin.min_value = 0.0
@@ -2912,6 +2923,7 @@ func _rebuild_inspector() -> void:
 				sd.params.erase("length_m")
 			else:
 				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
 			_redraw_selected())
 		_inspector_box.add_child(_label("可产梁长（米，0 = 未设置）"))
 		_inspector_box.add_child(len_spin)
@@ -2929,6 +2941,7 @@ func _rebuild_inspector() -> void:
 				sd.params.erase("section")
 			else:
 				sd.params["section"] = v
+			_apply_auto_size(sd)
 			_redraw_selected())
 		_inspector_box.add_child(_label("截面"))
 		_inspector_box.add_child(sec_opt)
@@ -2961,6 +2974,7 @@ func _rebuild_inspector() -> void:
 	# 胎架也由截面决定：箱梁/T梁/双T 的胎架不能混用。
 	# MVP 里胎架只区分梁长/截面；同一线的胎架必须与本线模板一致。
 	if sd.type == "jigs":
+		_inspector_box.add_child(_auto_size_check(sd))
 		var part_values := ["", "top", "bottom"]
 		var part_names := ["通用", "顶板", "底板"]
 		var part_opt := OptionButton.new()
@@ -2990,6 +3004,7 @@ func _rebuild_inspector() -> void:
 				sd.params.erase("length_m")
 			else:
 				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
 			_redraw_selected())
 		_inspector_box.add_child(_label("可绑扎梁长（米，0 = 未设置）"))
 		_inspector_box.add_child(jlen)
@@ -3007,6 +3022,7 @@ func _rebuild_inspector() -> void:
 				sd.params.erase("section")
 			else:
 				sd.params["section"] = v
+			_apply_auto_size(sd)
 			_redraw_selected())
 		_inspector_box.add_child(_label("截面"))
 		_inspector_box.add_child(jsec)
@@ -3441,6 +3457,103 @@ func _accept_or_revert(sd: StationDef, old_pos: Vector2, old_off: float = -1.0) 
 	return false
 
 
+## 按规格自动尺寸：梁长沿轨道方向；截面宽用默认表（箱 12 / T 6 / 双T 12）。
+## 手动改尺寸会关掉自动（见 `_on_manual_plan_size`），避免"以规格为准"把人的调整吃掉。
+func _auto_size_on(sd: StationDef) -> bool:
+	return bool(sd.params.get("auto_size", true))
+
+
+func _auto_size_check(sd: StationDef) -> CheckBox:
+	var chk := CheckBox.new()
+	chk.name = "AutoSize"
+	chk.text = "按规格自动尺寸"
+	chk.button_pressed = _auto_size_on(sd)
+	chk.tooltip_text = "梁长沿轨道方向自动；截面宽按 箱12 / T6 / 双T12。手动改尺寸会自动关闭。"
+	chk.toggled.connect(func(on: bool) -> void:
+		if on:
+			sd.params.erase("auto_size")
+		else:
+			sd.params["auto_size"] = false
+		if on:
+			_apply_auto_size(sd)
+		_sync_inspector_live())
+	_insp_auto_check = chk
+	return chk
+
+
+func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
+	if sd.type == "form" or sd.type == "jigs":
+		sd.params["auto_size"] = false
+		if _insp_auto_check != null:
+			_insp_auto_check.set_pressed_no_signal(false)
+	_set_plan_size(sd, w, d)
+
+
+func _section_width_m(sec: String) -> float:
+	match sec:
+		"box": return 12.0
+		"t": return 6.0
+		"double_t": return 12.0
+	return 0.0
+
+
+## 挂轨站：轨道更横 → 梁长沿 x（plan_w）；更竖 → 沿 y（plan_d）。
+## 自由站默认沿 x。
+func _rail_is_horizontal(sd: StationDef) -> bool:
+	if sd.rail == "":
+		return true
+	var rd := _find_rail(sd.rail)
+	var ends: Array = rd.get("ends", [])
+	if ends.size() != 2:
+		return true
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	return absf(b.x - a.x) >= absf(b.y - a.y)
+
+
+func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
+	if (sd.type != "form" and sd.type != "jigs") or not _auto_size_on(sd):
+		return
+	var lm := float(sd.params.get("length_m", 0.0))
+	var sec := str(sd.params.get("section", ""))
+	if lm <= 0.0 and sec == "":
+		return
+	var w := sd.plan_w_m
+	var d := sd.plan_d_m
+	var along_x := _rail_is_horizontal(sd)
+	if lm > 0.0:
+		if along_x:
+			w = lm
+		else:
+			d = lm
+	if sec != "":
+		var cw := _section_width_m(sec)
+		if cw > 0.0:
+			if along_x:
+				d = cw
+			else:
+				w = cw
+	w = maxf(w, 0.1)
+	d = maxf(d, 0.1)
+	if is_equal_approx(w, sd.plan_w_m) and is_equal_approx(d, sd.plan_d_m):
+		return
+	var ow := sd.plan_w_m
+	var od := sd.plan_d_m
+	sd.plan_w_m = w
+	sd.plan_d_m = d
+	if check_overlap:
+		var hit := _find_overlap(sd, sd.pos_px)
+		if hit != null:
+			sd.plan_w_m = ow
+			sd.plan_d_m = od
+			_show_toast("按规格自动尺寸会与 %s 重叠，已保留原尺寸" % _overlap_msg(sd, hit))
+			_sync_inspector_live()
+			return
+	_mark_station_dirty(sd)
+	_sync_station_node(sd)
+	_sync_inspector_live()
+
+
 ## 属性面板改平面尺寸：变大会压到别人 → 回退尺寸
 func _set_plan_size(sd: StationDef, w: float, d: float) -> void:
 	var ow := sd.plan_w_m
@@ -3520,6 +3633,12 @@ func _sync_inspector_live() -> void:
 			if _insp_anchor_ro != null:
 				var pmd := sd.pos_m(sc)
 				_insp_anchor_ro.text = "锚点：%.2f, %.2f m（由轨道派生，只读）" % [pmd.x, pmd.y]
+		if _insp_plan_w != null:
+			_insp_plan_w.set_value_no_signal(sd.plan_w_m)
+		if _insp_plan_d != null:
+			_insp_plan_d.set_value_no_signal(sd.plan_d_m)
+		if _insp_auto_check != null:
+			_insp_auto_check.set_pressed_no_signal(_auto_size_on(sd))
 	if not _selected_rail.is_empty():
 		var ends: Array = _selected_rail.get("ends", [])
 		if ends.size() == 2 and _insp_rail_spins.size() == 4:
