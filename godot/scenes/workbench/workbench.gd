@@ -2893,6 +2893,67 @@ func _rebuild_inspector() -> void:
 			_inspector_box.add_child(_label(names[i]))
 			_inspector_box.add_child(sp)
 
+	# 模板位决定"这一套能产什么梁"（MVP）：梁长 / 截面 / 边中能力。
+	# **只认这里的显式设置**，不从模板 id、label 或 Excel 文字反推。
+	if sd.type == "form":
+		var len_spin := SpinBox.new()
+		len_spin.name = "FormLength"
+		len_spin.min_value = 0.0
+		len_spin.max_value = 200.0
+		len_spin.step = 1.0
+		len_spin.value = float(sd.params.get("length_m", 0.0))
+		len_spin.tooltip_text = "这套模板能产的梁长（米）；0 = 未设置（老布局按未设规格处理）"
+		len_spin.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可产梁长（米，0 = 未设置）"))
+		_inspector_box.add_child(len_spin)
+
+		var sec_values := ["", "box", "t", "double_t"]
+		var sec_names := ["未设置", "箱梁", "T梁", "双T梁"]
+		var sec_opt := OptionButton.new()
+		sec_opt.name = "FormSection"
+		for n in sec_names:
+			sec_opt.add_item(n)
+		sec_opt.selected = maxi(0, sec_values.find(str(sd.params.get("section", ""))))
+		sec_opt.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(sec_values[clampi(idx, 0, sec_values.size() - 1)])
+			if v == "":
+				sd.params.erase("section")
+			else:
+				sd.params["section"] = v
+			_redraw_selected())
+		_inspector_box.add_child(_label("截面"))
+		_inspector_box.add_child(sec_opt)
+
+		var mold_values := ["", "mid", "edge", "both"]
+		var mold_names := ["不区分", "中梁专用", "边梁专用", "边中共用"]
+		var mold_opt := OptionButton.new()
+		mold_opt.name = "FormMold"
+		for n in mold_names:
+			mold_opt.add_item(n)
+		mold_opt.selected = maxi(0, mold_values.find(str(sd.params.get("mold", ""))))
+		mold_opt.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(mold_values[clampi(idx, 0, mold_values.size() - 1)])
+			if v == "":
+				sd.params.erase("mold")
+			else:
+				sd.params["mold"] = v
+			_redraw_selected())
+		_inspector_box.add_child(_label("边/中能力"))
+		_inspector_box.add_child(mold_opt)
+
+		var mh := Label.new()
+		mh.text = "模板决定能产什么梁：梁长/截面必须与梁型精确相等；边中共用 = 同一套模板可同时产边梁和中梁。一条线只能一种梁长/截面（MVP 不做换型）。"
+		mh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(mh)
+		mh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		mh.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(mh)
+
 	var del := Button.new()
 	del.text = "删除该站点"
 	if _selected != null and _selected.def != null:

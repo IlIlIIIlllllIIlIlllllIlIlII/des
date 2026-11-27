@@ -75,6 +75,20 @@ def test_switching_lines(preview):
     assert by_line["L12"][1]["key"] == "X30_L12_P2"
 
 
+def test_spec_fields_from_label_and_template(preview):
+    """梁长/截面来自**显式标签映射**；边/中来自模板列。
+    “中边共用1套”不锁边/中（布局把模板位设成 both 即可同时接两种型）。"""
+    reg = preview["type_registry"]
+    x40 = reg["X40_L12_P1"]
+    assert (x40["length_m"], x40["section"], x40["mold"]) == (40.0, "box", "")
+    x30 = reg["X30_L01"]
+    assert (x30["length_m"], x30["section"], x30["mold"]) == (30.0, "box", "mid")
+    t20 = reg["T20D_L08_P1"]
+    assert (t20["length_m"], t20["section"], t20["mold"]) == (20.0, "double_t", "")
+    t30 = reg["T30_L11"]
+    assert (t30["length_m"], t30["section"], t30["mold"]) == (30.0, "t", "")
+
+
 def test_line_kinds(preview):
     kinds = {ln["line_id"]: ln["kind"] for ln in preview["lines"]}
     assert all(kinds[f"L{i:02d}"] == "flexible_ring" for i in range(1, 11))

@@ -128,6 +128,7 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
                 "qty": t.qty, "rate_per_month": t.rate_per_month,
                 "months": t.months, "start_month": t.start_month,
                 "release_time_h": t.release_time_h, "due_h": t.due_h,
+                "length_m": t.length_m, "section": t.section, "mold": t.mold,
             }
             for key, t in cfg.beam_types.items()
         },
@@ -137,7 +138,8 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
                 "pallets": ln.pallets, "pallet_pool": ln.pallet_pool,
                 "gantry_pool": ln.gantry_pool, "template": ln.template,
                 "stations": list(ln.stations), "storage": list(ln.storage),
-                "truck": list(ln.truck),
+                "truck": list(ln.truck), "length_m": ln.length_m,
+                "section": ln.section, "molds": list(ln.molds),
             }
             for lid, ln in cfg.lines.items()
         },

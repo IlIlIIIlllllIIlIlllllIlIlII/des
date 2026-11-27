@@ -53,6 +53,28 @@ _PREFIX = {
     "30米T梁": "T30",
 }
 
+# 梁型显示名 -> (梁长, 截面)。**显式映射，不从前缀反推**（红线同 §7）。
+# 截面：box / t / double_t；与布局模板位的 section 精确相等才算可产。
+_SPEC_BY_LABEL = {
+    "30米箱梁": (30.0, "box"),
+    "25米箱梁": (25.0, "box"),
+    "20米箱梁": (20.0, "box"),
+    "40米箱梁": (40.0, "box"),
+    "20米双T": (20.0, "double_t"),
+    "13米双T": (13.0, "double_t"),
+    "16米双T": (16.0, "double_t"),
+    "30米T梁": (30.0, "t"),
+}
+
+# 模板列 -> 型的边/中要求。**“中边共用1套”不锁边/中**：
+# 布局里把那套模板设成 both，边/中型都能用同一套（可同时生产）。
+_TYPE_MOLD_BY_TEMPLATE = {
+    "中梁1套": "mid",
+    "边梁1套": "edge",
+    "中边共用1套": "",
+    "1套": "",
+}
+
 # Sheet1 数量列：(语义名, 列字母, 第 3 行表头原文)
 _LEDGER_COLS = [
     ("10米板", "F", "10m"),
@@ -240,6 +262,7 @@ def parse_all_lines(ws, expected_rate: float = 25.0) -> dict[str, Any]:
                 raise ImportError_(f"{where} 的数量/产量/时长有空格：{values}")
             sol = infer_block_roles([float(v) for v in values], expected_rate, where)
             tmpl = _text(ws.cell(_TEMPLATE_ROW[p], col).value)
+            spec_len, spec_sec = _SPEC_BY_LABEL.get(spec, (0.0, ""))
             line_phases.append({
                 "phase_no": p,
                 "label": spec,
@@ -249,6 +272,9 @@ def parse_all_lines(ws, expected_rate: float = 25.0) -> dict[str, Any]:
                 "rate_per_month": sol["rate"],
                 "months": sol["months"],
                 "template": tmpl,
+                "length_m": spec_len,
+                "section": spec_sec,
+                "mold": _TYPE_MOLD_BY_TEMPLATE.get(tmpl, ""),
                 "source": where,
                 "col": col,
             })
@@ -477,7 +503,8 @@ def build_preview(xlsx_path: str | Path, expected_rate: float = 25.0) -> dict[st
         reg = {k: ph[k] for k in (
             "key", "label", "line", "zone", "kind", "qty", "qty_raw",
             "rate_per_month", "months", "start_month", "release_time_h",
-            "due_h", "route_template", "template", "source")}
+            "due_h", "route_template", "template", "source",
+            "length_m", "section", "mold")}
         type_registry[ph["key"]] = reg
         demand_rows.append({
             "beam_type": ph["key"],

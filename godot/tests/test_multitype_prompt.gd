@@ -22,6 +22,19 @@ func _initialize() -> void:
 		return
 	var l := YardLayout.from_dict(ld as Dictionary)
 	var plan := DemandPlan.from_dict(dd as Dictionary)
+	# 模板位规格 + 梁型规格：提示词必须把它们写进硬约束。
+	for s in l.stations:
+		var sd := s as StationDef
+		if sd.id in ["f01", "f01b"]:
+			sd.params["length_m"] = 30.0
+			sd.params["section"] = "box"
+			sd.params["mold"] = "mid"
+	for t0 in plan.types:
+		var t := t0 as BeamTypeDef
+		if t.key == "X30_L01":
+			t.length_m = 30.0
+			t.section = "box"
+			t.mold = "mid"
 	var text := PromptBuilder.layout_constraints(l, plan)
 
 	_has(text, "## 梁型归属", "缺归属段标题")
@@ -33,6 +46,10 @@ func _initialize() -> void:
 	_has(text, "允许龙门吊池=gantry_Z2", "L05 龙门吊池（25m 跨二区）")
 	_has(text, "梁型 T30_L11（30米T梁）", "缺 11 线外模快拆")
 	_has(text, "kind=external_mold_quick", "缺外模快拆类型")
+	_has(text, "## 模板位规格", "缺模板位规格段")
+	_has(text, "f01(长30米/截面box/边中mid)", "缺 f01 规格")
+	_has(text, "规格: length_m=30 section=box mold=mid", "缺梁型规格")
+	_has(text, "允许模板位=", "缺允许模板位")
 
 	# 节闸：AI 不许写归属节
 	_blocks("[lines.L01]\nzone = 'Z1'", "[lines.*]")

@@ -149,6 +149,18 @@ static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 	lines.append("## 站点（id → 类型；工序里 occupy/位置名用的是这些 id）")
 	for ty in types:
 		lines.append("  %s: %s" % [str(ty), ", ".join(PackedStringArray(by_type[ty]))])
+	# 模板位规格：梁型只能选"梁长/截面精确相等、边中兼容"的那几个。
+	var form_specs: PackedStringArray = []
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type == "form":
+			form_specs.append("%s(长%s米/截面%s/边中%s)" % [
+				sd.id, _fmt_num(float(sd.params.get("length_m", 0.0))),
+				str(sd.params.get("section", "")),
+				str(sd.params.get("mold", ""))])
+	if not form_specs.is_empty():
+		lines.append("## 模板位规格（梁长/截面必须精确相等；边中 edge/mid 只能选同名或 both）")
+		lines.append("  " + ", ".join(form_specs))
 	for dr in plan.rows:
 		var row := dr as DemandRow
 		var extra := ""
@@ -170,13 +182,17 @@ static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 			lines.append("梁型 %s（%s）: line=%s zone=%s kind=%s qty=%d release_time_h=%s due_h=%s" % [
 				t.key, t.label, t.line, t.zone, t.kind, t.qty,
 				_fmt_num(t.release_time_h), _fmt_opt(t.due_h)])
+			lines.append("  规格: length_m=%s section=%s mold=%s" % [
+				_fmt_num(t.length_m), t.section, t.mold])
 			lines.append("  允许台座池=%s  允许龙门吊池=%s" % [
 				str(ctx.get("pallet_pool", "")), str(ctx.get("gantry_pool", ""))])
 			lines.append("  允许工位=%s" % str(ctx.get("stations", [])))
+			lines.append("  允许模板位=%s" % str(ConfigFallback._forms_for_type(ctx, t)))
 			lines.append("  允许存梁位=%s  装车台=%s" % [
 				str(ctx.get("storage", [])), str(ctx.get("truck", []))])
-		lines.append("**每型一条链，链里的 move 只能引用上面这一型允许的池；"
-			+ "引用别的线的池/工位、或写成全局 pallet/gantry1，会被后端归属校验拒收。**")
+		lines.append("**每型一条链，链里的 move 只能引用上面这一型允许的池与模板位；"
+			+ "引用别的线的池/工位、或写成全局 pallet/gantry1，会被后端归属校验拒收。"
+			+ "模板位必须与梁型的梁长/截面/边中完全匹配，找不到兼容模板位会被生成器拒收。**")
 	lines.append("只能使用以上数值；不得增加、删除或变更任何一项。")
 	return "\n".join(lines)
 

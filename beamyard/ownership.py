@@ -54,8 +54,32 @@ def _line_of_key(key: str, line_ids: set[str]) -> str:
     return ""
 
 
+def _form_spec_matches(spec: dict, t: BeamTypeDef) -> bool:
+    """模板工位规格 vs 梁型：长度/截面精确相等，边/中按能力集合。"""
+    fl = float(spec.get("length_m", 0.0))
+    fs = str(spec.get("section", ""))
+    fm = str(spec.get("mold", ""))
+    if t.length_m > 0.0 and abs(t.length_m - fl) > 1e-9:
+        return False
+    if t.section and t.section != fs:
+        return False
+    accepted = {
+        "": {""}, "edge": {"edge"}, "mid": {"mid"},
+        "both": {"", "edge", "mid"},
+    }.get(fm, set())
+    if t.mold and t.mold not in accepted:
+        return False
+    return True
+
+
+def _spec_desc(spec: dict) -> str:
+    return (f"{float(spec.get('length_m', 0.0)):g}m/"
+            f"{spec.get('section', '') or '-'}/"
+            f"{spec.get('mold', '') or '-'}")
+
+
 def _check_route(cfg: RunConfig, key: str, ln: LineDef, all_st: set[str],
-                 line_ids: set[str]) -> list[str]:
+                 line_ids: set[str], t: BeamTypeDef) -> list[str]:
     errs: list[str] = []
     route = cfg.routes.get(key, ())
     allowed_st = set(ln.stations) | set(ln.storage) | set(ln.truck)
@@ -78,6 +102,11 @@ def _check_route(cfg: RunConfig, key: str, ln: LineDef, all_st: set[str],
                 if n in all_st and n not in allowed_st:
                     errs.append(
                         f"梁型 {key}.{step.name}: 目标/取件点 {n!r} 不属于产线 {ln.line_id}")
+                spec = ln.form_specs.get(n)
+                if spec is not None and not _form_spec_matches(spec, t):
+                    errs.append(
+                        f"梁型 {key}.{step.name}: 模板位 {n!r} 规格 {_spec_desc(spec)} "
+                        f"与梁型 {t.length_m:g}m/{t.section or '-'}/{t.mold or '-'} 不匹配")
         for k in step.acquire + step.hold + step.release:
             ks = str(k)
             owner = _line_of_key(ks, line_ids)
@@ -91,6 +120,11 @@ def _check_route(cfg: RunConfig, key: str, ln: LineDef, all_st: set[str],
             if ks in all_st and ks not in allowed_st:
                 errs.append(
                     f"梁型 {key}.{step.name}: 占用了别线的工位 {ks!r}")
+            spec = ln.form_specs.get(ks)
+            if spec is not None and not _form_spec_matches(spec, t):
+                errs.append(
+                    f"梁型 {key}.{step.name}: 模板位 {ks!r} 规格 {_spec_desc(spec)} "
+                    f"与梁型 {t.length_m:g}m/{t.section or '-'}/{t.mold or '-'} 不匹配")
     return errs
 
 
@@ -136,10 +170,34 @@ def validate_ownership(cfg: RunConfig) -> None:
         if t.zone and ln.zone and t.zone != ln.zone:
             errs.append(
                 f"梁型 {key}: zone={t.zone!r} 与产线 {t.line} 的 zone={ln.zone!r} 不一致")
+        # 规格（MVP）：长度/截面精确相等，边/中必须在本线可接受的 mold 集合里。
+        # 老配置两边都没写 → 跳过，保持旧行为。
+        line_len_spec = ln.length_m > 0.0 or bool(ln.section)
+        type_len_spec = t.length_m > 0.0 or bool(t.section)
+        if line_len_spec:
+            if t.length_m <= 0.0 or not t.section:
+                errs.append(
+                    f"梁型 {key}: 产线 {t.line} 已声明规格（{ln.length_m:g}m/{ln.section}），"
+                    f"但这个型没写全 length_m/section")
+            elif abs(t.length_m - ln.length_m) > 1e-9 or t.section != ln.section:
+                errs.append(
+                    f"梁型 {key}: 规格 {t.length_m:g}m/{t.section} 与产线 {t.line} "
+                    f"的 {ln.length_m:g}m/{ln.section} 不一致")
+        elif type_len_spec:
+            errs.append(
+                f"梁型 {key}: 写了梁长/截面，但产线 {t.line} 没声明规格")
+        if ln.molds:
+            if t.mold not in ln.molds:
+                errs.append(
+                    f"梁型 {key}: mold={t.mold!r} 不在产线 {t.line} 的可接受集合 "
+                    f"{sorted(ln.molds)} 里")
+        elif t.mold:
+            errs.append(
+                f"梁型 {key}: 写了 mold={t.mold!r}，但产线 {t.line} 没声明模板种类")
         if key not in cfg.routes:
             errs.append(f"梁型 {key}: 缺 [[routes.{key}]]")
             continue
-        errs.extend(_check_route(cfg, key, ln, all_st, line_ids))
+        errs.extend(_check_route(cfg, key, ln, all_st, line_ids, t))
 
     for it in cfg.demand:
         if cfg.beam_types:

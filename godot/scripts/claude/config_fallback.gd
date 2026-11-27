@@ -4,6 +4,14 @@ extends RefCounted
 ## 用途：无 API Key / AI 失败 / 首次空对话时的"对话起点"；同样可试运行验证。
 ## 工序链模板参考 config/demo_ring/process.toml 的 B32 全链，按布局节点/资源自适应裁剪。
 
+## ---- 规格取值（MVP：一条线一种规格，不做换型） ----
+## 截面：box 箱梁 / t T梁 / double_t 双T；空 = 未指定（老布局）。
+const SPEC_SECTIONS := ["", "box", "t", "double_t"]
+## 模板位能力：空 = 不区分 / edge / mid / both（边中共用）。
+const SPEC_FORM_MOLDS := ["", "edge", "mid", "both"]
+## 梁型边/中要求：空 = 不区分 / edge / mid。
+const SPEC_TYPE_MOLDS := ["", "edge", "mid"]
+
 
 ## `overrides` = 用户在界面上选的**方案级参数**（`PLAN_m3.md` §13.3）——
 ## **只有那三个键**，见 `apply_scenario_overrides()`；其余一律由布局推。
@@ -34,6 +42,7 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	var errors := TomlWriter.validate_runconfig(cfg)
 	errors.append_array(ov_errors)
 	errors.append_array(GeneratorUtil.zone_errors(layout))
+	errors.append_array(_mold_errors(layout, plan))
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -209,16 +218,19 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	var line_count := 0
 	var line_ids: Array = []
 	var fixed_bed_count := 0
-	var fixed_form_count := 0
+	var fixed_form_plain := 0
+	var fixed_molds := {}          # mold -> 外模线该种类的模板位个数
+	var fixed_form_spec := {}      # line_id -> 声明了梁长/截面的模板位个数
 	var fixed_cure_count := 0
 	for r in layout.rails:
 		var rd0 := r as Dictionary
 		if str(rd0.get("kind", "")) != "pallet" or str(rd0.get("role", "")) != "forward":
 			continue
-		if str(rd0.get("line_id", "")) == "":
+		var lid0 := str(rd0.get("line_id", ""))
+		if lid0 == "":
 			continue
 		line_count += 1
-		line_ids.append(str(rd0.get("line_id", "")))
+		line_ids.append(lid0)
 		if str(rd0.get("line_kind", "flexible_ring")) != "external_mold_quick":
 			continue
 		var rid0 := str(rd0.get("id", ""))
@@ -227,8 +239,29 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 			if sd0.rail != rid0:
 				continue
 			if sd0.type == "bed": fixed_bed_count += 1
-			elif sd0.type == "form": fixed_form_count += 1
+			elif sd0.type == "form":
+				var fm := _station_mold(sd0)
+				if _station_length(sd0) > 0.0 or _station_section(sd0) != "":
+					fixed_form_spec[lid0] = int(fixed_form_spec.get(lid0, 0)) + 1
+				elif fm == "":
+					fixed_form_plain += 1
+				else:
+					fixed_molds[fm] = int(fixed_molds.get(fm, 0)) + 1
 			elif sd0.type == "cure": fixed_cure_count += 1
+	# 模板位按种类拆过 → 每种一个扁平资源 `form_<mold>`。
+	# 没标种类的仍走原来的全局 `form`（`form_sets`）—— 两种可以共存。
+	# 放在 `has_pallet` 外面：纯外模快拆线（没有台车线）也要有这些资源。
+	for fm0 in fixed_molds:
+		var fk := "form_" + str(fm0)
+		s.extra_resources[fk] = int(fixed_molds[fm0])
+		s.resource_labels[fk] = "外模（%s）" % str(fm0)
+		s.resource_labels_short[fk] = "外模" + str(fm0)
+	# 声明了梁长/截面的外模线：模板槽位**按线**建，避免同规格两条线共用容量。
+	for lid0 in fixed_form_spec:
+		var fk2 := "form_" + str(lid0)
+		s.extra_resources[fk2] = int(fixed_form_spec[lid0])
+		s.resource_labels[fk2] = "外模（%s）" % str(lid0)
+		s.resource_labels_short[fk2] = "外模" + str(lid0)
 	if has_pallet:
 		# 台车槽位 = 全部台座；固定台座线（外模快拆）另算，用扁平 bed
 		s.beds = pool_size + fixed_bed_count
@@ -239,8 +272,9 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 		if layout.mover_pools.has("pallet"):
 			s.resource_labels["pallet"] = "移动台座池"
 			s.resource_labels_short["pallet"] = "台车池"
-		# 模板：台车线按位 occupy（扁平 form_sets=0），外模线用扁平 form
-		s.form_sets = fixed_form_count
+		# 模板：台车线按位 occupy（扁平 form_sets=0），外模线没标种类的用扁平 form；
+		# 标了种类的走 `form_<mold>`（上面已按种类加进 extra_resources）。
+		s.form_sets = fixed_form_plain
 		# 浇筑/张拉/压浆：每线各一套，总量 = **线数**（不是台座数）
 		s.concrete_placers = maxi(line_count, 1)
 		s.tension_jacks = maxi(line_count, 1)
@@ -320,8 +354,8 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 					s.resource_labels[key] = lbl
 					s.resource_labels_short[key] = lbl
 		s.storage_capacity = 0
-		# 台车线的模板按位 occupy；外模线仍用扁平 form
-		s.form_sets = fixed_form_count
+		# 台车线的模板按位 occupy；外模线没标种类的仍用扁平 form（标了种类的走 form_<mold>）
+		s.form_sets = fixed_form_plain
 		if fixed_cure_count == 0:
 			s.extra_resources.erase("curing_shed")   # 改由各养护棚站自己承担
 			s.resource_labels.erase("curing_shed")
@@ -442,11 +476,22 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 					% [t.key, t.line])
 				continue
 			cfg.types[t.key] = t
+			# 模板位按型的 `mold` 过滤：边梁/中梁同线时，两种型各自只拿自己那种模板。
+			# 过滤后为空 = 配置错，由 `_mold_errors()` 报硬错（这里仍照常建链，好让错误一起列出来）。
+			var lctx: Dictionary = ctx.duplicate(true)
+			lctx["forms"] = _forms_for_type(ctx, t)
 			if t.kind == "external_mold_quick":
-				cfg.routes[t.key] = _build_fixed_bed_route(layout, ctx, has_jigs,
-					has_rebar, warnings)
+				# 声明了梁长/截面的线：模板槽位按**线**建（form_L01），避免两条同规格的
+				# 线共用同一个 form_<mold> 容量；只标种类的老线仍走 form_<mold>。
+				var form_key := ""
+				if bool(ctx.get("line_has_length_spec", false)):
+					form_key = "form_" + str(t.line)
+				else:
+					form_key = "form" if t.mold.strip_edges() == "" else "form_" + t.mold.strip_edges()
+				cfg.routes[t.key] = _build_fixed_bed_route(layout, lctx, has_jigs,
+					has_rebar, warnings, form_key)
 			else:
-				cfg.routes[t.key] = _build_pallet_route(layout, ctx, has_jigs,
+				cfg.routes[t.key] = _build_pallet_route(layout, lctx, has_jigs,
 					has_rebar, warnings)
 
 	# 轨道（v2：layout.tracks[] 多条）
@@ -496,6 +541,17 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var rid := str(rd.get("id", ""))
 		var zone := str(rd.get("zone", ""))
 		var forms: Array = []
+		# 模板位按种类分组：`mold -> [站点 id]`。空串 = 没标种类的通用模板位。
+		# **不从 id/名字反推** —— 模板种类只认站点自己的 `params.mold`。
+		var forms_by_mold := {}
+		# 规格（MVP）：`站点 id -> {length_m, section, mold}`；空/0 = 未指定。
+		var form_specs := {}
+		var line_len := 0.0
+		var line_sec := ""
+		var has_len_spec := false
+		var has_mold_spec := false
+		var spec_mixed := false
+		var line_molds: Array = []
 		var cures: Array = []
 		var beds: Array = []
 		var pallets: Array = []
@@ -506,7 +562,27 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 				continue
 			stations.append(sd.id)
 			match sd.type:
-				"form": forms.append(sd.id)
+				"form":
+					forms.append(sd.id)
+					var mold := _station_mold(sd)
+					if not forms_by_mold.has(mold):
+						forms_by_mold[mold] = []
+					(forms_by_mold[mold] as Array).append(sd.id)
+					var fl := _station_length(sd)
+					var fs := _station_section(sd)
+					form_specs[sd.id] = {"length_m": fl, "section": fs, "mold": mold}
+					if fl > 0.0 or fs != "":
+						if not has_len_spec:
+							has_len_spec = true
+							line_len = fl
+							line_sec = fs
+						elif not is_equal_approx(fl, line_len) or fs != line_sec:
+							spec_mixed = true
+					if mold != "":
+						has_mold_spec = true
+					for accepted in _accepted_type_molds(mold):
+						if not line_molds.has(accepted):
+							line_molds.append(accepted)
 				"cure": cures.append(sd.id)
 				"bed": beds.append(sd.id)
 				"pallet": pallets.append(sd.id)
@@ -522,11 +598,19 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 				trucks.append(sd.id)
 		var pp := "pallet_" + lid
 		var gp := "gantry_" + zone
+		line_molds.sort()
 		out[lid] = {
 			"line_id": lid, "zone": zone,
 			"kind": str(rd.get("line_kind", "flexible_ring")),
 			"display_name": _line_display_name(lid, rd),
-			"pallets": pallets, "forms": forms, "cures": cures, "beds": beds,
+			"pallets": pallets, "forms": forms, "forms_by_mold": forms_by_mold,
+			"form_specs": form_specs,
+			"line_length_m": line_len, "line_section": line_sec,
+			"line_has_length_spec": has_len_spec,
+			"line_has_mold_spec": has_mold_spec,
+			"line_spec_mixed": spec_mixed,
+			"line_molds": line_molds,
+			"cures": cures, "beds": beds,
 			"stations": stations, "storage": storage, "truck": trucks,
 			"pallet_pool": pp if layout.mover_pools.has(pp) else "",
 			"gantry_pool": gp if layout.mover_pools.has(gp) else "",
@@ -549,6 +633,164 @@ static func _line_display_name(lid: String, rd: Dictionary) -> String:
 	return lid
 
 
+## 站点上标的规格。**只认站点自己的显式字段**，不从 id/名字反推。
+static func _station_mold(sd: StationDef) -> String:
+	return str(sd.params.get("mold", "")).strip_edges()
+
+
+static func _station_length(sd: StationDef) -> float:
+	return float(sd.params.get("length_m", 0.0))
+
+
+static func _station_section(sd: StationDef) -> String:
+	return str(sd.params.get("section", "")).strip_edges()
+
+
+## 模板位能力 → 它能接受的**梁型 mold 值**（空 = 不区分）。
+## 空模板位只接受"不区分"的型；both 接受不区分/边/中。
+static func _accepted_type_molds(form_mold: String) -> Array:
+	match form_mold:
+		"": return [""]
+		"edge": return ["edge"]
+		"mid": return ["mid"]
+		"both": return ["", "edge", "mid"]
+		_: return []
+
+
+## 某条线里属于这个模板种类的模板位。空种类 = 没标种类的通用位。
+##
+## **空种类不等于"全部"**：线一旦按种类拆过，没写种类的型只能拿通用位 ——
+## 拿不到就是配置错（见 `_mold_errors`），不许静默混用别人的模板。
+static func _forms_for_mold(ctx: Dictionary, mold: String) -> Array:
+	var m := mold.strip_edges()
+	var by: Dictionary = ctx.get("forms_by_mold", {})
+	if not by.is_empty():
+		return (by.get(m, []) as Array).duplicate()
+	# 兼容没有 `forms_by_mold` 的旧 ctx：只有 m==""（全部是通用位）才给全部
+	if m == "":
+		return (ctx.get("forms", []) as Array).duplicate()
+	return []
+
+
+## 规格匹配（MVP）：长度/截面精确相等，边/中按模板能力集合匹配。
+## 型没写长度/截面时不在这里过滤 —— 那是 `_mold_errors` 的硬错，不静默放过。
+static func _forms_for_type(ctx: Dictionary, t: BeamTypeDef) -> Array:
+	var specs: Dictionary = ctx.get("form_specs", {})
+	if specs.is_empty():
+		return _forms_for_mold(ctx, t.mold)
+	var out: Array = []
+	for sid in (ctx.get("forms", []) as Array):
+		var fs: Dictionary = specs.get(sid, {})
+		if not _accepted_type_molds(str(fs.get("mold", ""))).has(t.mold):
+			continue
+		if t.length_m > 0.0:
+			if not is_equal_approx(float(fs.get("length_m", 0.0)), t.length_m):
+				continue
+		if t.section != "":
+			if str(fs.get("section", "")) != t.section:
+				continue
+		out.append(sid)
+	return out
+
+
+## 规格/模板种类的**硬错**（不是告警）：找不到兼容模板位时，生成器不许退回
+## "用所有模板" —— 那会把 40m 梁塞进 30m 模板、把边梁塞进中梁模板，而且跑得通、
+## 报表照出，正是最坏的一种静默出错。
+static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringArray:
+	var errs := PackedStringArray()
+	if plan == null:
+		return errs
+	var ctxs := line_contexts(layout)
+
+	# ① 站点自己的字段合法
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "form":
+			continue
+		var fl := _station_length(sd)
+		var fs := _station_section(sd)
+		var sm := _station_mold(sd)
+		if fl < 0.0:
+			errs.append("站点 %s：梁长不能为负（%.1f）" % [sd.id, fl])
+		if not SPEC_SECTIONS.has(fs):
+			errs.append("站点 %s：截面 %s 只能用 box / t / double_t（或留空）"
+				% [sd.id, fs])
+		if not SPEC_FORM_MOLDS.has(sm):
+			errs.append("站点 %s：边/中能力 %s 只能用 edge / mid / both（或留空）"
+				% [sd.id, sm])
+
+	# ② 一条线只能一种梁长/截面（MVP 不做换型）
+	for lid in ctxs:
+		var ctx: Dictionary = ctxs[lid]
+		if not bool(ctx.get("line_spec_mixed", false)):
+			continue
+		var parts: PackedStringArray = []
+		var specs: Dictionary = ctx.get("form_specs", {})
+		for sid in (ctx.get("forms", []) as Array):
+			var fs: Dictionary = specs.get(sid, {})
+			parts.append("%s(%.1fm/%s)" % [str(sid),
+				float(fs.get("length_m", 0.0)), str(fs.get("section", ""))])
+		errs.append("产线 %s：模板位的梁长/截面不一致 %s —— MVP 一条线只能一种规格（换型未建模）"
+			% [str(lid), ", ".join(parts)])
+
+	# ③ 型与线/模板位必须精确匹配
+	for t0 in plan.types:
+		var t := t0 as BeamTypeDef
+		if t == null:
+			continue
+		var lm := t.length_m
+		var sec := t.section
+		var tm := t.mold.strip_edges()
+		if lm < 0.0:
+			errs.append("梁型 %s：length_m 不能为负（%.1f）" % [t.key, lm])
+			continue
+		if not SPEC_SECTIONS.has(sec):
+			errs.append("梁型 %s：section=%s 只能用 box / t / double_t（或留空）"
+				% [t.key, sec])
+			continue
+		if not SPEC_TYPE_MOLDS.has(tm):
+			errs.append("梁型 %s：mold=%s 只能用 edge / mid（或留空）"
+				% [t.key, tm])
+			continue
+		var ctx: Dictionary = ctxs.get(t.line, {})
+		if ctx.is_empty():
+			continue   # 产线不存在已有告警，这里不重复
+		var spec_ok := true
+		if bool(ctx.get("line_has_length_spec", false)):
+			var line_len := float(ctx.get("line_length_m", 0.0))
+			var line_sec := str(ctx.get("line_section", ""))
+			if lm <= 0.0:
+				errs.append("梁型 %s（产线 %s）：该线模板已声明梁长/截面，但这个型没写 length_m"
+					% [t.key, t.line])
+				spec_ok = false
+			elif not is_equal_approx(lm, line_len):
+				errs.append("梁型 %s（产线 %s）：梁长 %.1fm 与模板位 %.1fm 不一致"
+					% [t.key, t.line, lm, line_len])
+				spec_ok = false
+			if sec == "":
+				errs.append("梁型 %s（产线 %s）：该线模板已声明截面，但这个型没写 section"
+					% [t.key, t.line])
+				spec_ok = false
+			elif sec != line_sec:
+				errs.append("梁型 %s（产线 %s）：截面 %s 与模板位 %s 不一致"
+					% [t.key, t.line, sec, line_sec])
+				spec_ok = false
+		elif lm > 0.0 or sec != "":
+			errs.append("梁型 %s（产线 %s）：写了梁长/截面，但该线模板位没声明规格"
+				% [t.key, t.line])
+			spec_ok = false
+		if not spec_ok:
+			continue
+		if _forms_for_type(ctx, t).is_empty():
+			if tm == "":
+				errs.append("梁型 %s（产线 %s）：该线模板位已按种类拆分，但这个型没写 mold —— 没有通用模板位可用"
+					% [t.key, t.line])
+			else:
+				errs.append("梁型 %s（产线 %s）：找不到 mold=%s 的模板位"
+					% [t.key, t.line, tm])
+	return errs
+
+
 static func _line_def_from_ctx(ctx: Dictionary) -> LineDef:
 	var l := LineDef.new()
 	l.line_id = str(ctx.get("line_id", ""))
@@ -557,6 +799,12 @@ static func _line_def_from_ctx(ctx: Dictionary) -> LineDef:
 	l.display_name = str(ctx.get("display_name", ""))
 	l.pallets = (ctx.get("pallets", []) as Array).size()
 	l.template = str(ctx.get("template", ""))
+	# 线完全没声明规格（老布局）→ 不写这几个键，保持旧 TOML 原样。
+	if bool(ctx.get("line_has_length_spec", false)) or bool(ctx.get("line_has_mold_spec", false)):
+		l.length_m = float(ctx.get("line_length_m", 0.0))
+		l.section = str(ctx.get("line_section", ""))
+		l.molds.assign(ctx.get("line_molds", []))
+		l.form_specs = (ctx.get("form_specs", {}) as Dictionary).duplicate(true)
 	l.pallet_pool = str(ctx.get("pallet_pool", ""))
 	l.gantry_pool = str(ctx.get("gantry_pool", ""))
 	l.stations.assign(ctx.get("stations", []))
@@ -683,7 +931,7 @@ static func _build_legacy_pallet_route(layout: YardLayout, has_jigs: bool, has_r
 ## （curing_shed 是 extras 但只在本线工序里单独持有，锁序天然递增），
 ## 台座数/模板数/养护位数由 `_build_scenario` 按工位总数给。
 static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jigs: bool,
-		has_rebar: bool, warnings: Array) -> Array:
+		has_rebar: bool, warnings: Array, form_key: String = "") -> Array:
 	var steps: Array = []
 	var bed_ids: Array = ctx.get("beds", []) as Array
 	var form_ids: Array = ctx.get("forms", []) as Array
@@ -693,10 +941,16 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	var jig_key := str(ctx.get("jig_key", "jig"))
 	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
 	var line_id := str(ctx.get("line_id", "?"))
+	# 外模快拆线用的是**扁平容量**，不是工位占用：
+	#   · 老线（只标 mold）→ form / form_<mold>；
+	#   · 声明了梁长/截面的线 → form_<line_id>（每条线独立，不跨线共用）。
+	var fk := form_key.strip_edges()
+	if fk == "":
+		fk = "form"
 	if bed_ids.is_empty():
 		warnings.append("产线 %s（外模快拆）缺制梁台座" % line_id)
 	if form_ids.is_empty():
-		warnings.append("产线 %s（外模快拆）缺模板" % line_id)
+		warnings.append("产线 %s（外模快拆）缺模板（资源 %s）" % [line_id, fk])
 	if gantry_pool == "":
 		warnings.append("产线 %s（外模快拆）缺 gantry_<zone> 池：无法移梁" % line_id)
 
@@ -721,16 +975,16 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	# `wait_free` 只探测不占用，锁序不受影响。
 	var wf := RouteStep.new()
 	wf.name = "wait_form_free"
-	wf.wait_free = "form"
+	wf.wait_free = fk
 	steps.append(wf)
 	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
-	steps.append(_acquire_hold_step("formwork", ["form"], ["form"]))
+	steps.append(_acquire_hold_step("formwork", [fk], [fk]))
 	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
 	var strip := RouteStep.new()
 	strip.name = "strip"
 	strip.process_time = [6.0, 7.0, 8.0]
-	strip.release.assign(["form"])
+	strip.release.assign([fk])
 	steps.append(strip)
 
 	# 3) 养护（扁平 curing_shed）→ 张拉 → 压浆

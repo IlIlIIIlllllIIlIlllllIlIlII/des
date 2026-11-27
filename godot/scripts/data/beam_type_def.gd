@@ -9,6 +9,19 @@ var label: String = ""
 var line: String = ""
 var zone: String = ""
 var kind: String = "flexible_ring"
+## 梁长（米）。0 = 未指定（老计划）。与布局里模板位的 `params.length_m`
+## **精确相等**才算可产 —— 40m 型不能用 30m 模板，反之亦然。
+var length_m: float = 0.0
+## 截面：box（箱梁）/ t（T梁）/ double_t（双T）。空 = 未指定。
+var section: String = ""
+## 边/中要求：空（不区分）/ edge / mid。
+## 模板位的能力见 `params.mold`：空 / edge / mid / both。
+## 匹配规则：型 edge/mid 只能用同名或 both 的模板位；型空只能用空或 both。
+##
+## **只影响生成**：它让 `ConfigFallback` 在 pallet 线把 `to=[...]` 缩到兼容的
+## 模板位、在 external_mold_quick 线改用对应的 `form_*` 容量资源。
+## 会写进 `demand.toml`，供后端归属校验用。
+var mold: String = ""
 var qty: int = 0
 var qty_raw: float = 0.0
 var rate_per_month: float = 0.0
@@ -31,6 +44,12 @@ func to_dict() -> Dictionary:
 	}
 	if due_h >= 0.0:
 		d["due_h"] = due_h
+	if length_m > 0.0:
+		d["length_m"] = length_m
+	if section != "":
+		d["section"] = section
+	if mold != "":
+		d["mold"] = mold
 	return d
 
 
@@ -52,4 +71,7 @@ static func from_dict(d: Dictionary) -> BeamTypeDef:
 	t.route_template = str(d.get("route_template", t.kind))
 	t.template = str(d.get("template", ""))
 	t.source = str(d.get("source", ""))
+	t.length_m = float(d.get("length_m", 0.0))
+	t.section = str(d.get("section", "")).strip_edges()
+	t.mold = str(d.get("mold", "")).strip_edges()
 	return t

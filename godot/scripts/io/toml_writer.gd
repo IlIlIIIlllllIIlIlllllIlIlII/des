@@ -193,11 +193,27 @@ static func _lines_lines(lines: Dictionary) -> Array:
 		L.append("display_name = %s" % repr_str(ln.display_name))
 		L.append("pallets = %d" % ln.pallets)
 		L.append("template = %s" % repr_str(ln.template))
+		if ln.length_m > 0.0:
+			L.append("length_m = %s" % repr_float(ln.length_m))
+		if ln.section != "":
+			L.append("section = %s" % repr_str(ln.section))
+		if not ln.molds.is_empty():
+			L.append("molds = %s" % repr_list(ln.molds))
 		L.append("pallet_pool = %s" % repr_str(ln.pallet_pool))
 		L.append("gantry_pool = %s" % repr_str(ln.gantry_pool))
 		L.append("stations = %s" % repr_list(ln.stations))
 		L.append("storage = %s" % repr_list(ln.storage))
 		L.append("truck = %s" % repr_list(ln.truck))
+		for sid in ln.form_specs:
+			var sp: Dictionary = ln.form_specs[sid]
+			L.append("")
+			L.append("[lines.%s.form_specs.%s]" % [str(lid), str(sid)])
+			if float(sp.get("length_m", 0.0)) > 0.0:
+				L.append("length_m = %s" % repr_float(float(sp["length_m"])))
+			if str(sp.get("section", "")) != "":
+				L.append("section = %s" % repr_str(str(sp["section"])))
+			if str(sp.get("mold", "")) != "":
+				L.append("mold = %s" % repr_str(str(sp["mold"])))
 		L.append("")
 	return L
 
@@ -218,6 +234,12 @@ static func _beam_types_lines(types: Array) -> Array:
 		L.append("line = %s" % repr_str(t.line))
 		L.append("zone = %s" % repr_str(t.zone))
 		L.append("kind = %s" % repr_str(t.kind))
+		if t.length_m > 0.0:
+			L.append("length_m = %s" % repr_float(t.length_m))
+		if t.section != "":
+			L.append("section = %s" % repr_str(t.section))
+		if t.mold != "":
+			L.append("mold = %s" % repr_str(t.mold))
 		L.append("qty = %d" % t.qty)
 		L.append("qty_raw = %s" % repr_float(t.qty_raw))
 		L.append("rate_per_month = %s" % repr_float(t.rate_per_month))

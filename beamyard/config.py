@@ -282,6 +282,15 @@ class LineDef:
     display_name: str = ""
     pallets: int = 0
     template: str = ""
+    # 本线规格（MVP 不换型）：0/空 = 未声明（老配置）。
+    length_m: float = 0.0
+    section: str = ""
+    # 本线能接受的梁型 mold 值（"" / edge / mid）；空元组 = 未声明。
+    molds: tuple[str, ...] = ()
+    # 每个模板工位的规格：{工位 id: {length_m, section, mold}}。
+    # 空 = 老配置（不做逐工位校验）；生成器按它把型绑到兼容模板位，
+    # 后端归属校验用它拦住手改/AI 链把梁塞进不匹配的模板位。
+    form_specs: dict[str, dict] = field(default_factory=dict)
     pallet_pool: str = ""     # 本线台座池，如 pallet_L08
     gantry_pool: str = ""     # 本区龙门吊池，如 gantry_Z2
     stations: tuple[str, ...] = ()
@@ -309,6 +318,12 @@ class BeamTypeDef:
     line: str = ""
     zone: str = ""
     kind: str = "flexible_ring"
+    # 规格（可选）。**调度不读它** —— 它是生成期与归属校验信息：
+    # 40m 型只能用 40m 模板位；边/中型只能用 edge/both 模板位。
+    # 字段与 `beam_type_def.gd` 一一对应（tests/test_frontend_field_parity.py 有牙）。
+    length_m: float = 0.0
+    section: str = ""        # box | t | double_t（空 = 未指定）
+    mold: str = ""           # "" | edge | mid（空 = 不区分）
     qty: int = 0
     qty_raw: float = 0.0
     rate_per_month: float = 0.0
@@ -396,18 +411,33 @@ class ScenarioParams:
         return replace(self, **kwargs)
 
     def build_resource_capacities(self) -> dict[str, int]:
-        """由容量字段映射为资源注册表；键的迭代顺序 = 全局锁序。"""
+        """由容量字段映射为资源注册表；键的迭代顺序 = 全局锁序。
+
+        `form_<mold>`（模板种类资源）必须与内置 `form` **同锁序段**：
+        路线是「先装模 → 再浇筑」，若它们被追加到自定义资源末尾（锁序 9），
+        就变成"持高锁序资源去申请低锁序资源"（concrete_placer=4）——
+        引擎会按真死锁风险直接拒绝（`_check_route_acyclic`）。
+        """
         caps = {
             "rebar_station": self.rebar_stations,
             "bed": self.beds,
             "form": self.form_sets,
+        }
+        # 模板种类资源紧跟 form —— 它们和 form 是同一类"模板位"。
+        for k in self.extra_resources:
+            if str(k).startswith("form_"):
+                caps[str(k)] = int(self.extra_resources[k])
+        caps.update({
             "concrete_placer": self.concrete_placers,
             "tension_jack": self.tension_jacks,
             "grout_machine": self.grout_machines,
             "gantry": self.gantry_cranes,
             "storage": self.storage_capacity,
-        }
-        caps.update(self.extra_resources)  # 自定义资源（可覆盖内置数量）
+        })
+        # 其余自定义资源（可覆盖内置数量；同名键保持原位置）
+        for k, v in self.extra_resources.items():
+            if not str(k).startswith("form_"):
+                caps[str(k)] = v
         return {k: v for k, v in caps.items()}
 
 
@@ -817,6 +847,11 @@ def _parse_lines(raw: dict) -> dict[str, LineDef]:
             display_name=str(d.get("display_name", "")),
             pallets=int(d.get("pallets", 0)),
             template=str(d.get("template", "")),
+            length_m=float(d.get("length_m", 0.0)),
+            section=str(d.get("section", "")).strip(),
+            molds=tuple(str(x) for x in (d.get("molds") or ())),
+            form_specs={str(k): dict(v) for k, v in (d.get("form_specs") or {}).items()
+                        if isinstance(v, dict)},
             pallet_pool=str(d.get("pallet_pool", "")),
             gantry_pool=str(d.get("gantry_pool", "")),
             stations=tuple(str(x) for x in (d.get("stations") or [])),
@@ -847,6 +882,9 @@ def _parse_beam_types(raw: dict) -> dict[str, BeamTypeDef]:
             line=str(d.get("line", "")),
             zone=str(d.get("zone", "")),
             kind=str(d.get("kind", "flexible_ring")),
+            length_m=float(d.get("length_m", 0.0)),
+            section=str(d.get("section", "")).strip(),
+            mold=str(d.get("mold", "")).strip(),
             qty=int(d.get("qty", 0)),
             qty_raw=float(d.get("qty_raw", d.get("qty", 0))),
             rate_per_month=float(d.get("rate_per_month", 0.0)),
@@ -1181,11 +1219,28 @@ def _build_lines_lines(lines) -> list[str]:
     for lid, ln in lines.items():
         L += [f"[lines.{lid}]", f"zone = {ln.zone!r}", f"kind = {ln.kind!r}",
               f"display_name = {ln.display_name!r}", f"pallets = {ln.pallets}",
-              f"template = {ln.template!r}", f"pallet_pool = {ln.pallet_pool!r}",
+              f"template = {ln.template!r}"]
+        if ln.length_m > 0.0:
+            L.append(f"length_m = {ln.length_m!r}")
+        if ln.section:
+            L.append(f"section = {ln.section!r}")
+        if ln.molds:
+            L.append(f"molds = {list(ln.molds)!r}")
+        L += [f"pallet_pool = {ln.pallet_pool!r}",
               f"gantry_pool = {ln.gantry_pool!r}",
               f"stations = {list(ln.stations)!r}",
               f"storage = {list(ln.storage)!r}",
-              f"truck = {list(ln.truck)!r}", ""]
+              f"truck = {list(ln.truck)!r}"]
+        for sid, sp in ln.form_specs.items():
+            L.append("")
+            L.append(f"[lines.{lid}.form_specs.{sid}]")
+            if float(sp.get("length_m", 0.0)) > 0.0:
+                L.append(f"length_m = {float(sp['length_m'])!r}")
+            if str(sp.get("section", "")):
+                L.append(f"section = {str(sp['section'])!r}")
+            if str(sp.get("mold", "")):
+                L.append(f"mold = {str(sp['mold'])!r}")
+        L.append("")
     return L
 
 
@@ -1196,8 +1251,14 @@ def _build_beam_types_lines(types) -> list[str]:
     L = ["", "# ---- 梁型/生产阶段（每段一条，key 对应 [[routes.key]]） ----"]
     for t in types.values():
         L += ["", "[[beam_types]]", f"key = {t.key!r}", f"label = {t.label!r}",
-              f"line = {t.line!r}", f"zone = {t.zone!r}", f"kind = {t.kind!r}",
-              f"qty = {t.qty}", f"qty_raw = {t.qty_raw!r}",
+              f"line = {t.line!r}", f"zone = {t.zone!r}", f"kind = {t.kind!r}"]
+        if t.length_m > 0.0:
+            L.append(f"length_m = {t.length_m!r}")
+        if t.section:
+            L.append(f"section = {t.section!r}")
+        if t.mold:
+            L.append(f"mold = {t.mold!r}")
+        L += [f"qty = {t.qty}", f"qty_raw = {t.qty_raw!r}",
               f"rate_per_month = {t.rate_per_month!r}",
               f"months = {t.months!r}", f"start_month = {t.start_month!r}",
               f"release_time_h = {t.release_time_h!r}"]
