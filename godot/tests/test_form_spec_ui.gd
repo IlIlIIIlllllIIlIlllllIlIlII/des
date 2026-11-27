@@ -78,6 +78,47 @@ func _check(editor: Node) -> void:
 	_expect(not sd.params.has("section"), "未设置截面应擦掉键")
 	_expect(not sd.params.has("mold"), "不区分应擦掉键")
 
+	# 胎架：同样按梁长/截面区分
+	var jg := StationDef.new()
+	jg.id = "jg1"
+	jg.type = "jigs"
+	jg.label = "1#胎架"
+	jg.rail = "railA"
+	jg.offset_m = 10.0
+	jg.plan_w_m = 10.0
+	jg.plan_d_m = 4.0
+	l.stations.append(jg)
+	editor.call("_set_selection", [jg], [])
+	editor.call("_rebuild_inspector")
+	await process_frame
+
+	var jlen := box.find_child("JigLength", true, false) as SpinBox
+	var jsec := box.find_child("JigSection", true, false) as OptionButton
+	var jpart := box.find_child("JigPart", true, false) as OptionButton
+	_expect(jlen != null, "胎架缺「可绑扎梁长」输入框")
+	_expect(jsec != null, "胎架缺「截面」下拉")
+	_expect(jpart != null, "胎架缺「部位」下拉")
+	if jlen == null or jsec == null or jpart == null:
+		return
+	jlen.value = 30.0
+	jlen.value_changed.emit(30.0)
+	jsec.select(2)          # T梁
+	jsec.item_selected.emit(2)
+	jpart.select(1)         # 顶板
+	jpart.item_selected.emit(1)
+	await process_frame
+	_expect(is_equal_approx(float(jg.params.get("length_m", 0.0)), 30.0),
+		"胎架梁长没写进 params")
+	_expect(str(jg.params.get("section", "")) == "t", "胎架截面没写进 params")
+	_expect(str(jg.params.get("part", "")) == "top", "胎架部位没写进 params")
+
+	# 底板：同一个站型，只换部位属性
+	jpart.select(2)
+	jpart.item_selected.emit(2)
+	await process_frame
+	_expect(str(jg.params.get("part", "")) == "bottom", "胎架部位应能改成底板")
+	_expect(jg.type == "jigs", "顶/底板仍应是同一个 jigs 站型")
+
 
 func _expect(cond: bool, msg: String) -> void:
 	if not cond:

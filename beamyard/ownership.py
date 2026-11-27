@@ -46,7 +46,7 @@ def _move_nodes(move: dict) -> list[str]:
 
 def _line_of_key(key: str, line_ids: set[str]) -> str:
     """`jig_L08` / `rebar_crew_L08` → L08；不是这类键返回 ""。"""
-    for prefix in ("jig_", "rebar_crew_"):
+    for prefix in ("top_jig_", "bottom_jig_", "jig_", "rebar_crew_"):
         if key.startswith(prefix):
             rest = key[len(prefix):]
             if rest in line_ids:
@@ -113,7 +113,7 @@ def _check_route(cfg: RunConfig, key: str, ln: LineDef, all_st: set[str],
             if owner and owner != ln.line_id:
                 errs.append(
                     f"梁型 {key}.{step.name}: 用了产线 {owner} 的资源 {ks!r}")
-            if ks in ("jig", "rebar_crew") and cfg.beam_types:
+            if ks in ("jig", "rebar_crew", "top_jig", "bottom_jig") and cfg.beam_types:
                 errs.append(
                     f"梁型 {key}.{step.name}: 多线模式不能用全局 {ks!r}，"
                     f"应使用 {ks}_{ln.line_id}")

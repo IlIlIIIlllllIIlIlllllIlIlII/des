@@ -187,12 +187,15 @@ static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 			lines.append("  允许台座池=%s  允许龙门吊池=%s" % [
 				str(ctx.get("pallet_pool", "")), str(ctx.get("gantry_pool", ""))])
 			lines.append("  允许工位=%s" % str(ctx.get("stations", [])))
+			lines.append("  允许胎架=%s" % str(ctx.get("jig_keys", [])))
 			lines.append("  允许模板位=%s" % str(ConfigFallback._forms_for_type(ctx, t)))
 			lines.append("  允许存梁位=%s  装车台=%s" % [
 				str(ctx.get("storage", [])), str(ctx.get("truck", []))])
 		lines.append("**每型一条链，链里的 move 只能引用上面这一型允许的池与模板位；"
 			+ "引用别的线的池/工位、或写成全局 pallet/gantry1，会被后端归属校验拒收。"
-			+ "模板位必须与梁型的梁长/截面/边中完全匹配，找不到兼容模板位会被生成器拒收。**")
+			+ "模板位必须与梁型的梁长/截面/边中完全匹配；胎架只能用本型允许的 per-line 键"
+			+ "（jig_/top_jig_/bottom_jig_<line>），不能用全局 jig/top_jig/bottom_jig。"
+			+ "找不到兼容模板位会被生成器拒收。**")
 	lines.append("只能使用以上数值；不得增加、删除或变更任何一项。")
 	return "\n".join(lines)
 
@@ -209,6 +212,12 @@ static func _resource_tip(key: String, is_site: bool) -> String:
 		return "工位：用 `occupy` 占住本线的这一个，**链里必须有步骤占用它**"
 	if key.begins_with("xfer_car_"):
 		return "端头换向设备（台车换线时占用）：**链里必须有步骤占用它**，否则它全程闲着"
+	if key.begins_with("top_jig_"):
+		return "顶板胎架（本线）：钢筋骨架在它上面绑扎"
+	if key.begins_with("bottom_jig_"):
+		return "底板胎架（本线）：底腹板骨架在它上面绑扎"
+	if key.begins_with("jig_"):
+		return "通用胎架（本线）：钢筋骨架在它上面绑扎"
 	match key:
 		"concrete_placer":
 			return "混凝土布料机：**浇筑那一步占用它**"

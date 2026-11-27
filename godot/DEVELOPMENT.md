@@ -198,7 +198,7 @@ Godot 默认字体无 CJK 字形。主题 `themes/app_theme.tres` 用 **SystemFo
 | `bed` | `beds` | 制梁台座数（常为瓶颈） |
 | `storage` | `storage_capacity` | 存梁台位数（**按位建模**时改用各站自己的 `resources.<站id>`，此键置 0） |
 | `rebar` | `rebar_stations` | 钢筋加工区工位（另生成 `resources.rebar_crew`） |
-| `jigs` | `resources.jig` | 胎架（一个站 = 一个胎架；不再按 capacity 拆顶板/底腹板） |
+| `jigs` | `resources.jig`（单线）/ `jig_<line>`（多线） | 胎架；`params.part=top/bottom` 时改出 `top_jig_<line>` / `bottom_jig_<line>`；同一线不能与通用胎架混用 |
 | `curing` | `resources.curing_shed` | 蒸汽养护棚（**按位建模**时改用各站自己的 `resources.<站id>`） |
 | `equipment` | `form_sets` / `concrete_placers` / `tension_jacks` / `grout_machines` | 一组独立 SpinBox 设值 |
 | `mover` | `gantry_cranes`（=0）且写 `[movers.X]` | 有龙门吊时走显式 mover；`gantry_cranes` 池置 0 |

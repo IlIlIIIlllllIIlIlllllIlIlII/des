@@ -39,7 +39,11 @@ extends Control
 # 说明：制梁台座由"移动台座"承担（梁在移动台座上制梁），不再单列，避免重复。
 const TEMPLATES := [
 	{"type": "form", "label": "模板"},
+	# 三种胎架**共用同一个站型** `jigs`，只是预置 `params.part`；
+	# 模型里永远只有一种胎架，顶/底板是属性（和截面一样）。
 	{"type": "jigs", "label": "胎架"},
+	{"type": "jigs", "label": "顶板胎架", "params": {"part": "top"}},
+	{"type": "jigs", "label": "底板胎架", "params": {"part": "bottom"}},
 	{"type": "rebar", "label": "钢筋加工"},
 	{"type": "cure", "label": "养护棚"},
 	{"type": "storage", "label": "存梁台座"},
@@ -1201,21 +1205,22 @@ func _make_template_button(t: Dictionary) -> Button:
 	var b := Button.new()
 	b.text = str(t["label"])
 	b.custom_minimum_size = Vector2(0, 34)
-	b.gui_input.connect(_on_template_gui_input.bind(t["type"]))
+	# **绑整条模板，不绑 type**：三种胎架同 type、不同预置 params。
+	b.gui_input.connect(_on_template_gui_input.bind(t))
 	return b
 
 
-func _on_template_gui_input(event: InputEvent, type_name: String) -> void:
+func _on_template_gui_input(event: InputEvent, t: Dictionary) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
 		if mb.double_click:
 			# 双击兜底：加到画布中上部
-			_place_template(_find_template(type_name), _screen_to_world(_canvas_rect.global_position + _canvas_rect.size * 0.4))
+			_place_template(t, _screen_to_world(_canvas_rect.global_position + _canvas_rect.size * 0.4))
 			return
 		if mb.pressed:
-			_template_drag = _find_template(type_name)
+			_template_drag = t
 			if _ghost != null:
 				_ghost.visible = true
 				_ghost.position = _mouse_world
@@ -1233,13 +1238,6 @@ func _on_template_gui_input(event: InputEvent, type_name: String) -> void:
 				_ghost_snap_active = false
 				if _ghost != null:
 					_ghost.visible = false
-
-
-func _find_template(type_name: String) -> Dictionary:
-	for t in TEMPLATES:
-		if str(t["type"]) == type_name:
-			return t
-	return {}
 
 
 ## 各资源的默认平面尺寸（宽×深，米）
@@ -1329,6 +1327,12 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 		sd.params["speed_mps"] = 1.0
 	if sd.type == "equipment":
 		sd.params = {"form_sets": 2, "concrete_placers": 1, "tension_jacks": 1, "grout_machines": 1}
+	# 模板面板的预置参数（如胎架的 `part=top/bottom`）。放在 type 默认值之后，
+	# 让快捷入口的意图压过默认值。
+	var preset: Variant = t.get("params", {})
+	if preset is Dictionary:
+		for k in (preset as Dictionary):
+			sd.params[str(k)] = (preset as Dictionary)[k]
 	# 吸附判定（模板/养护棚/移动台座→台车轨；龙门吊→龙门吊轨）；不吸附资源自动移出轨
 	# 放置点先吸附网格顶点，再判定挂轨/推出
 	var sp := _snap_point(world_pos)
@@ -2953,6 +2957,67 @@ func _rebuild_inspector() -> void:
 		mh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 		mh.add_theme_color_override("font_color", UiStyle.MUTED)
 		_inspector_box.add_child(mh)
+
+	# 胎架也由截面决定：箱梁/T梁/双T 的胎架不能混用。
+	# MVP 里胎架只区分梁长/截面；同一线的胎架必须与本线模板一致。
+	if sd.type == "jigs":
+		var part_values := ["", "top", "bottom"]
+		var part_names := ["通用", "顶板", "底板"]
+		var part_opt := OptionButton.new()
+		part_opt.name = "JigPart"
+		for n in part_names:
+			part_opt.add_item(n)
+		part_opt.selected = maxi(0, part_values.find(str(sd.params.get("part", ""))))
+		part_opt.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(part_values[clampi(idx, 0, part_values.size() - 1)])
+			if v == "":
+				sd.params.erase("part")
+			else:
+				sd.params["part"] = v
+			_redraw_selected())
+		_inspector_box.add_child(_label("部位"))
+		_inspector_box.add_child(part_opt)
+
+		var jlen := SpinBox.new()
+		jlen.name = "JigLength"
+		jlen.min_value = 0.0
+		jlen.max_value = 200.0
+		jlen.step = 1.0
+		jlen.value = float(sd.params.get("length_m", 0.0))
+		jlen.tooltip_text = "这套胎架能绑扎的梁长（米）；0 = 未设置"
+		jlen.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可绑扎梁长（米，0 = 未设置）"))
+		_inspector_box.add_child(jlen)
+
+		var jsec_values := ["", "box", "t", "double_t"]
+		var jsec_names := ["未设置", "箱梁", "T梁", "双T梁"]
+		var jsec := OptionButton.new()
+		jsec.name = "JigSection"
+		for n in jsec_names:
+			jsec.add_item(n)
+		jsec.selected = maxi(0, jsec_values.find(str(sd.params.get("section", ""))))
+		jsec.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(jsec_values[clampi(idx, 0, jsec_values.size() - 1)])
+			if v == "":
+				sd.params.erase("section")
+			else:
+				sd.params["section"] = v
+			_redraw_selected())
+		_inspector_box.add_child(_label("截面"))
+		_inspector_box.add_child(jsec)
+
+		var jh := Label.new()
+		jh.text = "胎架按部位和截面区分：通用 / 顶板 / 底板不能与通用胎架混用；箱梁/T梁/双T 不能混用。同一线胎架的梁长/截面必须与本线模板一致。"
+		jh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(jh)
+		jh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		jh.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(jh)
 
 	var del := Button.new()
 	del.text = "删除该站点"

@@ -72,6 +72,8 @@ def _resource_meta(cfg: RunConfig) -> dict:
         put(ln.pallet_pool, lid, ln.zone, "pallet_pool")
         put(ln.gantry_pool, lid, ln.zone, "gantry_pool")
         put(f"jig_{lid}", lid, ln.zone, "jig")
+        put(f"top_jig_{lid}", lid, ln.zone, "jig")
+        put(f"bottom_jig_{lid}", lid, ln.zone, "jig")
         put(f"rebar_crew_{lid}", lid, ln.zone, "rebar_crew")
         for s in ln.stations:
             put(s, lid, ln.zone, "station")

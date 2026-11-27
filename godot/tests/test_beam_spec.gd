@@ -23,6 +23,8 @@ func _initialize() -> void:
 	_test_fixed_bed_line_resource()
 	_test_length_and_section_errors()
 	_test_line_mixed_spec_error()
+	_test_jig_spec()
+	_test_split_jigs()
 	_test_legacy_unchanged()
 	if _fails.is_empty():
 		printerr("SPEC OK")
@@ -115,6 +117,7 @@ func _test_pallet_split() -> void:
 	var l := _load_layout()
 	_tag(l, "f01", 40.0, "box", "edge")
 	_tag(l, "f01b", 40.0, "box", "mid")
+	_tag(l, "jgil01", 40.0, "box", "")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("E40_L01", "40米边梁", "L01", "Z1", "flexible_ring", 40.0, "box", "edge"),
@@ -133,6 +136,7 @@ func _test_both() -> void:
 	var l := _load_layout()
 	_tag(l, "f01", 40.0, "box", "both")
 	_tag(l, "f01b", 40.0, "box", "both")
+	_tag(l, "jgil01", 40.0, "box", "")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("E40_L01", "40米边梁", "L01", "Z1", "flexible_ring", 40.0, "box", "edge"),
@@ -150,6 +154,7 @@ func _test_both() -> void:
 func _test_fixed_bed_line_resource() -> void:
 	var l := _load_layout()
 	_tag(l, "f11", 30.0, "t", "both")
+	_tag(l, "jgil11", 30.0, "t", "")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("T30M_L11", "30米T中梁", "L11", "Z3", "external_mold_quick", 30.0, "t", "mid"),
@@ -169,6 +174,7 @@ func _test_length_and_section_errors() -> void:
 	var l := _load_layout()
 	_tag(l, "f01", 40.0, "box", "mid")
 	_tag(l, "f01b", 40.0, "box", "mid")
+	_tag(l, "jgil01", 40.0, "box", "")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("L30_L01", "30米箱梁", "L01", "Z1", "flexible_ring", 30.0, "box", "mid"),
@@ -185,12 +191,148 @@ func _test_line_mixed_spec_error() -> void:
 	var l := _load_layout()
 	_tag(l, "f01", 40.0, "box", "mid")
 	_tag(l, "f01b", 30.0, "box", "mid")
+	_tag(l, "jgil01", 40.0, "box", "")
 	GeneratorUtil.ensure_derived(l)
 	var plan := _plan([
 		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
 	])
 	var text := "\n".join(ConfigFallback._mold_errors(l, plan))
 	_ok(text.contains("产线 L01") and text.contains("不一致"), "同线不同梁长必须报硬错")
+
+
+func _test_jig_spec() -> void:
+	# 匹配：声明规格的线，胎架容量 = 画出来的胎架站数
+	var l := _load_layout()
+	_tag(l, "f01", 40.0, "box", "both")
+	_tag(l, "f01b", 40.0, "box", "both")
+	_tag(l, "jgil01", 40.0, "box", "")
+	GeneratorUtil.ensure_derived(l)
+	var plan := _plan([
+		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
+	])
+	var sc := ConfigFallback._build_scenario(l, plan, [])
+	_eq(int(sc.extra_resources.get("jig_L01", -1)), 1, "声明规格的线：胎架容量 = 站数")
+	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "规格一致的胎架不该报错")
+
+	# 不一致：模板 40/box，胎架 30/box
+	var l2 := _load_layout()
+	_tag(l2, "f01", 40.0, "box", "both")
+	_tag(l2, "f01b", 40.0, "box", "both")
+	_tag(l2, "jgil01", 30.0, "box", "")
+	GeneratorUtil.ensure_derived(l2)
+	var text := "\n".join(ConfigFallback._mold_errors(l2, plan))
+	_ok(text.contains("jgil01") and text.contains("不一致"),
+		"胎架与模板梁长/截面不一致必须硬错")
+
+	# 缺规格：模板已声明，胎架没写
+	var l3 := _load_layout()
+	_tag(l3, "f01", 40.0, "box", "both")
+	_tag(l3, "f01b", 40.0, "box", "both")
+	GeneratorUtil.ensure_derived(l3)
+	var text3 := "\n".join(ConfigFallback._mold_errors(l3, plan))
+	_ok(text3.contains("jgil01") and text3.contains("没写梁长/截面"),
+		"胎架缺规格必须硬错")
+
+	# 老布局：容量保持每线 4
+	var l4 := _load_layout()
+	GeneratorUtil.ensure_derived(l4)
+	var sc4 := ConfigFallback._build_scenario(l4, plan, [])
+	_eq(int(sc4.extra_resources.get("jig_L01", -1)), 4, "老布局胎架容量仍是 4")
+
+
+func _add_jig(l: YardLayout, id: String, rail: String, offset_m: float,
+		length_m: float, section: String, part: String = "") -> void:
+	var sd := StationDef.new()
+	sd.id = id
+	sd.type = "jigs"
+	sd.label = id
+	sd.rail = rail
+	sd.offset_m = offset_m
+	sd.plan_w_m = 8.0
+	sd.plan_d_m = 6.0
+	sd.params["length_m"] = length_m
+	sd.params["section"] = section
+	if part != "":
+		sd.params["part"] = part
+	l.stations.append(sd)
+
+
+func _set_part(l: YardLayout, id: String, part: String) -> void:
+	for s in l.stations:
+		var sd := s as StationDef
+		if sd.id == id:
+			if part == "":
+				sd.params.erase("part")
+			else:
+				sd.params["part"] = part
+			return
+	_fails.append("夹具里找不到胎架 %s" % id)
+
+
+func _test_split_jigs() -> void:
+	# 顶板 + 底板：两条独立容量池，路线同时占用两者
+	var l := _load_layout()
+	_tag(l, "f01", 40.0, "box", "both")
+	_tag(l, "f01b", 40.0, "box", "both")
+	_set_part(l, "jgil01", "top")
+	_tag(l, "jgil01", 40.0, "box", "")
+	_add_jig(l, "jgb01", "fwd_L01", 4.0, 40.0, "box", "bottom")
+	GeneratorUtil.ensure_derived(l)
+	var plan := _plan([
+		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
+	])
+	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "顶/底胎架规格一致，不该报错")
+	var cfg := ConfigFallback._build_runconfig(l, plan, [])
+	var st := _first_step(cfg.routes.get("M40_L01", []) as Array, "rebar_bind")
+	_ok(st != null and st.acquire.has("top_jig_L01") and st.acquire.has("bottom_jig_L01"),
+		"rebar_bind 该同时占用顶板/底板胎架")
+	_ok(st != null and st.hold.has("top_jig_L01") and st.hold.has("bottom_jig_L01"),
+		"顶/底板胎架都该 hold 到台座来")
+	var rel := _first_step(cfg.routes.get("M40_L01", []) as Array, "release_jigs")
+	_ok(rel != null and rel.release.has("top_jig_L01") and rel.release.has("bottom_jig_L01"),
+		"release_jigs 该释放两套胎架")
+	var sc := ConfigFallback._build_scenario(l, plan, [])
+	_eq(int(sc.extra_resources.get("top_jig_L01", -1)), 1, "顶板胎架容量 = 站数")
+	_eq(int(sc.extra_resources.get("bottom_jig_L01", -1)), 1, "底板胎架容量 = 站数")
+	_ok(not sc.extra_resources.has("jig_L01"), "拆开后不该再有通用 jig_L01")
+
+	# 只有顶板（T 梁常见）：允许，只用顶板池
+	var l2 := _load_layout()
+	_tag(l2, "f01", 30.0, "t", "both")
+	_tag(l2, "f01b", 30.0, "t", "both")
+	_set_part(l2, "jgil01", "top")
+	_tag(l2, "jgil01", 30.0, "t", "")
+	GeneratorUtil.ensure_derived(l2)
+	var plan2 := _plan([
+		_type("T30_L01", "30米T梁", "L01", "Z1", "flexible_ring", 30.0, "t", "mid"),
+	])
+	_ok(ConfigFallback._mold_errors(l2, plan2).is_empty(), "只有顶板胎架不该报错")
+	var sc2 := ConfigFallback._build_scenario(l2, plan2, [])
+	_eq(int(sc2.extra_resources.get("top_jig_L01", -1)), 1, "只要顶板时只建顶板池")
+	_ok(not sc2.extra_resources.has("bottom_jig_L01"), "没画底板就不该建底板池")
+
+	# 通用 + 顶板混用：硬错
+	var l3 := _load_layout()
+	_tag(l3, "f01", 40.0, "box", "both")
+	_tag(l3, "f01b", 40.0, "box", "both")
+	_set_part(l3, "jgil01", "top")
+	_tag(l3, "jgil01", 40.0, "box", "")
+	_add_jig(l3, "jgg01", "fwd_L01", 4.0, 40.0, "box")
+	GeneratorUtil.ensure_derived(l3)
+	var text := "\n".join(ConfigFallback._mold_errors(l3, plan))
+	_ok(text.contains("不能同时用通用胎架和顶板/底板胎架"), "通用+顶板混用必须硬错")
+
+	# 顶板胎架自由放置（不挂前进线）：硬错
+	var l4 := _load_layout()
+	_tag(l4, "f01", 40.0, "box", "both")
+	_tag(l4, "f01b", 40.0, "box", "both")
+	_set_part(l4, "jgil01", "top")
+	for s in l4.stations:
+		if (s as StationDef).id == "jgil01":
+			(s as StationDef).rail = ""
+	GeneratorUtil.ensure_derived(l4)
+	var text4 := "\n".join(ConfigFallback._mold_errors(l4, plan))
+	_ok(text4.contains("没挂在前进线上"), "自由放置的顶板胎架必须硬错")
 
 
 func _test_legacy_unchanged() -> void:

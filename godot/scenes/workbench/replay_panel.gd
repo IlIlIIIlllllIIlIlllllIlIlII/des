@@ -468,7 +468,11 @@ func _res_keys_for_type(sd: StationDef) -> Array:
 		# 老式模型仍是扁平的 storage 容量池（由 _update_slots 按容量分摊到各台座）
 		"storage": return [sd.id, "storage"]
 		"rebar": return ["rebar_station", "rebar_crew"]
-		"jigs": return ["jig"]         # 一个胎架站 = 一个胎架（不再拆顶板/底腹板）
+		"jigs":
+			match str(sd.params.get("part", "")):
+				"top": return ["top_jig"]
+				"bottom": return ["bottom_jig"]
+				_: return ["jig"]
 		"bed": return ["bed"]          # 真正的「制梁台座」布局（台车模型下 bed 由移动台座体现）
 	return []
 

@@ -2,6 +2,8 @@ class_name StationDef
 extends RefCounted
 ## 布局编辑器场站：id == 轨道位置名。
 ## type：bed|jigs|rebar|curing|storage|truck|mover|equipment
+## 胎架只有一种站型 `jigs`；顶板/底板是属性 `params.part`（""/top/bottom），
+## 和截面一样在属性面板里选。
 ##
 ## **一个站 = 一个单位**：要 2 个台座就摆 2 个站。站自身**没有"容量"属性**
 ## （`capacity` 已于 2026-09-17 退场 —— 从前它和"按站计数"是两套口径，

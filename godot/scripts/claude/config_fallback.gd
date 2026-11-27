@@ -11,6 +11,8 @@ const SPEC_SECTIONS := ["", "box", "t", "double_t"]
 const SPEC_FORM_MOLDS := ["", "edge", "mid", "both"]
 ## 梁型边/中要求：空 = 不区分 / edge / mid。
 const SPEC_TYPE_MOLDS := ["", "edge", "mid"]
+## 胎架部位：空 = 通用 / top 顶板 / bottom 底板。
+const SPEC_JIG_PARTS := ["", "top", "bottom"]
 
 
 ## `overrides` = 用户在界面上选的**方案级参数**（`PLAN_m3.md` §13.3）——
@@ -318,12 +320,38 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	# 别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
 	if line_count > 0:
 		s.extra_resources.erase("jig")
+		s.extra_resources.erase("top_jig")
+		s.extra_resources.erase("bottom_jig")
 		s.extra_resources.erase("rebar_crew")
+		var line_ctxs := line_contexts(layout)
 		for lid in line_ids:
-			var jk := "jig_" + str(lid)
-			s.extra_resources[jk] = 4
-			s.resource_labels[jk] = str(lid) + " 胎架"
-			s.resource_labels_short[jk] = str(lid) + "胎架"
+			var c: Dictionary = line_ctxs.get(str(lid), {})
+			var has_len_spec := bool(c.get("line_has_length_spec", false))
+			var jigs_generic: Array = c.get("jigs", [])
+			var jigs_top: Array = c.get("jigs_top", [])
+			var jigs_bottom: Array = c.get("jigs_bottom", [])
+			# 顶/底板胎架：按线、按种类建独立容量池；顺序 top → bottom（与路线 acquire 同序）。
+			if not jigs_top.is_empty() or not jigs_bottom.is_empty():
+				if not jigs_top.is_empty():
+					var kt := "top_jig_" + str(lid)
+					s.extra_resources[kt] = jigs_top.size()
+					s.resource_labels[kt] = str(lid) + " 顶板胎架"
+					s.resource_labels_short[kt] = str(lid) + "顶板"
+				if not jigs_bottom.is_empty():
+					var kb := "bottom_jig_" + str(lid)
+					s.extra_resources[kb] = jigs_bottom.size()
+					s.resource_labels[kb] = str(lid) + " 底板胎架"
+					s.resource_labels_short[kb] = str(lid) + "底板"
+			else:
+				var jk := "jig_" + str(lid)
+				# 声明了梁长/截面的线：胎架容量 = **画出来的胎架站数**（不再用 12 线标定的
+				# 每线 4 个）。老布局没声明规格 → 保持 4，兼容既有标定。
+				var jcount := 4
+				if has_len_spec:
+					jcount = jigs_generic.size()
+				s.extra_resources[jk] = jcount
+				s.resource_labels[jk] = str(lid) + " 胎架"
+				s.resource_labels_short[jk] = str(lid) + "胎架"
 			var ck := "rebar_crew_" + str(lid)
 			s.extra_resources[ck] = 1
 			s.resource_labels[ck] = str(lid) + " 钢筋班组"
@@ -434,7 +462,7 @@ static func _default_label_short(rk: String) -> String:
 static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Array) -> RunConfig:
 	var cfg := RunConfig.new()
 	var ov := layout.scenario_overrides()
-	var has_jigs: bool = ov.has("resources.jig")
+	var has_jigs: bool = _has_type(layout, "jigs")
 	var has_rebar: bool = ov.has("rebar_stations")
 	var has_storage: bool = ov.has("storage_capacity")
 	var has_truck: bool = _has_type(layout, "truck")
@@ -552,6 +580,10 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var has_mold_spec := false
 		var spec_mixed := false
 		var line_molds: Array = []
+		var jigs: Array = []
+		var jigs_top: Array = []
+		var jigs_bottom: Array = []
+		var jig_specs := {}
 		var cures: Array = []
 		var beds: Array = []
 		var pallets: Array = []
@@ -562,6 +594,20 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 				continue
 			stations.append(sd.id)
 			match sd.type:
+				"jigs":
+					var part := str(sd.params.get("part", "")).strip_edges()
+					jig_specs[sd.id] = {
+						"length_m": _station_length(sd),
+						"section": _station_section(sd),
+						"part": part,
+					}
+					if part == "top":
+						jigs_top.append(sd.id)
+					elif part == "bottom":
+						jigs_bottom.append(sd.id)
+					else:
+						# 空 = 通用；非法值也先归到通用，由 `_mold_errors` 报错，不静默当合法。
+						jigs.append(sd.id)
 				"form":
 					forms.append(sd.id)
 					var mold := _station_mold(sd)
@@ -599,12 +645,25 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var pp := "pallet_" + lid
 		var gp := "gantry_" + zone
 		line_molds.sort()
+		# 胎架资源：通用胎架，或顶板/底板胎架（按线切、按出现的种类建）。
+		var jig_keys: Array = []
+		if not jigs_top.is_empty() or not jigs_bottom.is_empty():
+			if not jigs_top.is_empty():
+				jig_keys.append("top_jig_" + lid)
+			if not jigs_bottom.is_empty():
+				jig_keys.append("bottom_jig_" + lid)
+		else:
+			jig_keys.append("jig_" + lid)
+		var jig_mixed := (not jigs.is_empty()) \
+			and (not jigs_top.is_empty() or not jigs_bottom.is_empty())
 		out[lid] = {
 			"line_id": lid, "zone": zone,
 			"kind": str(rd.get("line_kind", "flexible_ring")),
 			"display_name": _line_display_name(lid, rd),
 			"pallets": pallets, "forms": forms, "forms_by_mold": forms_by_mold,
 			"form_specs": form_specs,
+			"jigs": jigs, "jigs_top": jigs_top, "jigs_bottom": jigs_bottom,
+			"jig_specs": jig_specs, "jig_keys": jig_keys, "jig_mixed": jig_mixed,
 			"line_length_m": line_len, "line_section": line_sec,
 			"line_has_length_spec": has_len_spec,
 			"line_has_mold_spec": has_mold_spec,
@@ -616,7 +675,7 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"gantry_pool": gp if layout.mover_pools.has(gp) else "",
 			# 胎架按线切：`rebar_bind` 在等台座时一直占着胎架，全局池会让一条线
 			# 把别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
-			"jig_key": "jig_" + lid,
+			"jig_key": str(jig_keys[0]) if not jig_keys.is_empty() else "",
 			"crew_key": "rebar_crew_" + lid,
 			"template": str(rd.get("template", "")),
 		}
@@ -701,6 +760,39 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 	if plan == null:
 		return errs
 	var ctxs := line_contexts(layout)
+	if plan.types.is_empty() and _has_part_jigs(layout):
+		errs.append("顶板/底板胎架需要多梁型计划（types[]）；旧单链 B32 不支持，请先导入/填写梁型")
+
+	# 顶/底板胎架只支持"挂在前进线上"的多线模型；自由放置会静默不参与资源。
+	var seen_top := {}
+	var seen_bottom := {}
+	for lid in ctxs:
+		for jid in (ctxs[lid].get("jigs_top", []) as Array):
+			seen_top[str(jid)] = true
+		for jid in (ctxs[lid].get("jigs_bottom", []) as Array):
+			seen_bottom[str(jid)] = true
+	for s in layout.stations:
+		var sd0 := s as StationDef
+		if sd0.type != "jigs":
+			continue
+		var p0 := str(sd0.params.get("part", "")).strip_edges()
+		if not SPEC_JIG_PARTS.has(p0):
+			errs.append("胎架 %s：部位 %s 只能用 top / bottom（或留空）"
+				% [sd0.id, p0])
+			continue
+		if p0 == "top" and not seen_top.has(sd0.id):
+			errs.append("顶板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
+				% sd0.id)
+		elif p0 == "bottom" and not seen_bottom.has(sd0.id):
+			errs.append("底板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
+				% sd0.id)
+		var jfl := _station_length(sd0)
+		var jfs := _station_section(sd0)
+		if jfl < 0.0:
+			errs.append("胎架 %s：梁长不能为负（%.1f）" % [sd0.id, jfl])
+		if not SPEC_SECTIONS.has(jfs):
+			errs.append("胎架 %s：截面 %s 只能用 box / t / double_t（或留空）"
+				% [sd0.id, jfs])
 
 	# ① 站点自己的字段合法
 	for s in layout.stations:
@@ -719,19 +811,48 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 			errs.append("站点 %s：边/中能力 %s 只能用 edge / mid / both（或留空）"
 				% [sd.id, sm])
 
-	# ② 一条线只能一种梁长/截面（MVP 不做换型）
+	# ② 一条线只能一种梁长/截面（MVP 不做换型）；胎架也必须与模板同规格
 	for lid in ctxs:
 		var ctx: Dictionary = ctxs[lid]
-		if not bool(ctx.get("line_spec_mixed", false)):
-			continue
-		var parts: PackedStringArray = []
-		var specs: Dictionary = ctx.get("form_specs", {})
-		for sid in (ctx.get("forms", []) as Array):
-			var fs: Dictionary = specs.get(sid, {})
-			parts.append("%s(%.1fm/%s)" % [str(sid),
-				float(fs.get("length_m", 0.0)), str(fs.get("section", ""))])
-		errs.append("产线 %s：模板位的梁长/截面不一致 %s —— MVP 一条线只能一种规格（换型未建模）"
-			% [str(lid), ", ".join(parts)])
+		if bool(ctx.get("line_spec_mixed", false)):
+			var parts: PackedStringArray = []
+			var specs: Dictionary = ctx.get("form_specs", {})
+			for sid in (ctx.get("forms", []) as Array):
+				var fs: Dictionary = specs.get(sid, {})
+				parts.append("%s(%.1fm/%s)" % [str(sid),
+					float(fs.get("length_m", 0.0)), str(fs.get("section", ""))])
+			errs.append("产线 %s：模板位的梁长/截面不一致 %s —— MVP 一条线只能一种规格（换型未建模）"
+				% [str(lid), ", ".join(parts)])
+		var has_len_spec := bool(ctx.get("line_has_length_spec", false))
+		var line_len := float(ctx.get("line_length_m", 0.0))
+		var line_sec := str(ctx.get("line_section", ""))
+		var jig_ids: Array = []
+		jig_ids.append_array(ctx.get("jigs", []))
+		jig_ids.append_array(ctx.get("jigs_top", []))
+		jig_ids.append_array(ctx.get("jigs_bottom", []))
+		var jig_specs: Dictionary = ctx.get("jig_specs", {})
+		if bool(ctx.get("jig_mixed", false)):
+			errs.append("产线 %s：不能同时用通用胎架和顶板/底板胎架（选一种）" % str(lid))
+		if has_len_spec:
+			if jig_ids.is_empty():
+				errs.append("产线 %s：模板已声明梁长/截面，但没有胎架站 —— 胎架要按规格画出来"
+					% str(lid))
+			for jid in jig_ids:
+				var js: Dictionary = jig_specs.get(jid, {})
+				var jl := float(js.get("length_m", 0.0))
+				var jsec := str(js.get("section", ""))
+				if jl <= 0.0 or jsec == "":
+					errs.append("产线 %s：胎架 %s 没写梁长/截面（模板已声明规格）"
+						% [str(lid), str(jid)])
+				elif not is_equal_approx(jl, line_len) or jsec != line_sec:
+					errs.append("产线 %s：胎架 %s 规格 %.1fm/%s 与本线模板 %.1fm/%s 不一致"
+						% [str(lid), str(jid), jl, jsec, line_len, line_sec])
+		else:
+			for jid in jig_ids:
+				var js: Dictionary = jig_specs.get(jid, {})
+				if float(js.get("length_m", 0.0)) > 0.0 or str(js.get("section", "")) != "":
+					errs.append("产线 %s：胎架 %s 写了规格，但本线模板没声明梁长/截面"
+						% [str(lid), str(jid)])
 
 	# ③ 型与线/模板位必须精确匹配
 	for t0 in plan.types:
@@ -938,7 +1059,9 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	var storage_ids: Array = ctx.get("storage", []) as Array
 	var truck_ids: Array = ctx.get("truck", []) as Array
 	var gantry_pool := str(ctx.get("gantry_pool", ""))
-	var jig_key := str(ctx.get("jig_key", "jig"))
+	var jig_keys: Array = (ctx.get("jig_keys", [ctx.get("jig_key", "jig")]) as Array).duplicate()
+	if jig_keys.is_empty():
+		jig_keys.append("jig")
 	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
 	var line_id := str(ctx.get("line_id", "?"))
 	# 外模快拆线用的是**扁平容量**，不是工位占用：
@@ -959,12 +1082,14 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 		var rb1 := RouteStep.new()
 		rb1.name = "rebar_bind"
 		rb1.process_time = [12.0, 16.0, 20.0]
-		rb1.acquire.assign([jig_key, crew_key])
-		rb1.hold.assign([jig_key])
+		var acq: Array = jig_keys.duplicate()
+		acq.append(crew_key)
+		rb1.acquire.assign(acq)
+		rb1.hold.assign(jig_keys.duplicate())
 		steps.append(rb1)
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
-		rj.release.assign([jig_key])
+		rj.release.assign(jig_keys.duplicate())
 		steps.append(rj)
 	elif has_rebar:
 		steps.append(_tri_step("rebar_bind", [12.0, 16.0, 20.0], ["rebar_station"], []))
@@ -1044,7 +1169,9 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var truck_ids: Array = ctx.get("truck", []) as Array
 	var pool_name := str(ctx.get("pallet_pool", ""))
 	var gantry_pool := str(ctx.get("gantry_pool", ""))
-	var jig_key := str(ctx.get("jig_key", "jig"))
+	var jig_keys: Array = (ctx.get("jig_keys", [ctx.get("jig_key", "jig")]) as Array).duplicate()
+	if jig_keys.is_empty():
+		jig_keys.append("jig")
 	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
 	var line_id := str(ctx.get("line_id", "?"))
 	var form_id := str(form_ids[0]) if not form_ids.is_empty() else ""
@@ -1086,8 +1213,10 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		var rb1 := RouteStep.new()
 		rb1.name = "rebar_bind"
 		rb1.process_time = [12.0, 16.0, 20.0]
-		rb1.acquire.assign([jig_key, crew_key])
-		rb1.hold.assign([jig_key])        # 班组用完即走，胎架留下
+		var acq: Array = jig_keys.duplicate()
+		acq.append(crew_key)
+		rb1.acquire.assign(acq)
+		rb1.hold.assign(jig_keys.duplicate())   # 班组用完即走，胎架留下
 		steps.append(rb1)
 	elif has_rebar:
 		var rb := RouteStep.new()
@@ -1112,7 +1241,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	if has_jigs:
 		var rj := RouteStep.new()
 		rj.name = "release_jigs"
-		rj.release = [jig_key]
+		rj.release.assign(jig_keys.duplicate())
 		steps.append(rj)
 	# 台车槽位名额（容量=台车数）：与刚绑定的那台台座对应，同时是锁序锚点
 	steps.append(_acquire_hold_step("mount_pallet", ["bed"], ["bed"]))
@@ -1399,6 +1528,14 @@ static func _first_node(layout: YardLayout) -> String:
 static func _has_type(layout: YardLayout, t: String) -> bool:
 	for s in layout.stations:
 		if s.type == t:
+			return true
+	return false
+
+
+## 有没有"顶板/底板胎架"（`type=jigs` 且 `params.part` 非空）。
+static func _has_part_jigs(layout: YardLayout) -> bool:
+	for s in layout.stations:
+		if s.type == "jigs" and str((s as StationDef).params.get("part", "")) != "":
 			return true
 	return false
 

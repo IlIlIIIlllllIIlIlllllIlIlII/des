@@ -18,7 +18,8 @@ __all__ = ["all_kpis", "line_kpis", "zone_kpis", "type_kpis"]
 def _line_resources(ln: LineDef) -> list[str]:
     """本线自己的资源键（用于瓶颈定位）。"""
     keys = [ln.pallet_pool, ln.gantry_pool,
-            f"jig_{ln.line_id}", f"rebar_crew_{ln.line_id}"]
+            f"jig_{ln.line_id}", f"top_jig_{ln.line_id}",
+            f"bottom_jig_{ln.line_id}", f"rebar_crew_{ln.line_id}"]
     keys.extend(ln.stations)
     keys.extend(ln.storage)
     keys.extend(ln.truck)
