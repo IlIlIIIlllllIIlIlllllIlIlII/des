@@ -39,6 +39,7 @@ layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
+offset_left = 170.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("2_canvas")
@@ -48,7 +49,7 @@ unique_name_in_owner = true
 layout_mode = 1
 anchors_preset = 9
 anchor_bottom = 1.0
-offset_right = 190.0
+offset_right = 170.0
 grow_vertical = 2
 
 [node name="PaletteBox" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel" unique_id=926289962]
@@ -67,8 +68,12 @@ theme_override_constants/separation = 4
 [node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=10917866]
 unique_name_in_owner = true
 layout_mode = 2
+autowrap_mode = 3
 text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除
 双击模板快速添加
+龙门吊轨铺完后，在右侧属性面板里添加龙门吊
+
+轨道色：绿=前进 · 蓝=返回 · 黄=往返 · 橙=横移 · 浅蓝=龙门吊
 
 台车跑道：铺「台车前进线」+「台车返回线」
 → 点工具栏「自动横移成环」补横移轨
@@ -78,13 +83,13 @@ text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除
 
 [node name="RightPanel" type="PanelContainer" parent="Root/CanvasStage" unique_id=608266631]
 unique_name_in_owner = true
-custom_minimum_size = Vector2(420, 0)
+custom_minimum_size = Vector2(340, 0)
 layout_mode = 1
 anchors_preset = 11
 anchor_left = 1.0
 anchor_right = 1.0
 anchor_bottom = 1.0
-offset_left = -420.0
+offset_left = -340.0
 grow_horizontal = 0
 grow_vertical = 2
 current_tab = 0
@@ -100,6 +105,7 @@ theme_override_constants/separation = 4
 
 [node name="PropHint" type="Label" parent="Root/CanvasStage/RightPanel/RightBox" unique_id=555684605]
 unique_name_in_owner = true
+visible = false
 layout_mode = 2
 text = "选中画布上的站点后在此编辑。"
 

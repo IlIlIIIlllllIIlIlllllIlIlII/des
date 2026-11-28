@@ -329,7 +329,9 @@ class ScreenGridLayer:
 		while mx2 * px_per_m <= hi:
 			var sx2 := roundf((xf * Vector2(mx2 * px_per_m, 0.0)).x)
 			draw_line(Vector2(sx2, 0.0), Vector2(sx2, vs.y), mc, 1.0, false)
-			draw_string(font, Vector2(sx2 + 4.0, 14.0), _m_label(mx2 * px_per_m) + "m",
+			# X 轴刻度画在**底边**：顶边被顶栏/模式条压住，以前等于看不见。
+			# 与左侧 Y 轴一样贴边，字号 10px。
+			draw_string(font, Vector2(sx2 + 4.0, vs.y - 6.0), _m_label(mx2 * px_per_m) + "m",
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 10, tc)
 			mx2 += major
 		var my2 := ceilf(top * _scale / major) * major
@@ -413,9 +415,20 @@ class ScreenRailLayer:
 			return
 		var role := str(r.get("role", ""))
 		var kind := str(r.get("kind", ""))
-		var col := Color(0.95, 0.6, 0.25, 0.95) if role == "xfer" \
-			else (Color(0.45, 0.85, 0.55, 0.9) if kind == "pallet" \
-			else Color(0.5, 0.7, 1.0, 0.9))
+		# 三种台车轨必须一眼分得开：
+		#   前进线 绿 / 单向前箭头；返回线 蓝 / 虚线中线；往返线 黄 / 双向箭头。
+		# 横移轨橙、龙门吊轨浅蓝沿用。
+		var col: Color
+		if role == "xfer":
+			col = Color(0.95, 0.60, 0.25, 0.95)
+		elif kind == "gantry":
+			col = Color(0.55, 0.75, 1.0, 0.9)
+		elif role == "return":
+			col = Color(0.38, 0.62, 0.95, 0.92)
+		elif role == "forward":
+			col = Color(0.40, 0.85, 0.52, 0.92)
+		else:
+			col = Color(0.90, 0.78, 0.35, 0.92)
 		var screen_px_per_m := (1.0 / maxf(_scale, 1e-3)) * zoom
 		var off := maxf(float(r.get("gauge_m", 1.0)) * 0.5 * screen_px_per_m, 3.0)
 		# 轨距是物理量，跟缩放；道砟/钢轨的“墨”封顶 10px，放大不会变成粗灰带。
@@ -434,13 +447,54 @@ class ScreenRailLayer:
 				for sgn2 in [-1.0, 1.0]:
 					draw_line(q + n * sgn2 - v * 1.25, q + n * sgn2 + v * 1.25,
 						Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), false)
+		# 中线图案（只在台车轨上；龙门吊/横移轨不画）
+		if kind == "pallet" and role != "xfer":
+			var d := dir.normalized()
+			if role == "forward":
+				_chevrons(a, b, d, col, false)
+			elif role == "return":
+				_dashed_line(a, b, col, 1.4, 12.0, 8.0)
+			elif role == "":
+				_chevrons(a, b, d, col, true)   # 往返线：双向箭头
+			# 横移轨不画方向图案（它不沿这条方向来回跑）
 		if zoom >= 0.6:
 			var badge := "龙门吊轨" if kind == "gantry" \
 				else ("前进线" if role == "forward" \
 				else ("返回线" if role == "return" \
-				else ("横移轨" if role == "xfer" else "台车线")))
+				else ("横移轨" if role == "xfer" else "往返线")))
 			draw_string(MsdfFonts.get_font(), (a + b) * 0.5 + Vector2(-16.0, -minf(off, 24.0) - 6.0),
 				badge, HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
+
+	## 单/双向箭头：屏幕空间，间隔约 90px，线上直接读方向。
+	func _chevrons(a: Vector2, b: Vector2, d: Vector2, col: Color, both: bool) -> void:
+		var length := a.distance_to(b)
+		if length < 60.0:
+			return
+		var n := maxi(1, int(length / 90.0))
+		for i in range(1, n + 1):
+			var p := a + d * (length * float(i) / float(n + 1))
+			_chevron(p, d, col)
+			if both:
+				_chevron(p, -d, col)
+
+	func _chevron(p: Vector2, d: Vector2, col: Color) -> void:
+		var size := 5.0
+		var side := d.orthogonal() * size * 0.7
+		draw_line(p - d * size + side, p, col, 1.5, true)
+		draw_line(p - d * size - side, p, col, 1.5, true)
+
+	func _dashed_line(a: Vector2, b: Vector2, col: Color, width: float,
+			dash: float, gap: float) -> void:
+		var ab := b - a
+		var length := ab.length()
+		if length < 1.0:
+			return
+		var d := ab / length
+		var t := 0.0
+		while t < length:
+			var t2 := minf(t + dash, length)
+			draw_line(a + d * t, a + d * t2, col, width, true)
+			t += dash + gap
 
 	## 老 v2 布局没有 rails，只有 tracks；也画屏幕空间，线宽/边长字保持不变。
 	func _draw_tracks(xf: Transform2D, _zoom: float) -> void:
@@ -516,16 +570,26 @@ class ScreenLabelLayer:
 					or sp.y + half.y < -80.0 or sp.y - half.y > vs.y + 80.0:
 				continue
 			var title := sd.label if sd.label != "" else sd.id
-			draw_string(font, sp + Vector2(-half.x + 2.0, -half.y - 8.0), title,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
-			var sub := str(sd.id)
-			if sd.type == "mover" or sd.type == "pallet":
-				sub += "  %.1fm/s" % float(sd.params.get("speed_mps", 1.0))
-			draw_string(font, sp + Vector2(-half.x + 2.0, -half.y + 9.0), sub,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.85, 0.9, 1.0))
-			draw_string(font, sp + Vector2(half.x, half.y + 13.0),
-				"%.1f×%.1fm" % [sd.plan_w_m, sd.plan_d_m],
-				HORIZONTAL_ALIGNMENT_RIGHT, -1, 10, Color(0.7, 0.8, 0.9))
+			var sub := StationInfo.spec_line(sd)
+			# 字色按站底色明暗自动选：浅底用深字，深底用白字。
+			# 以前副标题用浅蓝，压在蓝色模板上几乎看不见 —— 不是字号问题，是对比度。
+			var base_col := ResourceColors.color_for_station(sd, StationNode.resource_colors)
+			var lum := 0.2126 * base_col.r + 0.7152 * base_col.g + 0.0722 * base_col.b
+			var ink := Color(0.05, 0.07, 0.10, 0.95) if lum > 0.55 \
+				else Color(0.97, 0.98, 1.0, 0.98)
+			var sub_ink := Color(ink.r, ink.g, ink.b, 0.78)
+			# 名称 + 关键规格，两行整体在矩形里居中；字号固定 17/13px。
+			var title_size := 17
+			var sub_size := 13
+			var gap := 3.0
+			var tw := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x
+			var sw := font.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_size).x
+			var total := float(title_size + sub_size) + gap
+			var top_y := sp.y - total * 0.5
+			draw_string(font, Vector2(sp.x - tw * 0.5, top_y + title_size), title,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, ink)
+			draw_string(font, Vector2(sp.x - sw * 0.5, top_y + title_size + gap + sub_size), sub,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, sub_size, sub_ink)
 
 
 ## 米制网格。**按当前视野画线**（不是钉在原点周围固定一段），

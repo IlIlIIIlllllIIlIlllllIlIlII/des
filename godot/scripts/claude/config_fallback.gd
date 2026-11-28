@@ -508,6 +508,10 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 			# 过滤后为空 = 配置错，由 `_mold_errors()` 报硬错（这里仍照常建链，好让错误一起列出来）。
 			var lctx: Dictionary = ctx.duplicate(true)
 			lctx["forms"] = _forms_for_type(ctx, t)
+			lctx["storage"] = _specs_for_type(ctx.get("storage", []), ctx.get("storage_specs", {}), t)
+			lctx["cures"] = _specs_for_type(ctx.get("cures", []), ctx.get("cure_specs", {}), t)
+			lctx["beds"] = _specs_for_type(ctx.get("beds", []), ctx.get("bed_specs", {}), t)
+			lctx["truck"] = _specs_for_type(ctx.get("truck", []), ctx.get("truck_specs", {}), t)
 			if t.kind == "external_mold_quick":
 				# 声明了梁长/截面的线：模板槽位按**线**建（form_L01），避免两条同规格的
 				# 线共用同一个 form_<mold> 容量；只标种类的老线仍走 form_<mold>。
@@ -585,7 +589,9 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var jigs_bottom: Array = []
 		var jig_specs := {}
 		var cures: Array = []
+		var cure_specs := {}
 		var beds: Array = []
+		var bed_specs := {}
 		var pallets: Array = []
 		var pallet_specs := {}
 		var stations: Array = []
@@ -630,8 +636,16 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 					for accepted in _accepted_type_molds(mold):
 						if not line_molds.has(accepted):
 							line_molds.append(accepted)
-				"cure": cures.append(sd.id)
-				"bed": beds.append(sd.id)
+				"cure", "curing":
+					cures.append(sd.id)
+					# 养护棚只看梁长，不看截面（棚子不区分箱/T）。
+					cure_specs[sd.id] = {"length_m": _station_length(sd)}
+				"bed":
+					beds.append(sd.id)
+					bed_specs[sd.id] = {
+						"length_m": _station_length(sd),
+						"section": _station_section(sd),
+					}
 				"pallet":
 					pallets.append(sd.id)
 					pallet_specs[sd.id] = {
@@ -639,15 +653,25 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 						"section": _station_section(sd),
 					}
 		var storage: Array = []
+		var storage_specs := {}
 		var trucks: Array = []
+		var truck_specs := {}
 		for s in layout.stations:
 			var sd := s as StationDef
 			if sd.rail != "" or GeneratorUtil.station_zone(layout, sd) != zone:
 				continue
 			if sd.type == "storage":
 				storage.append(sd.id)
+				storage_specs[sd.id] = {
+					"length_m": _station_length(sd),
+					"section": _station_section(sd),
+				}
 			elif sd.type == "truck":
 				trucks.append(sd.id)
+				truck_specs[sd.id] = {
+					"length_m": _station_length(sd),
+					"section": _station_section(sd),
+				}
 		var pp := "pallet_" + lid
 		var gp := "gantry_" + zone
 		line_molds.sort()
@@ -676,8 +700,10 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"line_has_mold_spec": has_mold_spec,
 			"line_spec_mixed": spec_mixed,
 			"line_molds": line_molds,
-			"cures": cures, "beds": beds,
-			"stations": stations, "storage": storage, "truck": trucks,
+			"cures": cures, "cure_specs": cure_specs,
+			"beds": beds, "bed_specs": bed_specs,
+			"stations": stations, "storage": storage, "storage_specs": storage_specs,
+			"truck": trucks, "truck_specs": truck_specs,
 			"pallet_pool": pp if layout.mover_pools.has(pp) else "",
 			"gantry_pool": gp if layout.mover_pools.has(gp) else "",
 			# 胎架按线切：`rebar_bind` 在等台座时一直占着胎架，全局池会让一条线
@@ -736,6 +762,29 @@ static func _forms_for_mold(ctx: Dictionary, mold: String) -> Array:
 	if m == "":
 		return (ctx.get("forms", []) as Array).duplicate()
 	return []
+
+
+## 承梁工位（存梁/养护/装车/外模台座）按梁长/截面过滤：
+## **未设置规格 = 通用位**（向后兼容老布局）；一旦写了规格，就只放长度/截面精确相等的梁。
+static func _specs_for_type(ids: Array, specs: Dictionary, t: BeamTypeDef) -> Array:
+	var out: Array = []
+	for sid in ids:
+		var sp: Dictionary = specs.get(sid, {})
+		var sl := float(sp.get("length_m", 0.0))
+		var ss := str(sp.get("section", ""))
+		if sl <= 0.0 and ss == "":
+			out.append(sid)          # 通用位
+			continue
+		if sl > 0.0 and not is_equal_approx(sl, t.length_m):
+			continue
+		if ss != "" and ss != t.section:
+			continue
+		out.append(sid)
+	return out
+
+
+static func _storage_for_type(ctx: Dictionary, t: BeamTypeDef) -> Array:
+	return _specs_for_type(ctx.get("storage", []), ctx.get("storage_specs", {}), t)
 
 
 ## 规格匹配（MVP）：长度/截面精确相等，边/中按模板能力集合匹配。
@@ -937,6 +986,19 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 			spec_ok = false
 		if not spec_ok:
 			continue
+		var spec_slots := [
+			["storage", "storage_specs", "存梁位"],
+			["cures", "cure_specs", "养护位"],
+			["beds", "bed_specs", "制梁台座"],
+			["truck", "truck_specs", "装车台"],
+		]
+		for slot in spec_slots:
+			var ids: Array = ctx.get(str(slot[0]), [])
+			if ids.is_empty():
+				continue
+			if _specs_for_type(ids, ctx.get(str(slot[1]), {}), t).is_empty():
+				errs.append("梁型 %s（产线 %s）：本区没有兼容的%s（梁长/截面不匹配）"
+					% [t.key, t.line, str(slot[2])])
 		if _forms_for_type(ctx, t).is_empty():
 			if tm == "":
 				errs.append("梁型 %s（产线 %s）：该线模板位已按种类拆分，但这个型没写 mold —— 没有通用模板位可用"

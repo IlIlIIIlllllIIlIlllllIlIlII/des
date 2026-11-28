@@ -1,0 +1,18 @@
+{
+	"version": 1,
+	"colors": {
+		"form": "#80B8F2",
+		"jigs": "#8C73D9",
+		"jigs_top": "#A380F2",
+		"jigs_bottom": "#7561C2",
+		"rebar": "#8C8C99",
+		"cure": "#73BFD9",
+		"curing": "#73BFD9",
+		"storage": "#A6B359",
+		"truck": "#E69940",
+		"mover": "#E65959",
+		"pallet": "#D9B873",
+		"bed": "#4D8CE6",
+		"equipment": "#739973"
+	}
+}

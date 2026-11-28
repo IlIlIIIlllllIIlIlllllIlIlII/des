@@ -86,9 +86,8 @@ func _initialize() -> void:
 	cam.position = Vector2(1234, 567)
 	cam.zoom = Vector2(0.37, 0.37)
 
-	# **浮层化的验收**：切模式不许改画布矩形**一个像素**。
-	# 第 2a 批时左右栏还是 `HBoxContainer` 的兄弟 —— 一收起左栏画布就变宽、视野跟着跳。
-	# 现在它们是浮层，画布铺满整个 stage，所以矩形与面板显隐**无关**。
+	# 左栏是**固定工具区**：编辑态画布从它右边开始；AI/回放时左栏让位，画布铺满。
+	# 右栏仍是浮层，所以相机/视野在切模式时不动。
 	var rect_edit := (wb.get("_canvas_rect") as Control).get_global_rect()
 
 	# ── 切到模式二 ─────────────────────────────────────────────
@@ -96,8 +95,11 @@ func _initialize() -> void:
 	await process_frame   # 让容器重新排一次 —— 要验的正是"排完还是老样子"
 	_expect(int(wb.get("_mode")) == WorkbenchMode.M.AI, "模式该变成模式二")
 	var rect_ai := (wb.get("_canvas_rect") as Control).get_global_rect()
-	_expect(rect_edit == rect_ai,
-		"**切模式不许改画布矩形**（浮层化的全部意义）—— 实得 %s → %s"
+	_expect(rect_ai.position.x < rect_edit.position.x - 1.0,
+		"模式二左栏收起后，画布左边界该左移 —— 实得 %s → %s"
+		% [str(rect_edit), str(rect_ai)])
+	_expect(rect_ai.size.x > rect_edit.size.x + 1.0,
+		"模式二画布该变宽（让位给 AI 抽屉，不再留左栏）—— 实得 %s → %s"
 		% [str(rect_edit), str(rect_ai)])
 	_expect(not bool(wb.get("_canvas").call("is_editable")), "模式二画布必须不可编辑")
 
@@ -154,7 +156,17 @@ func _initialize() -> void:
 	_expect(cam4.position == Vector2(-321, 654) and cam4.zoom == Vector2(1.75, 1.75),
 		"切回模式一**也不许动视角**（实得 pos=%s zoom=%s）" % [str(cam4.position), str(cam4.zoom)])
 	_expect(wb.is_processing_unhandled_input(), "切回模式一该恢复 `_unhandled_input`")
-	_expect((wb.get("_right_panel") as Control).visible, "切回模式一该显示属性面板")
+	# 属性面板只在选中资源时出现（2026-11-27 起）。没选中时它该收起。
+	var right_panel := wb.get("_right_panel") as Control
+	_expect(not right_panel.visible, "切回模式一、未选资源时属性面板该保持收起")
+	var lay: YardLayout = wb.get("_layout")
+	if lay != null and not lay.stations.is_empty():
+		# 前面 `_left_press_arms_rail_preview` 在模式二里把标志手动摆成了 true，
+		# 切回编辑态时它不会自动清；这是测试夹具，不是真实交互。
+		wb.set("_rail_drawing", false)
+		wb.call("_set_selection", [lay.stations[0]], [])
+		await process_frame
+		_expect(right_panel.visible, "选中资源后属性面板该出现")
 
 	# 正向对照再来一次：切回去之后铺轨必须又能用
 	_expect(_left_press_arms_rail_preview(wb),

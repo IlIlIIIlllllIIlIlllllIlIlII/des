@@ -26,6 +26,7 @@ func _initialize() -> void:
 	_test_jig_spec()
 	_test_split_jigs()
 	_test_pallet_spec()
+	_test_storage_spec()
 	_test_legacy_unchanged()
 	if _fails.is_empty():
 		printerr("SPEC OK")
@@ -384,6 +385,41 @@ func _test_pallet_spec() -> void:
 	var text3 := "\n".join(ConfigFallback._mold_errors(l3, plan))
 	_ok(text3.contains("p01a") and text3.contains("没写梁长/截面"),
 		"台座缺规格必须硬错")
+
+
+func _test_storage_spec() -> void:
+	# 40m/box 存梁位 + 30m/t 存梁位 + 通用存梁位：40m 箱梁只能用前两种里的第一种和通用位。
+	var l := _load_layout()
+	_tag(l, "f01", 40.0, "box", "both")
+	_tag(l, "f01b", 40.0, "box", "both")
+	_tag(l, "jgil01", 40.0, "box", "")
+	_tag_l01_pallets(l, 40.0, "box")
+	_tag(l, "sZ1_1", 40.0, "box", "")
+	_tag(l, "sZ1_2", 30.0, "t", "")
+	GeneratorUtil.ensure_derived(l)
+	var plan := _plan([
+		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
+	])
+	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "有兼容存梁位时不该报错")
+	var cfg := ConfigFallback._build_runconfig(l, plan, [])
+	var st := _first_step(cfg.routes.get("M40_L01", []) as Array, "move")
+	var to := _move_list(st, "to")
+	_ok(to.has("sZ1_1"), "40m 箱梁应能用 sZ1_1")
+	_ok(to.has("sZ1_3"), "未设置规格的存梁位是通用位，应能用")
+	_ok(not to.has("sZ1_2"), "30m 单T存梁位不能放 40m 箱梁")
+
+	# 所有存梁位都写成 30m/t：40m 箱梁没有兼容位 → 硬错。
+	var l2 := _load_layout()
+	_tag(l2, "f01", 40.0, "box", "both")
+	_tag(l2, "f01b", 40.0, "box", "both")
+	_tag(l2, "jgil01", 40.0, "box", "")
+	_tag_l01_pallets(l2, 40.0, "box")
+	for i in range(1, 13):
+		_tag(l2, "sZ1_%d" % i, 30.0, "t", "")
+	GeneratorUtil.ensure_derived(l2)
+	var text := "\n".join(ConfigFallback._mold_errors(l2, plan))
+	_ok(text.contains("M40_L01") and text.contains("存梁位"),
+		"没有兼容存梁位必须硬错")
 
 
 func _test_legacy_unchanged() -> void:

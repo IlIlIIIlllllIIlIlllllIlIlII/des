@@ -11,17 +11,8 @@ var _size := Vector2(96, 58)
 ## Workbench 把文字交给屏幕空间层画（字不随缩放变粗）；这里关掉，避免画两遍。
 var draw_labels := true
 
-const TYPE_COLORS := {
-	"bed": Color(0.30, 0.55, 0.90),
-	"jigs": Color(0.55, 0.45, 0.85),
-	"rebar": Color(0.55, 0.55, 0.60),
-	"curing": Color(0.45, 0.75, 0.85),
-	"cure": Color(0.45, 0.75, 0.85),
-	"storage": Color(0.65, 0.70, 0.35),
-	"truck": Color(0.90, 0.60, 0.25),
-	"mover": Color(0.90, 0.35, 0.35),
-	"equipment": Color(0.45, 0.60, 0.45),
-}
+## 项目级配色（由 Workbench 在打开项目时塞进来）；空 = 用 `ResourceColors` 的默认表。
+static var resource_colors: Dictionary = {}
 
 
 ## ⚠ **`def.pos_px` 必须等于 `RailPath.station_pos(def, layout)`** —— 这是条硬依赖，
@@ -81,7 +72,7 @@ func refresh() -> void:
 func _get_color() -> Color:
 	if def == null:
 		return Color.GRAY
-	return TYPE_COLORS.get(def.type, Color.GRAY)
+	return ResourceColors.color_for_station(def, resource_colors)
 
 
 func owns_mouse(p: Vector2) -> bool:
@@ -130,3 +121,5 @@ func _draw() -> void:
 	# 选中框外圈角标
 	if selected:
 		draw_rect(rect.grow(4.0 * k), Color(1, 0.85, 0.3), false, 2.0 * k, true)
+
+

@@ -189,7 +189,19 @@ AI 写的 `move.to/from` 是否落在兼容模板位上；提示词同时列出�
 
 ---
 
-## 8. 验证
+## 8. 资源配色（开发用，不是用户设置）
+
+全局配色表：`godot/resources/resource_colors.json`。**改完重启 Godot 生效。**
+
+- 键：`form` / `jigs` / `jigs_top` / `jigs_bottom` / `rebar` / `cure` / `curing` /
+  `storage` / `truck` / `mover` / `pallet` / `bed` / `equipment`；
+- 画布站点颜色与左侧资源面板按钮颜色**共用这一张表**；
+- 文件缺失/JSON 坏掉时回退到代码里的默认表（`ResourceColors.DEFAULTS`）；
+- 这是开发者调色用的，不写进项目、没有用户界面入口。
+
+---
+
+## 9. 验证
 
 ```bash
 # Python（默认 302 通过，1 跳过 = 全量 e2e）
@@ -224,7 +236,7 @@ python -m beamyard.main run \
 
 ---
 
-## 9. 关键文件
+## 10. 关键文件
 
 - 数据：`godot/scripts/data/{beam_type_def,line_def,station_def}.gd`、`beamyard/config.py`
 - 生成：`godot/scripts/claude/config_fallback.gd`（`_forms_for_type`、`_mold_errors`、`_line_def_from_ctx`）

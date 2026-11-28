@@ -80,7 +80,7 @@ func _initialize() -> void:
 	_expect(int(_wb.get("_mode")) == WorkbenchMode.M.AI, "模式该变成模式二")
 	_expect(_wb.get_parent() == root, "工作台该还在原处")
 	_check_camera(cam, "切到模式二")
-	_check_rect(rect0, "切到模式二")
+	_check_canvas_full(rect0, "切到模式二")
 
 	# ── 切到模式三（回放）：**跟着项目走**（2026-09-21）──────────────
 	#
@@ -95,7 +95,7 @@ func _initialize() -> void:
 		_expect(_wb.get_instance_id() == id0, "切到模式三**也不许重建**")
 		_expect(int(_wb.get("_mode")) == WorkbenchMode.M.REPLAY, "模式该变成模式三")
 		_check_camera(cam, "切到模式三")
-		_check_rect(rect0, "切到模式三")
+		_check_canvas_full(rect0, "切到模式三")
 	else:
 		# 这个项目没跑过试运行 —— 那它该**如实拒绝**，别假装能进
 		_expect(b_rep != null and b_rep.disabled, "项目里没有 run 时「施工回放」该是灰的")
@@ -127,10 +127,19 @@ func _check_camera(cam: Camera2D, what: String) -> void:
 		"%s后相机 zoom 该逐位不变，实得 %s" % [what, str(cam.zoom)])
 
 
-## **切模式不许改画布矩形一个像素** —— 浮层化的全部意义（第 2b 批）。
+## 切回编辑态：左栏固定回来，画布矩形该恢复到原样。
 func _check_rect(want: Rect2, what: String) -> void:
 	var got := (_wb.get("_canvas_rect") as Control).get_global_rect()
-	_expect(got == want, "%s后画布矩形该不变 —— 实得 %s → %s" % [what, str(want), str(got)])
+	_expect(got == want, "%s后画布矩形该恢复 —— 实得 %s → %s" % [what, str(want), str(got)])
+
+
+## 非编辑态：左栏让位，画布铺满（左边界更左、宽度更大）。
+func _check_canvas_full(edit_rect: Rect2, what: String) -> void:
+	var got := (_wb.get("_canvas_rect") as Control).get_global_rect()
+	_expect(got.position.x < edit_rect.position.x - 1.0,
+		"%s后画布左边界该左移 —— 实得 %s → %s" % [what, str(edit_rect), str(got)])
+	_expect(got.size.x > edit_rect.size.x + 1.0,
+		"%s后画布该变宽（左栏让位）—— 实得 %s → %s" % [what, str(edit_rect), str(got)])
 
 
 func _expect(cond: bool, msg: String) -> void:

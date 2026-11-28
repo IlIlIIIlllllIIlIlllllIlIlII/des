@@ -218,6 +218,8 @@ var _mouse_world := Vector2.ZERO
 var _panning := false
 ## 编辑层“墨”的缩放基线：站点框/轨道选中框按 1/zoom 算线宽，缩放变了必须重绘。
 var _ink_zoom := Vector2(-1, -1)
+## 全局资源配色（`res://resources/resource_colors.json`）；启动读一次，画布/按钮共用。
+var _resource_colors: Dictionary = {}
 var _pan_last := Vector2.ZERO
 
 # 面板引用
@@ -239,6 +241,9 @@ var _ui_building := false
 func _ready() -> void:
 	# 根 Control 放行：让画布区域的鼠标事件落到 _unhandled_input（否则被根 STOP 吞掉）
 	mouse_filter = Control.MOUSE_FILTER_PASS
+	# 全局配色先就位：`_bind_ui()` 会按它给资源按钮上色。
+	_resource_colors = ResourceColors.load_global()
+	StationNode.resource_colors = _resource_colors
 	_bind_ui()
 	_session = WorkbenchMode.CanvasSession.new(_canvas)
 	# **两条入口，行为分得清清楚楚**（2026-09-21 的选择页）：
@@ -548,10 +553,9 @@ func _apply_mode() -> void:
 		_canvas.set_station_labels_enabled(editing)
 	for c in _edit_only:
 		c.visible = editing
-	if _right_panel != null:
-		_right_panel.visible = _mode != WorkbenchMode.M.AI
 	if _ai_panel != null:
 		_ai_panel.visible = _mode == WorkbenchMode.M.AI
+	_update_panels()
 	if _mode == WorkbenchMode.M.AI:
 		_enter_ai()
 	if _mode == WorkbenchMode.M.REPLAY:
@@ -1095,10 +1099,67 @@ func _finish_rail(world: Vector2) -> void:
 	_rail_preview.visible = false
 	_rail_drawing = false
 	_rebuild_tracks()
+	# 铺完直接选中新轨：龙门吊轨的右侧面板里就能「添加龙门吊」。
+	_select_rail(rail_def)
 	_rail_draw_btn.set_pressed_no_signal(false)
 	_set_tool()
 	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
 	_show_toast("已铺设 %s「%s」" % [names[_rail_kind_idx], id])
+
+
+## 某条龙门吊轨上已经放了几台龙门吊。
+func _gantries_on_rail(rid: String) -> Array:
+	var out: Array = []
+	for s in _layout.stations:
+		var sd := s as StationDef
+		if sd.type == "mover" and sd.rail == rid:
+			out.append(sd)
+	return out
+
+
+## 从轨道属性面板添加一台龙门吊：属于这条轨，数量不限。
+func _add_gantry_to_rail(rd: Dictionary) -> void:
+	if not Paths.is_scheme(AppState.scheme_root):
+		_ensure_project("添加龙门吊", _add_gantry_to_rail.bind(rd))
+		return
+	var rid := str(rd.get("id", ""))
+	var ends: Array = rd.get("ends", [])
+	if rid == "" or ends.size() != 2:
+		return
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var len_m := a.distance_to(b) * _layout.scale_m_per_px
+	var existing := _gantries_on_rail(rid)
+	var target := len_m * (float(existing.size()) + 1.0) / (float(existing.size()) + 2.0)
+	var sd := StationDef.new()
+	sd.type = "mover"
+	sd.label = "龙门吊"
+	sd.id = _unique_id("gantry")
+	sd.rail = rid
+	sd.plan_w_m = 3.0
+	sd.plan_d_m = 4.0
+	sd.params["speed_mps"] = 0.5
+	# 在轨上找离目标位置最近、且不与已有资源重叠的槽位。
+	# 龙门吊的**可视框**有 96×68px 保底，不能用“物理 3m 宽”去算间距。
+	var best := -1.0
+	var best_d := INF
+	for k in range(1, 12):
+		var cand := len_m * float(k) / 12.0
+		_set_offset_on_rail(sd, cand)
+		if _find_overlap(sd, sd.pos_px) == null:
+			var d := absf(cand - target)
+			if d < best_d:
+				best_d = d
+				best = cand
+	if best < 0.0:
+		_show_toast("这条轨上已经没有能放龙门吊的空位了；先沿轨挪开已有资源。")
+		return
+	_set_offset_on_rail(sd, best)
+	_layout.stations.append(sd)
+	_rebuild_tracks()
+	# 保持轨道选中：面板里的台数会刷新，方便连续添加。
+	_set_selection([], [rd])
+	_show_toast("已添加龙门吊 %s（选中它可改速度）" % sd.id)
 
 
 ## 端头基准：{"axis": "x"|"y", "head": float, "tail": float}
@@ -1214,7 +1275,48 @@ func _make_template_button(t: Dictionary) -> Button:
 	b.custom_minimum_size = Vector2(0, 34)
 	# **绑整条模板，不绑 type**：三种胎架同 type、不同预置 params。
 	b.gui_input.connect(_on_template_gui_input.bind(t))
+	# 颜色键也绑整条模板：jigs 的顶/底板各自一色。
+	var key := ResourceColors.key_for_template(t)
+	b.set_meta("color_key", key)
+	_style_palette_button(b, ResourceColors.color_for_key(key, _resource_colors))
 	return b
+
+
+func _style_palette_button(b: Button, color: Color) -> void:
+	var normal := StyleBoxFlat.new()
+	normal.bg_color = color.darkened(0.35)
+	normal.border_color = color.darkened(0.10)
+	normal.set_border_width_all(1)
+	normal.set_corner_radius_all(4)
+	normal.content_margin_left = 10.0
+	normal.content_margin_right = 10.0
+	normal.content_margin_top = 4.0
+	normal.content_margin_bottom = 4.0
+	var hover := normal.duplicate() as StyleBoxFlat
+	hover.bg_color = color.darkened(0.18)
+	var pressed := normal.duplicate() as StyleBoxFlat
+	pressed.bg_color = color.darkened(0.55)
+	b.add_theme_stylebox_override("normal", normal)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", pressed)
+	b.add_theme_stylebox_override("focus", normal)
+	b.add_theme_color_override("font_color", UiStyle.TITLE)
+	b.add_theme_color_override("font_hover_color", UiStyle.TITLE)
+	b.add_theme_color_override("font_pressed_color", UiStyle.TITLE)
+
+
+func _apply_palette_colors() -> void:
+	var box := get_node_or_null("%PaletteItems") as Control
+	if box == null:
+		return
+	for c in box.get_children():
+		var b := c as Button
+		if b == null:
+			continue
+		var key := str(b.get_meta("color_key", ""))
+		if key == "":
+			continue
+		_style_palette_button(b, ResourceColors.color_for_key(key, _resource_colors))
 
 
 func _on_template_gui_input(event: InputEvent, t: Dictionary) -> void:
@@ -1831,6 +1933,37 @@ func _set_selection(defs: Array, rails: Array) -> void:
 ## 把 `_sel_defs` / `_sel_rails` 映射成节点高亮，并派生"主选"。
 ## **节点重建后必须调**（`_rebuild_station_nodes()` 会把节点全部释放）——
 ## 这也是选中集存"模型对象"而不是"节点"的原因。
+## 编辑面板的自动显隐：
+##   · 左栏资源模板：编辑态显示；拖动画布/资源/铺轨时收起；
+##   · 右栏属性面板：**只有选中了站点/轨道才显示**，其余时间让位给画布。
+func _panels_hidden_for_drag() -> bool:
+	return _panning or _drag_node != null or _g_drag or _marqueeing \
+		or not _template_drag.is_empty() or _rail_drawing
+
+
+func _update_panels() -> void:
+	if _left_panel == null or _right_panel == null:
+		return
+	var editing := _mode == WorkbenchMode.M.EDIT
+	var hiding := _panels_hidden_for_drag()
+	# 左栏是**固定工具区**：编辑态常驻，拖拽也不收起；画布从它右边开始。
+	# AI/回放时左栏让位，画布铺回最左边。
+	var show_left := editing
+	var show_right := editing and not hiding and _selection_count() > 0
+	if _left_panel.visible != show_left:
+		_left_panel.visible = show_left
+	if _right_panel.visible != show_right:
+		_right_panel.visible = show_right
+	if _canvas != null:
+		var margin := 0.0
+		if show_left:
+			margin = _left_panel.size.x
+			if margin <= 0.0:
+				margin = 170.0   # 首帧还没排版时的兜底，与 Workbench.tscn 的 LeftPanel 宽度一致
+		if not is_equal_approx(_canvas.offset_left, margin):
+			_canvas.offset_left = margin
+
+
 func _sync_selection_visuals() -> void:
 	_selected = null
 	for c in _stations_layer.get_children():
@@ -1848,6 +1981,7 @@ func _sync_selection_visuals() -> void:
 			rn.selected = on2
 			rn.queue_redraw()
 	_selected_rail = _sel_rails[0] if not _sel_rails.is_empty() else {}
+	_update_panels()
 
 
 ## Shift+点：切换单个站点的在选状态（加选/减选），轨道选中集保持不动。
@@ -1919,6 +2053,7 @@ func _process(_delta: float) -> void:
 	#  ——比如 AI 落盘——也是要存下来的）。**必须在 `return` 之前**。
 	_autosave_tick(_delta)
 	_watch_ink_zoom()
+	_update_panels()
 	# **冻结时只留平移轮询** —— 拖拽/幽灵/框选在非编辑态本来就不可达
 	# （输入入口已经拦掉了），但显式写在这里，是为了不依赖"上面已经拦住了"这件事。
 	if not _canvas.is_editable() and not _panning:
@@ -2858,9 +2993,9 @@ func _migrate_legacy(project: String, scheme: String) -> void:
 ## 给属性面板里的**自动折行 Label** 一个确定的最小宽度。
 ## 自动折行的 Label 在拿到真实宽度之前宽度是 0，Godot 会按"一行一个字符"折行算最小高度
 ## —— 一行提示能报出几百像素，把面板最小高度顶穿窗口、逼得画布重排（画面瞬移）。
-## 宽度取右侧面板的最小宽度（`Workbench.tscn` 里 `RightTabs` 的 420）减去左右内边距。
+## 宽度取右侧面板的最小宽度（`Workbench.tscn` 里 `RightPanel` 的 340）减去左右内边距。
 func _inspector_min_width(l: Label) -> void:
-	l.custom_minimum_size = Vector2(388, 0)
+	l.custom_minimum_size = Vector2(308, 0)
 
 
 func _rebuild_inspector() -> void:
@@ -2901,7 +3036,7 @@ func _rebuild_inspector() -> void:
 	_inspector_box.add_child(id_edit)
 
 	var note := Label.new()
-	note.text = "每个资源 = 1 个单位；数量 = 画布上放置的个数（存梁台座用矩阵批量铺）"
+	note.text = "每个资源 = 1 个单位；画布上放几个就是几个。"
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	# **必须给个最小宽度**：自动折行的 Label 在拿到真实宽度之前宽是 0，
 	# Godot 就按"一行一个字符"折行算最小高度 —— 实测这个 1 行提示报出 677px，
@@ -3178,6 +3313,125 @@ func _rebuild_inspector() -> void:
 		jh.add_theme_color_override("font_color", UiStyle.MUTED)
 		_inspector_box.add_child(jh)
 
+	# 存梁台座也按梁长/截面区分；未设置 = 通用存梁位（老布局/通吃）。
+	if sd.type == "storage":
+		_inspector_box.add_child(_auto_size_check(sd))
+		var slen := SpinBox.new()
+		slen.name = "StorageLength"
+		slen.min_value = 0.0
+		slen.max_value = 200.0
+		slen.step = 1.0
+		slen.value = float(sd.params.get("length_m", 0.0))
+		slen.tooltip_text = "这个存梁位能放的梁长（米）；0 = 未设置（通用）"
+		slen.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可存梁长（米，0 = 未设置/通用）"))
+		_inspector_box.add_child(slen)
+
+		var ssec_values := ["", "box", "t", "double_t"]
+		var ssec_names := ["不区分", "小箱梁", "单T梁", "双T梁"]
+		var ssec := OptionButton.new()
+		ssec.name = "StorageSection"
+		for n in ssec_names:
+			ssec.add_item(n)
+		ssec.selected = maxi(0, ssec_values.find(str(sd.params.get("section", ""))))
+		ssec.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(ssec_values[clampi(idx, 0, ssec_values.size() - 1)])
+			if v == "":
+				sd.params.erase("section")
+			else:
+				sd.params["section"] = v
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("截面"))
+		_inspector_box.add_child(ssec)
+
+		var sh := Label.new()
+		sh.text = "未设置 = 通用存梁位；设置后只放匹配的梁。"
+		sh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(sh)
+		sh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		sh.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(sh)
+
+	# 养护棚只按梁长区分：**没有截面字段**（棚子不区分箱/T）。
+	if sd.type in ["cure", "curing"]:
+		_inspector_box.add_child(_auto_size_check(sd))
+		var clen := SpinBox.new()
+		clen.name = "CureLength"
+		clen.min_value = 0.0
+		clen.max_value = 200.0
+		clen.step = 1.0
+		clen.value = float(sd.params.get("length_m", 0.0))
+		clen.tooltip_text = "能容纳的梁长（米）；0 = 未设置（通用）"
+		clen.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可容纳梁长（米，0 = 未设置/通用）"))
+		_inspector_box.add_child(clen)
+		var ch := Label.new()
+		ch.text = "未设置 = 通用；设置后只放匹配梁长的梁。"
+		ch.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(ch)
+		ch.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		ch.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(ch)
+
+	# 装车台/外模台座承梁：梁长 + 截面。
+	if sd.type in ["truck", "bed"]:
+		_inspector_box.add_child(_auto_size_check(sd))
+		var rlen := SpinBox.new()
+		rlen.name = "ResourceLength"
+		rlen.min_value = 0.0
+		rlen.max_value = 200.0
+		rlen.step = 1.0
+		rlen.value = float(sd.params.get("length_m", 0.0))
+		rlen.tooltip_text = "能承放的梁长（米）；0 = 未设置（通用）"
+		rlen.value_changed.connect(func(v: float) -> void:
+			if v <= 0.0:
+				sd.params.erase("length_m")
+			else:
+				sd.params["length_m"] = float(v)
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("可承放梁长（米，0 = 未设置/通用）"))
+		_inspector_box.add_child(rlen)
+
+		var rsec_values := ["", "box", "t", "double_t"]
+		var rsec_names := ["不区分", "小箱梁", "单T梁", "双T梁"]
+		var rsec := OptionButton.new()
+		rsec.name = "ResourceSection"
+		for n in rsec_names:
+			rsec.add_item(n)
+		rsec.selected = maxi(0, rsec_values.find(str(sd.params.get("section", ""))))
+		rsec.item_selected.connect(func(idx: int) -> void:
+			var v: String = str(rsec_values[clampi(idx, 0, rsec_values.size() - 1)])
+			if v == "":
+				sd.params.erase("section")
+			else:
+				sd.params["section"] = v
+			_apply_auto_size(sd)
+			_redraw_selected())
+		_inspector_box.add_child(_label("截面"))
+		_inspector_box.add_child(rsec)
+
+		var rh := Label.new()
+		rh.text = "未设置 = 通用；设置后只放匹配的梁。"
+		rh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(rh)
+		rh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		rh.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(rh)
+
 	var del := Button.new()
 	del.text = "删除该站点"
 	if _selected != null and _selected.def != null:
@@ -3215,6 +3469,26 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 		_rebuild_rail_nodes())
 	_inspector_box.add_child(_label("轨距（米）"))
 	_inspector_box.add_child(gauge)
+
+	# 龙门吊轨：龙门吊属于这条轨，直接在轨道属性里加，不用再从资源面板拖。
+	if str(rd.get("kind", "")) == "gantry":
+		var gantries := _gantries_on_rail(str(rd.get("id", "")))
+		var gh := Label.new()
+		gh.text = "本轨龙门吊：%d 台" % gantries.size()
+		gh.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+		gh.add_theme_color_override("font_color", UiStyle.TEXT)
+		_inspector_box.add_child(gh)
+		var add_g := Button.new()
+		add_g.text = "＋ 添加龙门吊"
+		add_g.pressed.connect(_add_gantry_to_rail.bind(rd))
+		_inspector_box.add_child(add_g)
+		var gn := Label.new()
+		gn.text = "添加后在画布上沿轨拖动；选中某一台龙门吊可改速度。"
+		gn.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(gn)
+		gn.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		gn.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(gn)
 
 	# 横移轨：端头换向装置参数（同一端的多条横移轨共享一套值，改一条即该端全部同步）
 	if str(rd.get("role", "")) == "xfer":
@@ -3616,7 +3890,8 @@ func _auto_size_check(sd: StationDef) -> CheckBox:
 
 
 func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
-	if sd.type == "form" or sd.type == "jigs" or sd.type == "pallet":
+	if sd.type in ["form", "jigs", "pallet", "storage", "cure", "curing",
+			"truck", "bed"]:
 		sd.params["auto_size"] = false
 		if _insp_auto_check != null:
 			_insp_auto_check.set_pressed_no_signal(false)
@@ -3647,8 +3922,8 @@ func _rail_is_horizontal(sd: StationDef) -> bool:
 
 
 func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
-	if (sd.type != "form" and sd.type != "jigs" and sd.type != "pallet") \
-			or not _auto_size_on(sd):
+	if not (sd.type in ["form", "jigs", "pallet", "storage", "cure", "curing",
+			"truck", "bed"]) or not _auto_size_on(sd):
 		return
 	var lm := float(sd.params.get("length_m", 0.0))
 	var sec := str(sd.params.get("section", ""))
