@@ -34,8 +34,11 @@ func _initialize() -> void:
 	await _test_dialog_defaults_and_cancel()
 	await _test_create_plain_line()
 	await _test_create_spec_line_and_jigs_rule()
+	await _test_line_rail_edit()
 	_test_numbering_and_duplicate()
 	await _test_cancel_hooks()
+	await _test_ordinary_rail_adoption()
+	await _test_draw_forward_autoid()
 
 	# 无项目那条路要**独占 workbench**（AppState 是全局的；两个实例会互相写盘）
 	_wb.queue_free()
@@ -202,13 +205,119 @@ func _test_create_spec_line_and_jigs_rule() -> void:
 	_ok(jig.rail == str(rail.get("id", "")),
 		"胎架拖到前进轨上该吸附成挂轨站（line_contexts 只认挂轨胎架），实得 rail=「%s」"
 			% jig.rail)
-	jig.params["length_m"] = 24.0
-	jig.params["section"] = "box"
-	_wb.call("_apply_auto_size", jig, false)
+	_ok(float(jig.params.get("length_m", 0.0)) == 24.0
+		and str(jig.params.get("section", "")) == "box",
+		"拖到产线上的胎架该自动继承本线规格，实得 %s" % str(jig.params))
 	GeneratorUtil.ensure_derived(layout)
 	var res2 := ConfigFallback.build(layout, plan)
 	_ok((res2["errors"] as PackedStringArray).is_empty(),
 		"补了同规格胎架后生成该干净，实得 %s" % str(res2["errors"]))
+
+
+## 轨道面板 = 产线聚合编辑器：改一项写透全线的站；老布局不迁移。
+func _test_line_rail_edit() -> void:
+	var layout: YardLayout = _wb.get("_layout")
+	var rail := _rail_by_line(layout, "L02")
+	_ok(bool(rail.get("auto_layout", false)), "向导生成的线该带 auto_layout")
+	var rid := str(rail.get("id", ""))
+
+	# 面板真的挂上了产线字段
+	_wb.call("_select_rail", rail)
+	await process_frame
+	var box: Control = _wb.get("_inspector_box")
+	for n in ["LineId", "LineZone", "LineSection", "LineLength", "LineMold"]:
+		_ok(box.find_child(n, true, false) != null, "轨道面板该有产线字段 %s" % n)
+	var sec_opt := box.find_child("LineSection", true, false) as OptionButton
+	var len_spin := box.find_child("LineLength", true, false) as SpinBox
+	var mold_opt := box.find_child("LineMold", true, false) as OptionButton
+	if sec_opt == null or len_spin == null or mold_opt == null:
+		return
+
+	# 改截面（走面板控件）→ 模板/台座/胎架；养护棚不写截面
+	sec_opt.selected = 2          # values: ["", box, t, double_t]
+	sec_opt.item_selected.emit(2)
+	await process_frame
+	var sts := _stations_on(layout, rid)
+	var form := _station_of(sts, "form")
+	var pallet := _station_of(sts, "pallet")
+	var cure := _station_of(sts, "cure")
+	var jig := _station_of(sts, "jigs")
+	_ok(form != null and pallet != null and jig != null and cure != null, "本线四类资源该都在")
+	if form == null or pallet == null or jig == null or cure == null:
+		return
+	_eq(str(form.params.get("section", "")), "t", "模板截面同步")
+	_eq(str(pallet.params.get("section", "")), "t", "台座截面同步")
+	_eq(str(jig.params.get("section", "")), "t", "胎架截面同步")
+	_ok(not cure.params.has("section"), "养护棚不该有截面（它不区分箱/T）")
+
+	# 改边中（走面板控件）→ 只模板
+	mold_opt.selected = 2         # values: ["", mid, edge, both]
+	mold_opt.item_selected.emit(2)
+	await process_frame
+	_eq(str(form.params.get("mold", "")), "edge", "模板边中同步")
+	_ok(not pallet.params.has("mold") and not jig.params.has("mold"), "台座/胎架不该有边中")
+
+	# 混规格检测：一个站长度不同 → 聚合判混合；改一项就统一
+	form.params["length_m"] = 25.0
+	var spec := ConfigFallback.line_spec(layout, rail)
+	_ok(bool(spec.get("length_mixed", false)), "一个站长度不同该判混规格")
+	len_spin.value = 30.0         # 走面板控件 → 写透 + 重排
+	await process_frame
+	spec = ConfigFallback.line_spec(layout, rail)
+	_ok(not bool(spec.get("length_mixed", false)) and float(spec.get("length_m", 0.0)) == 30.0,
+		"改梁长该统一并清掉混规格，实得 %s" % str(spec))
+	for sd in _stations_on(layout, rid):
+		_eq(float((sd as StationDef).params.get("length_m", 0.0)), 30.0,
+			"%s 的梁长该同步成 30" % (sd as StationDef).type)
+
+	# auto_layout 的线改梁长会紧贴重排 + 线长跟着变
+	var ends: Array = rail.get("ends", [])
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var rail_len_m := a.distance_to(b) * layout.scale_m_per_px
+	var want_m := 4.0 * 30.0 + 3.0 * (_gap_px() * layout.scale_m_per_px)
+	_ok(absf(rail_len_m - want_m) <= 0.2,
+		"线长该是四个 30m 框 + 3 个 1px 间隙：实得 %.2fm 想要 %.2fm" % [rail_len_m, want_m])
+	_eq(str(_wb.call("_first_line_overlap", rail)), "", "重排后本线不该有不允许的重叠")
+
+	# 更新计划里的型再到 30m/t/edge，生成该干净
+	var plan := _two_type_plan()
+	var t2: BeamTypeDef = plan.types[1]
+	t2.length_m = 30.0
+	t2.section = "t"
+	t2.mold = "edge"
+	var res := ConfigFallback.build(layout, plan)
+	_ok((res["errors"] as PackedStringArray).is_empty(),
+		"按新规格生成该干净，实得 %s" % str(res["errors"]))
+
+	# 编号唯一性 / 工区非空
+	_ok(not bool(_wb.call("_try_set_line_id", rail, "L01")), "重复的产线编号该拒绝")
+	_ok(not bool(_wb.call("_try_set_line_id", rail, "")), "空的产线编号该拒绝")
+	_ok(not bool(_wb.call("_try_set_zone", rail, "")), "空的工区该拒绝")
+	_ok(bool(_wb.call("_try_set_line_id", rail, "L02")), "改回原编号该成功")
+
+	# 视觉层级：移动台座画在固定资源上面；选中提到最上；标签层知道选中
+	var layer: Node = _wb.get("_stations_layer")
+	var pz := -1
+	var fz := -1
+	for c in layer.get_children():
+		var n := c as StationNode
+		if n.def == pallet:
+			pz = n.z_index
+		elif n.def == form:
+			fz = n.z_index
+	_ok(pz > fz, "移动台座该画在模板上面（pz=%d fz=%d）" % [pz, fz])
+	_wb.call("_set_selection", [form], [])
+	await process_frame
+	for c in layer.get_children():
+		var n := c as StationNode
+		if n.def == form:
+			_eq(n.z_index, 2, "选中的站该提到最上面")
+	var labels: Node = (_wb.get("_canvas") as Node).get("screen_labels")
+	var sel: Array = labels.get("_selected")
+	_ok(sel.has(form), "标签层该拿到当前选中的站（选中标签优先）")
+	_wb.call("_set_selection", [], [])
+	await process_frame
 
 
 func _test_numbering_and_duplicate() -> void:
@@ -243,6 +352,122 @@ func _test_cancel_hooks() -> void:
 	await _open_and_submit(_wb, "L03", "Z1", 0, 0.0, 0)
 	_wb.call("_clear_inflight_gestures")
 	_ok((_wb.get("_line_pending") as Dictionary).is_empty(), "切模式该清掉向导")
+
+
+## 普通台车轨（不是向导生成的）也要能用规格聚合；升格成生产线后才有编号/工区。
+func _test_ordinary_rail_adoption() -> void:
+	var layout: YardLayout = _wb.get("_layout")
+	# 画一条普通台车线（无 role）
+	_wb.set("_rail_kind_idx", 0)
+	_wb.set("_rail_draw_from", Vector2(200, 650))
+	_wb.call("_finish_rail", Vector2(1200, 650))
+	await process_frame
+	var plain: Dictionary = layout.rails[layout.rails.size() - 1]
+	_eq(str(plain.get("role", "")), "", "普通台车线不该有 role")
+	_eq(str(plain.get("line_id", "")), "", "普通台车线不该自动拿产线编号")
+	_ok(bool(_wb.call("_is_build_rail", plain)), "普通台车轨该算可聚合规格的轨")
+	_ok(not bool(_wb.call("_is_line_rail", plain)), "没编号/没 role 还不是产线")
+
+	var box: Control = _wb.get("_inspector_box")
+	_ok(box.find_child("LineSection", true, false) != null,
+		"普通台车轨也该有截面/梁长/边中的聚合编辑")
+	_ok(box.find_child("LineId", true, false) == null, "升格前不该有产线编号")
+	_ok(box.find_child("MakeLine", true, false) != null, "该有「设为生产线」入口")
+
+	# 普通轨上拖一个模板，然后从轨道面板改规格
+	_wb.call("_place_template", {"type": "form", "label": "模板"}, Vector2(420, 650))
+	await process_frame
+	var form := layout.stations[layout.stations.size() - 1] as StationDef
+	_eq(form.rail, str(plain.get("id", "")), "模板该吸附到普通台车轨")
+	_wb.call("_select_rail", plain)
+	await process_frame
+	box = _wb.get("_inspector_box")
+	var sec_opt := box.find_child("LineSection", true, false) as OptionButton
+	var len_spin := box.find_child("LineLength", true, false) as SpinBox
+	if sec_opt == null or len_spin == null:
+		return
+	sec_opt.selected = 1
+	sec_opt.item_selected.emit(1)
+	len_spin.value = 24.0
+	await process_frame
+	_eq(str(form.params.get("section", "")), "box", "普通轨上改截面也该写透")
+	_eq(float(form.params.get("length_m", 0.0)), 24.0, "普通轨上改梁长也该写透")
+
+	# 再拖一个模板 → 自动继承本轨规格（普通轨也要有）
+	_wb.call("_place_template", {"type": "form", "label": "模板"}, Vector2(820, 650))
+	await process_frame
+	var form2 := layout.stations[layout.stations.size() - 1] as StationDef
+	_ok(float(form2.params.get("length_m", 0.0)) == 24.0
+		and str(form2.params.get("section", "")) == "box",
+		"拖到普通台车轨上的资源也该继承本轨规格，实得 %s" % str(form2.params))
+
+	# 升格：role/line_id/zone/line_kind 一起补齐，编号接下一个
+	_wb.call("_promote_to_line", plain)
+	for i in 2:
+		await process_frame
+	_eq(str(plain.get("role", "")), "forward", "升格后该是前进线")
+	_eq(str(plain.get("line_id", "")), "L03", "升格后该分配下一个编号")
+	_eq(str(plain.get("zone", "")), "Z1", "空工区该补 Z1")
+	_eq(str(plain.get("line_kind", "")), "flexible_ring", "该补线型")
+	_wb.call("_select_rail", plain)   # 刚才选中的是拖上来的模板，重新选回轨道
+	await process_frame
+	box = _wb.get("_inspector_box")
+	_ok(box.find_child("LineId", true, false) != null, "升格后面板该出现产线编号")
+
+	# 返回轨不显示梁规格/升格入口
+	_wb.set("_rail_kind_idx", 2)
+	_wb.set("_rail_draw_from", Vector2(200, 800))
+	_wb.call("_finish_rail", Vector2(1200, 800))
+	await process_frame
+	var ret: Dictionary = layout.rails[layout.rails.size() - 1]
+	_eq(str(ret.get("role", "")), "return", "最后一条该是返回轨")
+	_wb.call("_select_rail", ret)
+	await process_frame
+	box = _wb.get("_inspector_box")
+	_ok(box.find_child("LineSection", true, false) == null, "返回轨不该有梁规格")
+	_ok(box.find_child("MakeLine", true, false) == null, "返回轨不该有升格入口")
+
+	# 用轨道类型下拉把它改成前进线 → 面板该立刻出现产线身份（延迟重建，别等重选）
+	_wb.call("_set_rail_type", ret, 1)
+	for i in 2:
+		await process_frame
+	_eq(str(ret.get("role", "")), "forward", "下拉改成前进线")
+	box = _wb.get("_inspector_box")
+	_ok(box.find_child("LineId", true, false) != null,
+		"改成前进线后，不重选轨道也该出现产线编号")
+
+	# 单线约束：移动台座不限；模板仍限 1 个（本线现在有 2 个模板）
+	for i in 2:
+		var p := StationDef.new()
+		p.type = "pallet"
+		p.label = "移动台座"
+		p.rail = str(plain.get("id", ""))
+		p.offset_m = float(i) * 10.0
+		layout.stations.append(p)
+	var errs: PackedStringArray = _wb.call("_rail_constraint_errors")
+	var joined := "\n".join(errs)
+	_ok(not joined.contains("移动台座"), "移动台座不该再被限制，实得 %s" % joined)
+	_ok(joined.contains("模板"), "模板超过 1 个仍该提示，实得 %s" % joined)
+
+
+## 画「台车前进线」也要自动带出下一个产线编号（不只是拖「生产线」向导）。
+func _test_draw_forward_autoid() -> void:
+	var layout: YardLayout = _wb.get("_layout")
+	var before := layout.rails.size()
+	_wb.set("_rail_kind_idx", 1)
+	for i in 2:
+		_wb.set("_rail_draw_from", Vector2(200, 900 + i * 80))
+		_wb.call("_finish_rail", Vector2(1200, 900 + i * 80))
+		await process_frame
+	_eq(layout.rails.size(), before + 2, "该画成两条前进线")
+	var r1: Dictionary = layout.rails[before]
+	var r2: Dictionary = layout.rails[before + 1]
+	_eq(str(r1.get("role", "")), "forward", "第一条该是前进线")
+	_eq(str(r2.get("role", "")), "forward", "第二条该是前进线")
+	_eq(str(r1.get("line_id", "")), "L04", "画第一条前进线该自动带出 L04")
+	_eq(str(r2.get("line_id", "")), "L05", "画第二条前进线该自动带出 L05")
+	_eq(str(r1.get("line_kind", "")), "flexible_ring", "自动补线型")
+	_eq(str(r2.get("line_kind", "")), "flexible_ring", "自动补线型")
 
 
 func _test_no_project_path() -> void:

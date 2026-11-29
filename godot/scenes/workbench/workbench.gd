@@ -113,6 +113,8 @@ const SETTINGS_SCENE := preload("res://scenes/workbench/SettingsDialog.tscn")
 const CONFIRM_SCENE := preload("res://scenes/workbench/ConfirmDialog.tscn")
 ## 「打开项目」框的场景。同上，一次性。
 const OPEN_PROJECT_SCENE := preload("res://scenes/workbench/OpenProjectDialog.tscn")
+## 「工艺配置」对话框（需求 + 工序用时）。懒建一次，模态。
+const CRAFT_SCENE := preload("res://scenes/workbench/CraftDialog.tscn")
 ## 选择页。**换场景**（不是切模式）—— 见 `_on_back_to_picker()`。
 const PICKER_SCENE := "res://scenes/picker/ProjectPicker.tscn"
 ## 新建项目时，第一个方案的默认名。
@@ -128,6 +130,8 @@ const NEW_PROJECT_SCENE := preload("res://scenes/workbench/NewProjectDialog.tscn
 ## 「新建项目」对话框。**懒建一次**（跟 `_settings` 一个道理）——
 ## 它只在**拖下第一个资源**时弹一次，之后项目就存在了。
 var _new_project: NewProjectDialog = null
+## 「工艺配置」对话框。懒建一次；确定后一次性应用需求类型 + 工序用时。
+var _craft_dialog: CraftDialog = null
 ## 「新建生产线」对话框的场景。懒建一次，见 `_open_line_dialog()`。
 const LINE_SCENE := preload("res://scenes/workbench/LineDialog.tscn")
 ## 「新建生产线」对话框。懒建一次 —— 改规格之后还要接着画线，跨两次交互活着。
@@ -756,20 +760,26 @@ func is_dirty() -> bool:
 	return _fingerprint() != _saved_fingerprint
 
 
-## 单线独占：一条正向轨道上 移动台座/模板 各限 1 个。
+## 单线约束：**移动台座不限**（台座池本来就按线切，一条线放多台是正常布置）；
+## **模板仍限 1 个**（本版一条线只放 1 个模板位）。
 ## 养护棚不计入 —— 返程线可以很长，串联多个养护棚是正常布置（靠"资源不可重叠"保证不叠）。
 func _check_rail_constraints() -> void:
+	for e in _rail_constraint_errors():
+		_show_toast("⚠ " + e)
+
+
+## 抽出成可断言的列表（`_check_rail_constraints()` 只负责把它变成 toast）。
+func _rail_constraint_errors() -> PackedStringArray:
+	var errs := PackedStringArray()
 	for r in _layout.rails:
 		var rid := str((r as Dictionary).get("id", ""))
-		var counts := {}
+		var forms := 0
 		for s in _layout.stations:
-			if s.rail != rid:
-				continue
-			if s.type in ["pallet", "form"]:
-				counts[s.type] = int(counts.get(s.type, 0)) + 1
-		for t in counts:
-			if int(counts[t]) > 1:
-				_show_toast("⚠ 轨道 %s 上「%s」超过 1 个（单线独占：移动台座/模板各限 1）" % [rid, t])
+			if s.rail == rid and s.type == "form":
+				forms += 1
+		if forms > 1:
+			errs.append("轨道 %s 上有 %d 个模板（一条线只放 1 个模板位）" % [rid, forms])
+	return errs
 
 
 # ---------------------------------------------------------------------------
@@ -1035,6 +1045,8 @@ func _bind_ui() -> void:
 	# 所以面板只发信号，不自己动手。
 	_ai_panel.plan_edited.connect(_on_plan_edited)
 	_ai_panel.brief_changed.connect(_on_brief_edited)
+	# 工序用时属于**布局**（`layout.process_times`）—— 写盘/指纹/快照/作废试运行全是现成的。
+	_ai_panel.process_times_changed.connect(_on_process_times_changed)
 	# 对比表里「用这份布局继续」→ **工作台去换**（换布局要动指纹与自动保存，
 	# 那是本文件的知识，不是回放面板的）。
 	_replay.restore_layout_requested.connect(_restore_layout_from_run)
@@ -1069,9 +1081,93 @@ func _sync_panel_tops() -> void:
 
 
 func _on_mode_button(m: int) -> void:
+	# 「工艺配置」不再切到右侧 AI 侧栏 —— 直接弹对话框（用户 2026-12-01 定）。
+	# AI 模式本身保留在代码里（测试/以后接入），只是这个按钮不再走它。
+	if m == WorkbenchMode.M.AI:
+		_open_craft_dialog()
+		_apply_mode_buttons()
+		return
 	if not set_mode(m):
 		# 没切成（守卫拒绝）—— 按钮得弹回去，否则它显示成"已经在那个模式了"
 		_apply_mode_buttons()
+
+
+## 打开「工艺配置」：需求（按规格）+ 工序用时。确定后一次性写盘并推给会话。
+func _open_craft_dialog() -> void:
+	if _layout == null or not Paths.is_scheme(AppState.scheme_root):
+		return
+	if _craft_dialog == null or not is_instance_valid(_craft_dialog):
+		# ⚠ 从场景实例化 —— 控件树在 CraftDialog.tscn 里。
+		_craft_dialog = CRAFT_SCENE.instantiate() as CraftDialog
+		_craft_dialog.saved.connect(_on_craft_saved)
+		add_child(_craft_dialog)
+	_craft_dialog.open_with(AppState.plan, _layout)
+
+
+func _on_craft_saved(types: Array, times: Dictionary, type_times: Dictionary) -> void:
+	var plan := AppState.plan
+	var old_keys := {}
+	for t0 in plan.types:
+		old_keys[str((t0 as BeamTypeDef).key)] = true
+	var new_keys := {}
+	for t0 in types:
+		new_keys[str((t0 as BeamTypeDef).key)] = true
+	# 被删掉的类型 → 连它的需求行一起删；没动过的行原样保留（含逐片/交期）。
+	var keep: Array[DemandRow] = []
+	for r0 in plan.rows:
+		var r := r0 as DemandRow
+		if old_keys.has(r.beam_type) and not new_keys.has(r.beam_type):
+			continue
+		keep.append(r)
+	plan.rows = keep
+	plan.types = types
+	# 每型对齐到它的需求行：无行 → 建一条汇总行；单汇总行 → 用 type.qty；多行/逐片 → 汇总回 type。
+	for t0 in types:
+		var t := t0 as BeamTypeDef
+		var rows: Array = []
+		for r0 in plan.rows:
+			var r := r0 as DemandRow
+			if r.beam_type == t.key:
+				rows.append(r)
+		# 行上的展示字段跟着类型走（不参与调度，只用于界面/追溯）。
+		for r in rows:
+			(r as DemandRow).type_label = t.label
+			(r as DemandRow).line = t.line
+			(r as DemandRow).zone = t.zone
+		if rows.is_empty():
+			var dr := DemandRow.new()
+			dr.beam_type = t.key
+			dr.qty = maxi(1, int(t.qty))
+			dr.release_time = t.release_time_h
+			dr.due_h = t.due_h
+			dr.line = t.line
+			dr.zone = t.zone
+			dr.type_label = t.label
+			plan.rows.append(dr)
+		elif rows.size() == 1 and (rows[0] as DemandRow).beam_id == "":
+			(rows[0] as DemandRow).qty = maxi(1, int(t.qty))
+		else:
+			var sum := 0
+			for r in rows:
+				sum += int((r as DemandRow).qty)
+			t.qty = sum
+			t.qty_raw = float(sum)
+			if t.rate_per_month > 0.0:
+				t.months = float(sum) / t.rate_per_month
+	_layout.process_times = times.duplicate(true)
+	# 只保留现存梁型的工艺覆盖，避免删行后留下孤儿。
+	var kept_tt := {}
+	for tk in type_times:
+		if new_keys.has(str(tk)):
+			kept_tt[str(tk)] = type_times[tk]
+	_layout.type_process_times = kept_tt
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	if _gen != null:
+		_gen.set_plan(AppState.plan)
+		_gen.set_layout(YardLayout.snapshot(_layout))
+	_show_toast("工艺配置已保存（需求 %d 条 · 工序用时 %d 项）"
+		% [types.size(), times.size()])
 
 
 func _make_button(text: String, cb: Callable) -> Button:
@@ -1158,9 +1254,20 @@ func _finish_rail(world: Vector2) -> void:
 	var rail_def := _rail_dict_for(_rail_kind_idx, _rail_draw_from, world)
 	rail_def["id"] = id
 	_snap_rail_ys(rail_def)  # 端点吸附到网格顶点
+	# 画「台车前进线」= 画一条产线：**自动带出下一个产线编号**，不用再手填。
+	# 普通台车线/返回轨/横移轨/龙门吊轨不写 line_id。
+	var auto_lid := ""
+	if str(rail_def.get("kind", "")) == "pallet" \
+			and str(rail_def.get("role", "")) == "forward":
+		auto_lid = _next_line_id()
+		rail_def["line_id"] = auto_lid
+		rail_def["line_kind"] = "flexible_ring"
 	_layout.rails.append(rail_def)
 	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
-	_finish_new_rail(rail_def, "已铺设 %s「%s」" % [names[_rail_kind_idx], id])
+	var msg := "已铺设 %s「%s」" % [names[_rail_kind_idx], id]
+	if auto_lid != "":
+		msg += " · 产线 %s（自动编号）" % auto_lid
+	_finish_new_rail(rail_def, msg)
 
 
 ## 新轨道的统一收尾（普通铺轨 / 生产线共用）。
@@ -1215,6 +1322,9 @@ func _finish_line_rail(world: Vector2) -> void:
 		"id": rail_id, "kind": "pallet", "role": "forward", "gauge_m": 1.0,
 		"line_id": lid, "zone": str(spec.get("zone", "")),
 		"line_kind": "flexible_ring",
+		# 向导生成 = 整条线由程序紧贴排的 → 以后改梁长默认自动重排。
+		# 手排的线没有这个键（false），改规格只同步属性、不动位置。
+		"auto_layout": true,
 		"ends": [[a.x, a.y], [a.x + dir.x * prov_px, a.y + dir.y * prov_px]],
 	}
 	_layout.rails.append(rail_def)
@@ -1277,6 +1387,231 @@ func _build_line_station_defs(spec: Dictionary, rail_id: String) -> Array:
 		_apply_auto_size(sd, false)
 		out.append(sd)
 	return out
+
+
+# ---------------------------------------------------------------------------
+# 产线（前进轨）的聚合规格
+#
+# 口径（用户 2026-11-29 定）：**轨道 = 生产线**，但规格不另存一份 ——
+# 仍写在吸附的站上，轨道面板只是"读一致值 + 写透"的聚合编辑器。
+# 这样老布局零迁移，生成器（`line_contexts`）一行不用改。
+# ---------------------------------------------------------------------------
+
+## 能承载"产线资源规格"的轨：台车轨，且不是返回轨/横移轨。
+## **普通折返线（role 空）也算** —— 它上面一样挂着模板/台座/养护棚，
+## 规格聚合一视同仁；只是它还没有产线身份。
+func _is_build_rail(rd: Dictionary) -> bool:
+	return str(rd.get("kind", "")) == "pallet" \
+		and str(rd.get("role", "")) in ["", "forward"]
+
+
+## 前进轨（可能还没写 line_id）。
+func _is_forward_rail(rd: Dictionary) -> bool:
+	return str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")) == "forward"
+
+
+## 这条轨是不是一条**可用于多梁型生成**的产线：前进轨 + `line_id`。
+## 与 `ConfigFallback.line_contexts()` 的判定同一口径。
+func _is_line_rail(rd: Dictionary) -> bool:
+	return _is_forward_rail(rd) and str(rd.get("line_id", "")) != ""
+
+
+## 挂在这条轨上的站，按沿线顺序。
+func _line_rail_stations(rd: Dictionary) -> Array:
+	var rid := str(rd.get("id", ""))
+	var out: Array = []
+	for s in _layout.stations:
+		var sd := s as StationDef
+		if sd.rail == rid:
+			out.append(sd)
+	out.sort_custom(func(a: StationDef, b: StationDef) -> bool: return a.offset_m < b.offset_m)
+	return out
+
+
+## 改一项产线规格 → 写透到本轨所有**支持该字段**的站。
+## 支持范围（与属性面板一致）：模板 长/截面/边中、台座 长/截面、
+## 胎架 长/截面、养护棚 只写长。
+func _apply_line_field(rd: Dictionary, field: String, value: Variant) -> void:
+	if not _is_build_rail(rd):
+		return
+	var rid := str(rd.get("id", ""))
+	# **先记住重排前的顺序**：`_apply_auto_size()` 会把超界站夹回轨端，
+	# 几个站可能被夹到同一个 offset 上 —— 之后再按 offset 排序就可能换位。
+	var order := _line_rail_stations(rd)
+	for s in _layout.stations:
+		var sd := s as StationDef
+		if sd.rail != rid:
+			continue
+		match field:
+			"length_m":
+				_set_param_or_erase(sd, "length_m", float(value))
+			"section":
+				if sd.type in ["form", "pallet", "jigs"]:
+					_set_param_or_erase(sd, "section", str(value))
+			"mold":
+				if sd.type == "form":
+					_set_param_or_erase(sd, "mold", str(value))
+		_apply_auto_size(sd, false)
+	# 梁长会改沿轨长度；截面/边中不改。自动紧贴的线顺手重排，手排的线只同步属性。
+	if field == "length_m":
+		if bool(rd.get("auto_layout", false)):
+			_reflow_line(rd, order)
+		else:
+			var hit := _first_line_overlap(rd)
+			if hit != "":
+				_show_toast("规格已同步；%s。可点「按当前规格紧贴重排本线」" % hit)
+	_rebuild_tracks()
+	_refresh_scenario_label()
+
+
+func _set_param_or_erase(sd: StationDef, key: String, value: Variant) -> void:
+	var empty := false
+	if value is float:
+		empty = float(value) <= 0.0
+	elif value is String:
+		empty = str(value).strip_edges() == ""
+	if empty:
+		sd.params.erase(key)
+	else:
+		sd.params[key] = value
+
+
+## 本线资源里第一处不允许的重叠（返回人话；没有返回空串）。
+func _first_line_overlap(rd: Dictionary) -> String:
+	for s in _line_rail_stations(rd):
+		var sd := s as StationDef
+		var hit := _find_overlap(sd, sd.pos_px)
+		if hit != null:
+			return _overlap_msg(sd, hit)
+	return ""
+
+
+## 把本轨的站按当前顺序重新紧贴排一遍，并把轨道长度改成实际跨度。
+## **起点不动、方向不动**；只重排挂在这条轨上的站。
+func _reflow_line(rd: Dictionary, order: Array = []) -> void:
+	var ends: Array = rd.get("ends", [])
+	if ends.size() != 2:
+		return
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	var dir := b - a
+	if dir.length() < 1e-3:
+		return
+	dir = dir.normalized()
+	var sts: Array = order if not order.is_empty() else _line_rail_stations(rd)
+	if sts.is_empty():
+		return
+	var m_per_px := _layout.scale_m_per_px
+	var horizontal := absf(dir.x) >= absf(dir.y)
+	var cursor := 0.0
+	for s in sts:
+		var sd := s as StationDef
+		_apply_auto_size(sd, false)
+		var gs := StationNode.geom_size(sd, m_per_px)
+		var along := gs.x if horizontal else gs.y
+		var center := cursor + along * 0.5
+		sd.offset_m = center * m_per_px
+		sd.pos_px = a + dir * center
+		cursor += along + LINE_GAP_PX
+	var total_px := maxf(cursor - LINE_GAP_PX, 1.0)
+	rd["ends"] = [[a.x, a.y], [a.x + dir.x * total_px, a.y + dir.y * total_px]]
+
+
+## 改产线编号：非空 + 不与其他轨重复。失败返回 false（调用方把输入框恢复原值）。
+func _try_set_line_id(rd: Dictionary, raw: String) -> bool:
+	var lid := raw.strip_edges()
+	var old := str(rd.get("line_id", ""))
+	if lid == old:
+		return true
+	if lid == "":
+		_show_toast("产线编号不能为空")
+		return false
+	for r in _layout.rails:
+		var other := r as Dictionary
+		if other == rd:
+			continue
+		if str(other.get("line_id", "")) == lid:
+			_show_toast("产线编号 %s 已被「%s」占用" % [lid, str(other.get("id", ""))])
+			return false
+	rd["line_id"] = lid
+	_rebuild_tracks()
+	_refresh_scenario_label()
+	return true
+
+
+## 改工区：非空即可（工区本身不做唯一性约束）。
+func _try_set_zone(rd: Dictionary, raw: String) -> bool:
+	var z := raw.strip_edges()
+	if z == str(rd.get("zone", "")):
+		return true
+	if z == "":
+		_show_toast("工区不能为空（例如 Z1）")
+		return false
+	rd["zone"] = z
+	_rebuild_tracks()
+	_refresh_scenario_label()
+	return true
+
+
+## 普通台车轨 → 生产线：改成前进线、分配下一个唯一编号、补齐线型/工区。
+##
+## **不动 `auto_layout`**：手排的轨不因为"升格成产线"就被重新紧贴，
+## 位置还是用户自己摆的；要重排可以点面板上的按钮。
+func _promote_to_line(rd: Dictionary) -> void:
+	if not _is_build_rail(rd) or _is_forward_rail(rd):
+		return
+	var lid := _next_line_id()
+	rd["role"] = "forward"
+	rd["line_id"] = lid
+	if str(rd.get("line_kind", "")) == "":
+		rd["line_kind"] = "flexible_ring"
+	if str(rd.get("zone", "")) == "":
+		rd["zone"] = "Z1"
+	_rebuild_tracks()
+	_refresh_scenario_label()
+	# 当前回调就在这块面板里 —— 延迟重建，别在信号里把发射者自己释放掉。
+	_rebuild_inspector.call_deferred()
+	_show_toast("已设为生产线 %s；返回线/横移轨需要自己补" % lid)
+
+
+## 拖到台车轨上的新资源**自动继承本轨规格**（缺什么再拖时不会拖出一个异类）。
+## 本线规格不一致时不猜——留给用户先统一。
+func _inherit_line_spec(sd: StationDef, rd: Dictionary) -> void:
+	if not _is_build_rail(rd):
+		return
+	if not (sd.type in ["form", "pallet", "jigs", "cure", "curing"]):
+		return
+	var spec := ConfigFallback.line_spec(_layout, rd)
+	if bool(spec.get("length_mixed", false)) or bool(spec.get("section_mixed", false)) \
+			or bool(spec.get("mold_mixed", false)):
+		return
+	var lm := float(spec.get("length_m", 0.0))
+	if lm > 0.0:
+		sd.params["length_m"] = lm
+	var sec := str(spec.get("section", ""))
+	if sec != "" and sd.type in ["form", "pallet", "jigs"]:
+		sd.params["section"] = sec
+	var mold := str(spec.get("mold", ""))
+	if mold != "" and sd.type == "form":
+		sd.params["mold"] = mold
+
+
+## 左侧（轨道面板）摘要：本线有哪些资源、规格是什么。
+func _line_resources_summary(rd: Dictionary) -> String:
+	var counts := {}
+	for s in _line_rail_stations(rd):
+		var t := (s as StationDef).type
+		counts[t] = int(counts.get(t, 0)) + 1
+	var names := {"form": "模板", "pallet": "移动台座", "cure": "养护棚",
+		"curing": "养护棚", "jigs": "胎架"}
+	var parts: PackedStringArray = []
+	for t in ["form", "pallet", "cure", "curing", "jigs"]:
+		if counts.has(t):
+			parts.append("%s×%d" % [str(names.get(t, t)), int(counts[t])])
+	var spec := ConfigFallback.line_spec(_layout, rd)
+	return "本线资源：%s；规格：%s" % [
+		" · ".join(parts) if not parts.is_empty() else "无",
+		ConfigFallback.line_spec_text(spec)]
 
 
 ## 左栏「生产线」入口：先选规格，再上膛画线。
@@ -1722,6 +2057,9 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 		_show_toast("已吸附到轨道 %s" % sd.rail)
 	elif not _rail_capable(sd.type):
 		_show_toast("「%s」不挂轨道，已自动移至轨外" % sd.label)
+	# 拖到产线轨上的资源自动继承本线规格 —— 这样"缺什么再拖"不会拖出一个异类。
+	if sd.rail != "":
+		_inherit_line_spec(sd, _find_rail(sd.rail))
 	# 预置了规格（梁长/截面）的模板：放置时就按规格套尺寸；重叠交给下面那道检查。
 	_apply_auto_size(sd, false)
 	var hit := _find_overlap(sd, sd.pos_px)
@@ -2238,6 +2576,11 @@ func _sync_selection_visuals() -> void:
 		if n.selected != on:
 			n.selected = on
 			n.queue_redraw()
+		# 选中的临时提到所有站点上面；松选后回落到类型层级（台座 = 1，其余 0）。
+		var base_z := 1 if n.def != null and n.def.type == "pallet" else 0
+		var want_z := 2 if on else base_z
+		if n.z_index != want_z:
+			n.z_index = want_z
 		if on and _selected == null:
 			_selected = n
 	for c in _rails_layer.get_children():
@@ -2247,6 +2590,9 @@ func _sync_selection_visuals() -> void:
 			rn.selected = on2
 			rn.queue_redraw()
 	_selected_rail = _sel_rails[0] if not _sel_rails.is_empty() else {}
+	# 标签层也要知道谁被选中：选中的标签优先占位（否则会被台座/别的站挤掉）。
+	if _canvas != null:
+		_canvas.set_station_label_selection(_sel_defs)
 	_update_panels()
 
 
@@ -3741,6 +4087,10 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	_inspector_box.add_child(_label("轨距（米）"))
 	_inspector_box.add_child(gauge)
 
+	# 台车轨（普通折返 / 前进线）都挂"本轨规格"；带 line_id 的前进轨再多产线身份。
+	if _is_build_rail(rd):
+		_build_line_inspector(rd)
+
 	# 龙门吊轨：龙门吊属于这条轨，直接在轨道属性里加，不用再从资源面板拖。
 	if str(rd.get("kind", "")) == "gantry":
 		var gantries := _gantries_on_rail(str(rd.get("id", "")))
@@ -3807,7 +4157,7 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 				var nd := (b - a).normalized() * (float(v) / _layout.scale_m_per_px)
 				rd["ends"] = [[a.x, a.y], [a.x + nd.x, a.y + nd.y]]
 				_rebuild_tracks())
-		_inspector_box.add_child(_label("长度（米）"))
+		_inspector_box.add_child(_label("轨道长度（米）"))
 		_inspector_box.add_child(len_spin)
 		_insp_rail_len = len_spin
 
@@ -3842,6 +4192,158 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 	del.text = "删除该轨道（含依附站点）"
 	del.pressed.connect(func(): _delete_rail(rd))
 	_inspector_box.add_child(del)
+
+
+## 产线（前进轨）面板：编号/工区 + 截面/梁长/边中 + 本线资源摘要。
+##
+## **写透、不另存**：这里的字段不是轨道自己的数据，改一项会写到所有吸附站上
+## （见 `_apply_line_field()`）。老布局的 `layout.json` 不需要新字段；
+## 生成器 `line_contexts()` 也仍然从站上读规格，一行不用改。
+func _build_line_inspector(rd: Dictionary) -> void:
+	var forward := _is_forward_rail(rd)
+	var is_line := _is_line_rail(rd)
+	var title := Label.new()
+	title.text = "产线（本轨）" if is_line \
+		else ("产线（本轨 · 待编号）" if forward else "本轨资源（台车线）")
+	title.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	title.add_theme_color_override("font_color", UiStyle.ACCENT)
+	_inspector_box.add_child(title)
+
+	var spec := ConfigFallback.line_spec(_layout, rd)
+	# 这两行必须在字段处理函数之前建好：lambda 按值捕获的是它们的**对象引用**。
+	var note := Label.new()
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_min_width(note)
+	note.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	note.add_theme_color_override("font_color", UiStyle.ACCENT)
+	var summary := Label.new()
+	summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_inspector_min_width(summary)
+	summary.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	summary.add_theme_color_override("font_color", UiStyle.MUTED)
+
+	if forward:
+		var lid := LineEdit.new()
+		lid.name = "LineId"
+		lid.text = str(rd.get("line_id", ""))
+		lid.placeholder_text = "产线编号（唯一，例如 L01）"
+		lid.tooltip_text = "本轨的产线编号；必须唯一。回车或点别处生效。"
+		var commit_lid := func(t: String) -> void:
+			if not _try_set_line_id(rd, t):
+				lid.text = str(rd.get("line_id", ""))
+		lid.text_submitted.connect(commit_lid)
+		lid.focus_exited.connect(func() -> void: commit_lid.call(lid.text))
+		_inspector_box.add_child(_label("产线编号"))
+		_inspector_box.add_child(lid)
+
+		var zone := LineEdit.new()
+		zone.name = "LineZone"
+		zone.text = str(rd.get("zone", ""))
+		zone.placeholder_text = "工区（例如 Z1）"
+		zone.tooltip_text = "本线工区；回车或点别处生效"
+		var commit_zone := func(t: String) -> void:
+			if not _try_set_zone(rd, t):
+				zone.text = str(rd.get("zone", ""))
+		zone.text_submitted.connect(commit_zone)
+		zone.focus_exited.connect(func() -> void: commit_zone.call(zone.text))
+		_inspector_box.add_child(_label("工区"))
+		_inspector_box.add_child(zone)
+		if not is_line:
+			var idh := Label.new()
+			idh.text = "填一个唯一的产线编号后，这条轨才会进入多梁型生成。"
+			idh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			_inspector_min_width(idh)
+			idh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+			idh.add_theme_color_override("font_color", UiStyle.MUTED)
+			_inspector_box.add_child(idh)
+	else:
+		var ph := Label.new()
+		ph.text = "这条台车轨还不是生产线。设为生产线会改成前进线、分配下一个产线编号、" \
+			+ "补齐工区（留空时 Z1）；返回线/横移轨仍需自己补。"
+		ph.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(ph)
+		ph.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		ph.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(ph)
+		var promote := Button.new()
+		promote.name = "MakeLine"
+		promote.text = "设为生产线"
+		promote.pressed.connect(_promote_to_line.bind(rd))
+		_inspector_box.add_child(promote)
+
+	var sec_values := ["", "box", "t", "double_t"]
+	var sec_names := ["未设置", "小箱梁", "单T梁", "双T梁"]
+	var sec_opt := OptionButton.new()
+	sec_opt.name = "LineSection"
+	for n in sec_names:
+		sec_opt.add_item(n)
+	sec_opt.selected = maxi(0, sec_values.find(str(spec.get("section", ""))))
+	sec_opt.tooltip_text = "本线能产的截面；改一项会同步到模板/台座/胎架"
+	sec_opt.item_selected.connect(func(idx: int) -> void:
+		_apply_line_field(rd, "section",
+			str(sec_values[clampi(idx, 0, sec_values.size() - 1)]))
+		_refresh_line_labels(rd, note, summary))
+	_inspector_box.add_child(_label("梁型（截面）"))
+	_inspector_box.add_child(sec_opt)
+
+	var len_spin := SpinBox.new()
+	len_spin.name = "LineLength"
+	len_spin.min_value = 0.0
+	len_spin.max_value = 300.0
+	len_spin.step = 0.5
+	len_spin.suffix = " m"
+	len_spin.value = float(spec.get("length_m", 0.0))
+	len_spin.tooltip_text = "本线的梁长（0 = 未设置）；改一项会同步到模板/台座/胎架/养护棚"
+	len_spin.value_changed.connect(func(v: float) -> void:
+		_apply_line_field(rd, "length_m", float(v))
+		_refresh_line_labels(rd, note, summary))
+	_inspector_box.add_child(_label("梁长（米，0 = 未设置）"))
+	_inspector_box.add_child(len_spin)
+
+	var mold_values := ["", "mid", "edge", "both"]
+	var mold_names := ["不区分", "中梁专用", "边梁专用", "边中共用"]
+	var mold_opt := OptionButton.new()
+	mold_opt.name = "LineMold"
+	for n in mold_names:
+		mold_opt.add_item(n)
+	mold_opt.selected = maxi(0, mold_values.find(str(spec.get("mold", ""))))
+	mold_opt.tooltip_text = "本线模板的边/中能力；改一项会同步到本线所有模板位"
+	mold_opt.item_selected.connect(func(idx: int) -> void:
+		_apply_line_field(rd, "mold",
+			str(mold_values[clampi(idx, 0, mold_values.size() - 1)]))
+		_refresh_line_labels(rd, note, summary))
+	_inspector_box.add_child(_label("边/中"))
+	_inspector_box.add_child(mold_opt)
+
+	var auto := CheckBox.new()
+	auto.text = "改梁长时自动紧贴重排本线"
+	auto.button_pressed = bool(rd.get("auto_layout", false))
+	auto.toggled.connect(func(on: bool) -> void: rd["auto_layout"] = on)
+	_inspector_box.add_child(auto)
+
+	var rearrange := Button.new()
+	rearrange.text = "按当前规格紧贴重排本线"
+	rearrange.pressed.connect(func() -> void:
+		_reflow_line(rd)
+		_rebuild_tracks()
+		_refresh_line_labels(rd, note, summary)
+		_show_toast("已按当前规格重排本线"))
+	_inspector_box.add_child(rearrange)
+
+	_inspector_box.add_child(note)
+	_inspector_box.add_child(summary)
+	_refresh_line_labels(rd, note, summary)
+
+
+## 混规格提示 + 本线资源摘要，跟着任何一项规格修改一起刷新。
+func _refresh_line_labels(rd: Dictionary, note: Label, summary: Label) -> void:
+	var spec := ConfigFallback.line_spec(_layout, rd)
+	var mixed := bool(spec.get("length_mixed", false)) \
+		or bool(spec.get("section_mixed", false)) \
+		or bool(spec.get("mold_mixed", false))
+	note.text = "本线资源规格不一致；在上面的字段里改一项就会统一。" if mixed else ""
+	note.visible = mixed
+	summary.text = _line_resources_summary(rd)
 
 
 ## 同一端的横移轨共享一套换向参数：改一条 → 该端全部同步
@@ -4064,6 +4566,9 @@ func _set_rail_type(rd: Dictionary, idx: int) -> void:
 			rd["kind"] = "gantry"
 			rd.erase("role")
 	_rebuild_tracks()
+	# 换类型会换掉面板里的区块（台车线↔返回线、龙门吊轨…）。当前回调在这个
+	# OptionButton 里 —— 延迟重建，别在信号里释放发射者。
+	_rebuild_inspector.call_deferred()
 
 
 func _on_equip_changed(v: float, sd: StationDef, key: String) -> void:
@@ -4374,6 +4879,21 @@ func _on_plan_edited() -> void:
 	_refresh_scenario_label()
 	if _gen != null:
 		_gen.set_plan(AppState.plan)
+
+
+## 面板改了工序用时 → 写进布局（方案的属性），落盘并推一份新快照。
+## `set_layout()` 自己比内容：只有指纹真的变了才作废试运行。
+func _on_process_times_changed(times: Dictionary) -> void:
+	if _layout == null:
+		return
+	var next := times.duplicate(true)
+	if _layout.process_times == next:
+		return
+	_layout.process_times = next
+	_auto_err = _write_now()
+	_refresh_scenario_label()
+	if _gen != null:
+		_gen.set_layout(YardLayout.snapshot(_layout))
 
 
 ## 面板改了工艺说明 → 写进 `_layout`（**这才是那份布局的持有者**），

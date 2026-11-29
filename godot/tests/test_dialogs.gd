@@ -27,6 +27,7 @@ const SETTINGS_PATH := "res://scenes/workbench/SettingsDialog.tscn"
 const CONFIRM_PATH := "res://scenes/workbench/ConfirmDialog.tscn"
 const OPEN_PROJECT_PATH := "res://scenes/workbench/OpenProjectDialog.tscn"
 const LINE_PATH := "res://scenes/workbench/LineDialog.tscn"
+const CRAFT_PATH := "res://scenes/workbench/CraftDialog.tscn"
 
 var _fails: PackedStringArray = []
 var _holder: Node = null
@@ -48,6 +49,9 @@ func _initialize() -> void:
 	await _check_wired(_inst(OPEN_PROJECT_PATH), "OpenProjectDialog", ["_list"])
 	await _check_wired(_inst(LINE_PATH), "LineDialog",
 		["_id_edit", "_zone_edit", "_section_opt", "_length_spin", "_mold_opt", "_note"])
+	await _check_wired(_inst(CRAFT_PATH), "CraftDialog",
+		["_spec_box", "_add_spec", "_total", "_cell_label",
+			"_low", "_mode", "_high", "_vary", "_reset"])
 
 	_check_confirm_ask()
 	_check_md_to_bb()

@@ -286,7 +286,10 @@ func use_fallback() -> Dictionary:
 	# 兜底那一版**不写进对话历史** —— 历史是"和模型说过的话"，
 	# 塞一段它没说过进去，下一轮它就会以为那是自己写的。
 	# `said` 同理不记：用户没说话，只是点了个按钮。
-	_set_chain(_routes_and_parallel_only(str(res["process"])), SRC_FALLBACK, "")
+	var sc := _set_chain(_routes_and_parallel_only(str(res["process"])), SRC_FALLBACK, "")
+	if not bool(sc["ok"]):
+		_set_failed("process_time", str(sc["reason"]))
+		return _no(error_text)
 	error_text = ""
 	error_kind = ""
 	stage = "已用布局兜底生成起点"
@@ -419,7 +422,13 @@ func _on_chat(res: Dictionary) -> void:
 		state = S_FAILED
 		stage = "工序链里混进了布局专属的节"
 		return
-	_set_chain(str(got["text"]), SRC_AI, str(got["prose"]))
+	var sc := _set_chain(str(got["text"]), SRC_AI, str(got["prose"]))
+	if not bool(sc["ok"]):
+		error_kind = "process_time"
+		error_text = str(sc["reason"])
+		state = S_FAILED
+		stage = "工序链的用时对不上"
+		return
 	error_text = ""
 	error_kind = ""
 	_after_chain()
@@ -434,19 +443,31 @@ func _on_chat(res: Dictionary) -> void:
 ##
 ## 围栏失败 / 截断 / 拒绝 / 请求失败**一律不走这里**：那些路径没产出新链，
 ## 所以链与说明都不许动（旧的说明仍然准确地描述着旧链）。
-func _set_chain(new_chain: String, source: String, prose: String) -> void:
-	chain = new_chain.strip_edges()
+func _set_chain(new_chain: String, source: String, prose: String) -> Dictionary:
+	var raw := new_chain.strip_edges()
+	var over := {"ok": true, "text": raw, "missing": PackedStringArray()}
+	if layout != null:
+		over = ProcessTimeOverlay.apply(raw,
+			ConfigFallback.effective_process_times(layout), layout.process_times.keys(),
+			ConfigFallback.route_process_times(layout, plan))
+		if not bool(over["ok"]):
+			# **不改链、不作废成绩**：这一轮没产出可用的链，旧链仍然准确地描述旧结论。
+			return {"ok": false, "reason": str(over["reason"])}
+	chain = str(over["text"])
 	chain_source = source
 	chain_round = round_no if source == SRC_AI else 0
 	reply_prose = prose.strip_edges()
 	chain_routes = []
 	chain_parallel = []
+	var miss: PackedStringArray = over.get("missing", PackedStringArray())
+	_apply_process_time_warning(miss)
 	# **链一换，试运行结果就作废。** 不作废的话 `save_to()` 会放行一份没验过的新链，
 	# 还在 generated.json 里写 `"tested": true` + 上一版的 makespan —— 数字错而无声。
 	_invalidate_trial()
 	if source == SRC_AI and reply_prose == "":
 		_warn_add("no_prose", "模型这一轮没写工艺说明（协议要求它写）。链是能用的，"
 			+ "但你没法先读一遍它的思路 —— 想补就说一句「把工艺说明补上」。")
+	return {"ok": true, "reason": ""}
 
 
 func _clear_chain() -> void:
@@ -487,6 +508,20 @@ func set_layout(l: YardLayout) -> void:
 	if JSON.stringify(l.to_dict()) == layout_fingerprint():
 		return
 	layout = l
+	# 提示词里的需求/工序用时必须跟着换 —— 否则下一轮 AI 看到的还是会话创建时的数。
+	constraints = PromptBuilder.layout_constraints(l, plan)
+	# 面板里的工序用时改了 → 已存在的链也要立刻重套一遍（预览/下一轮都一致）。
+	if chain != "":
+		var over := ProcessTimeOverlay.apply(chain,
+			ConfigFallback.effective_process_times(l), l.process_times.keys(),
+			ConfigFallback.route_process_times(l, plan))
+		if bool(over["ok"]):
+			chain = str(over["text"])
+			var miss: PackedStringArray = over.get("missing", PackedStringArray())
+			_apply_process_time_warning(miss)
+		else:
+			_warn_remove("process_time")
+			_warn_add("process_time", str(over["reason"]))
 	_invalidate_trial()
 	if state == S_PASSED or state == S_SAVED:
 		state = S_READY
@@ -525,6 +560,20 @@ func set_plan(p: DemandPlan) -> void:
 	if JSON.stringify(fresh.to_dict()) == JSON.stringify(plan.to_dict()):
 		return
 	plan = fresh
+	if layout != null:
+		constraints = PromptBuilder.layout_constraints(layout, fresh)
+		# 需求换了 → 按梁型的覆盖表也可能变了，已有链重套一遍。
+		if chain != "":
+			var over := ProcessTimeOverlay.apply(chain,
+				ConfigFallback.effective_process_times(layout), layout.process_times.keys(),
+				ConfigFallback.route_process_times(layout, fresh))
+			if bool(over["ok"]):
+				chain = str(over["text"])
+				var miss: PackedStringArray = over.get("missing", PackedStringArray())
+				_apply_process_time_warning(miss)
+			else:
+				_warn_remove("process_time")
+				_warn_add("process_time", str(over["reason"]))
 	_invalidate_trial()
 	if state == S_PASSED or state == S_SAVED:
 		state = S_READY
@@ -570,6 +619,22 @@ func set_scenario_overrides(d: Dictionary) -> Dictionary:
 
 func _warn_clear() -> void:
 	warnings = []
+
+
+func _warn_remove(kind: String) -> void:
+	var kept: Array = []
+	for w in warnings:
+		if str((w as Dictionary).get("kind", "")) != kind:
+			kept.append(w)
+	warnings = kept
+
+
+## 面板里配了、但 AI 链里没出现的工序：提示但不阻断（AI 可能改掉了工序名/结构）。
+func _apply_process_time_warning(missing: PackedStringArray) -> void:
+	_warn_remove("process_time")
+	if not missing.is_empty():
+		_warn_add("process_time", "这些工序在 AI 链里没出现，面板用时没套上：%s"
+			% ", ".join(missing))
 
 
 func _warn_add(kind: String, text: String) -> void:
@@ -783,7 +848,8 @@ func _write_staging() -> Dictionary:
 	var d := str(cfg.get("staging_dir", ""))
 	if d == "":
 		return {"ok": false, "kind": "no_staging", "reason": "没有配置 staging 目录。"}
-	var asm := ChainAssembly.assemble(chain, layout)
+	var asm := ChainAssembly.assemble(chain, layout,
+		ConfigFallback.route_process_times(layout, plan))
 	if not bool(asm["ok"]):
 		return {"ok": false, "kind": "assembly", "reason": str(asm["reason"])}
 	# 用户的方案选择在这里生效 —— staging 是试运行与落盘**共同**的输入，

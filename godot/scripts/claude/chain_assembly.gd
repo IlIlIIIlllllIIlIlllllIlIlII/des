@@ -17,6 +17,10 @@ extends RefCounted
 ## 为什么不解析 AI 的文本再走前端模型：前端**没有** TOML reader，
 ## 写一个就等于造"第二份会漂开的解析器"。所以走**文本拼装 + 一条节级检查**。
 ## 语义权威只有一个：后端的 `RunConfig.from_toml_split`（`parse_gate.gd`）。
+##
+## 唯一的例外是**工序用时覆盖**：用户在「工序用时」面板里填的值必须压过 AI。
+## 那一步是 `ProcessTimeOverlay` 的**窄范围行重写**（只碰 routes/parallel 块里的
+## `process_time = ...`），不是 TOML parser；认不出就 fail-closed。
 
 
 ## 返回：
@@ -24,7 +28,8 @@ extends RefCounted
 ## { "ok": bool, "process": String, "reason": String }
 ## ```
 ## `ok=false` 时 `process` 为空 —— **不产出半份配置**。
-static func assemble(chain_text: String, layout: YardLayout) -> Dictionary:
+static func assemble(chain_text: String, layout: YardLayout,
+		route_times: Dictionary = {}) -> Dictionary:
 	var chain := chain_text.strip_edges()
 	if chain == "":
 		return {"ok": false, "process": "", "reason": "工序链是空的。"}
@@ -41,11 +46,23 @@ static func assemble(chain_text: String, layout: YardLayout) -> Dictionary:
 		return {"ok": false, "process": "",
 			"reason": "这段文本里没有任何 `[[routes.*]]` 块 —— 它看起来不是工序链。"}
 
+	# 用户面板里的工序用时为准：按工序名覆盖 AI 文本里的 process_time。
+	var over := ProcessTimeOverlay.apply(chain,
+		ConfigFallback.effective_process_times(layout), layout.process_times.keys(),
+		route_times)
+	if not bool(over["ok"]):
+		return {"ok": false, "process": "", "reason": str(over["reason"]),
+			"warnings": PackedStringArray()}
+	chain = str(over["text"])
+	var missing: PackedStringArray = over["missing"]
+
 	var tail := ConfigFallback.program_sections(layout)
 	if tail.strip_edges() == "":
 		return {"ok": false, "process": "",
-			"reason": "从布局推不出轨道/移动体（布局里没有可用的轨道？）。"}
-	return {"ok": true, "process": chain + "\n\n" + tail, "reason": ""}
+			"reason": "从布局推不出轨道/移动体（布局里没有可用的轨道？）。",
+			"warnings": missing}
+	return {"ok": true, "process": chain + "\n\n" + tail, "reason": "",
+		"warnings": missing}
 
 
 ## 有没有 `[[routes.*]]`。**只认整行**，不认注释里提到的 ——

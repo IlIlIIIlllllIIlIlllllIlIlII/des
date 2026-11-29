@@ -196,6 +196,36 @@ static func _constraints_text(layout: YardLayout, plan: DemandPlan) -> String:
 			+ "模板位必须与梁型的梁长/截面/边中完全匹配；胎架只能用本型允许的 per-line 键"
 			+ "（jig_/top_jig_/bottom_jig_<line>），不能用全局 jig/top_jig/bottom_jig。"
 			+ "找不到兼容模板位会被生成器拒收。**")
+	lines.append("## 工序用时（硬约束：同名步的 process_time 必须照抄，写成 [最快, 常规, 最慢]）")
+	var pt := ConfigFallback.effective_process_times(layout)
+	for e0 in ConfigFallback.PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		var k := str(e.get("key", ""))
+		var a: Array = pt.get(k, e["default"])
+		lines.append("  %s = [%s, %s, %s]" % [
+			k, _fmt_num(a[0]), _fmt_num(a[1]), _fmt_num(a[2])])
+	lines.append("（程序会按工序名把同名步的 process_time 覆盖成上面的值；"
+		+ "改工序名等于改结构，会失去这条时间约束。）")
+	# 按梁型覆盖：只列真正覆盖过的型/工序，避免把 17×10 全铺进提示词。
+	var type_lines := PackedStringArray()
+	if plan != null:
+		for t0 in plan.types:
+			var t := t0 as BeamTypeDef
+			if t == null or not layout.type_process_times.has(t.key):
+				continue
+			var ov: Dictionary = layout.type_process_times[t.key]
+			var parts := PackedStringArray()
+			for step in ov:
+				if not ConfigFallback.is_catalog_key(str(step)):
+					continue
+				var a: Array = ov[step]
+				parts.append("%s = [%s, %s, %s]" % [str(step),
+					_fmt_num(a[0]), _fmt_num(a[1]), _fmt_num(a[2])])
+			if not parts.is_empty():
+				type_lines.append("  %s（%s）: %s" % [t.key, t.label, ", ".join(parts)])
+	if not type_lines.is_empty():
+		lines.append("## 按梁型覆盖的工序用时（对应路由用这些值）")
+		lines.append_array(type_lines)
 	lines.append("只能使用以上数值；不得增加、删除或变更任何一项。")
 	return "\n".join(lines)
 

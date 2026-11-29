@@ -30,6 +30,9 @@ func setup(d: StationDef, scale_m_per_px := 1.0) -> void:
 	_scale = scale_m_per_px
 	if def != null:
 		position = def.pos_px
+	# **移动台座画在固定资源上面**（半透明，见 `_draw()`）：它是移动体，
+	# 允许从模板/养护棚上穿过；放在下面会被不透明的固定资源整块盖没。
+	z_index = 1 if def != null and def.type == "pallet" else 0
 	queue_redraw()
 
 
@@ -95,16 +98,25 @@ func _draw() -> void:
 	var half := _size / 2.0
 	var rect := Rect2(-half, _size)
 	var base := _get_color()
+	var is_pallet := def.type == "pallet"
+	# 移动台座：**半透明填充 + 高对比轮廓**。它画在固定资源上面，35% 的填充
+	# 既让人看得见台座，又透得出被它压住的模板/养护棚；选中时提亮到 70%。
 	var bg := base.darkened(0.15)
-	if selected:
+	if is_pallet:
+		bg = Color(base.r, base.g, base.b, 0.7 if selected else 0.35)
+	elif selected:
 		bg = Color(1.0, 0.85, 0.3, 0.28)
+	var edge := base.lightened(0.35) if is_pallet else base
+	if selected:
+		edge = Color(1.0, 0.85, 0.3)
 	if overlap_highlight:
 		base = Color(1.0, 0.30, 0.28)
+		edge = base
 		bg = Color(1.0, 0.25, 0.22, 0.34)
 	draw_rect(rect, bg, true)
 	# 描边屏上恒 2px：世界线宽 = 2/zoom；**不要再用 1.0 世界像素当下限**，
 	# 否则放大 8 倍就变成 8px 粗边（和网格线同一个坑）。
-	draw_rect(rect, base, false, 2.0 * k, true)
+	draw_rect(rect, edge, false, (2.6 if is_pallet else 2.0) * k, true)
 	# 中文名标签画在矩形上方；MSDF 距离场固定字号，缩放不发糊（不再 ×1/zoom 压缩）
 	if draw_labels:
 		var font := MsdfFonts.get_font()

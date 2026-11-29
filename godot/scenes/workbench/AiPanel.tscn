@@ -83,12 +83,103 @@ unique_name_in_owner = true
 custom_minimum_size = Vector2(0, 72)
 layout_mode = 2
 
+[node name="TypeToggle" type="Button" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+button_pressed = true
+text = "需求（按梁型）"
+alignment = 0
+
+[node name="TypeBody" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TypeNote" type="Label" parent="Root/Scroll/Col/TypeBody"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="TypeHead" type="HBoxContainer" parent="Root/Scroll/Col/TypeBody"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="HTypeBeam" type="Label" parent="Root/Scroll/Col/TypeBody/TypeHead"]
+custom_minimum_size = Vector2(150, 0)
+layout_mode = 2
+text = "梁型"
+
+[node name="HTypeLine" type="Label" parent="Root/Scroll/Col/TypeBody/TypeHead"]
+custom_minimum_size = Vector2(70, 0)
+layout_mode = 2
+text = "产线"
+
+[node name="HTypeQty" type="Label" parent="Root/Scroll/Col/TypeBody/TypeHead"]
+custom_minimum_size = Vector2(84, 0)
+layout_mode = 2
+text = "数量"
+
+[node name="TypeBox" type="VBoxContainer" parent="Root/Scroll/Col/TypeBody"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="ProcToggle" type="Button" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+button_pressed = true
+text = "工序用时"
+alignment = 0
+
+[node name="ProcBody" type="VBoxContainer" parent="Root/Scroll/Col"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="ProcNote" type="Label" parent="Root/Scroll/Col/ProcBody"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+custom_minimum_size = Vector2(388, 0)
+
+[node name="ProcHead" type="HBoxContainer" parent="Root/Scroll/Col/ProcBody"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="HProcName" type="Label" parent="Root/Scroll/Col/ProcBody/ProcHead"]
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+text = "工序"
+
+[node name="HProcLow" type="Label" parent="Root/Scroll/Col/ProcBody/ProcHead"]
+custom_minimum_size = Vector2(76, 0)
+layout_mode = 2
+text = "最快"
+
+[node name="HProcMode" type="Label" parent="Root/Scroll/Col/ProcBody/ProcHead"]
+custom_minimum_size = Vector2(76, 0)
+layout_mode = 2
+text = "常规"
+
+[node name="HProcHigh" type="Label" parent="Root/Scroll/Col/ProcBody/ProcHead"]
+custom_minimum_size = Vector2(76, 0)
+layout_mode = 2
+text = "最慢"
+
+[node name="ProcBox" type="VBoxContainer" parent="Root/Scroll/Col/ProcBody"]
+unique_name_in_owner = true
+layout_mode = 2
+
 [node name="PlanToggle" type="Button" parent="Root/Scroll/Col"]
 unique_name_in_owner = true
 layout_mode = 2
 toggle_mode = true
 button_pressed = true
-text = "制梁计划"
+text = "逐片需求（高级）"
 alignment = 0
 
 [node name="PlanBody" type="VBoxContainer" parent="Root/Scroll/Col"]

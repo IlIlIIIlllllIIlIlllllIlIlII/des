@@ -1,0 +1,123 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/craft_dialog.gd" id="1_craft"]
+
+[node name="CraftDialog" type="ConfirmationDialog"]
+title = "工艺配置"
+size = Vector2i(1160, 760)
+min_size = Vector2i(1160, 760)
+ok_button_text = "保存"
+cancel_button_text = "取消"
+script = ExtResource("1_craft")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 10.0
+offset_top = 10.0
+offset_right = 1150.0
+offset_bottom = 700.0
+theme_override_constants/separation = 8
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(1120, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "一行一个梁型：截面 / 梁长 / 边中 / 数量 / 产线（暂未绑定）/ 各工序用时。点工序单元格在下方编辑三点；灰=默认，亮=这个梁型覆盖过，* = 有最快/最慢波动。"
+
+[node name="Toolbar" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ShowTriple" type="CheckBox" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "显示三点"
+tooltip_text = "关闭：每格只显示常规值；打开：显示 最快/常规/最慢"
+
+[node name="ToolSpacer" type="Control" parent="Body/Toolbar"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="AddSpecBtn" type="Button" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "＋ 添加规格"
+
+[node name="TotalLabel" type="Label" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = ""
+
+[node name="TableHead" type="HBoxContainer" parent="Body"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="SpecScroll" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="SpecBox" type="VBoxContainer" parent="Body/SpecScroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="Sep" type="HSeparator" parent="Body"]
+layout_mode = 2
+
+[node name="CellLabel" type="Label" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(1120, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "点一个工序单元格来编辑它的用时。"
+
+[node name="EditorRow" type="HBoxContainer" parent="Body"]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="LowLabel" type="Label" parent="Body/EditorRow"]
+layout_mode = 2
+text = "最快"
+
+[node name="LowSpin" type="SpinBox" parent="Body/EditorRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+max_value = 10000.0
+step = 0.5
+
+[node name="ModeLabel" type="Label" parent="Body/EditorRow"]
+layout_mode = 2
+text = "常规"
+
+[node name="ModeSpin" type="SpinBox" parent="Body/EditorRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+max_value = 10000.0
+step = 0.5
+
+[node name="HighLabel" type="Label" parent="Body/EditorRow"]
+layout_mode = 2
+text = "最慢"
+
+[node name="HighSpin" type="SpinBox" parent="Body/EditorRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(110, 0)
+layout_mode = 2
+max_value = 10000.0
+step = 0.5
+
+[node name="VaryCheck" type="CheckBox" parent="Body/EditorRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "按三点波动"
+
+[node name="ResetBtn" type="Button" parent="Body/EditorRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "恢复默认"

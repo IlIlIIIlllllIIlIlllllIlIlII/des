@@ -52,6 +52,15 @@ var _session: GenerateSession = null
 @onready var _rhythm_per_day: SpinBox = %RhythmPerDaySpin
 @onready var _rhythm_note: Label = %RhythmNote
 @onready var _brief_edit: TextEdit = %BriefEdit
+# ── 需求（按梁型）+ 工序用时（2026-11-30）。
+@onready var _type_toggle: Button = %TypeToggle
+@onready var _type_body: VBoxContainer = %TypeBody
+@onready var _type_note: Label = %TypeNote
+@onready var _type_box: VBoxContainer = %TypeBox
+@onready var _proc_toggle: Button = %ProcToggle
+@onready var _proc_body: VBoxContainer = %ProcBody
+@onready var _proc_note: Label = %ProcNote
+@onready var _proc_box: VBoxContainer = %ProcBox
 @onready var _completion_opt: OptionButton = %CompletionOpt
 @onready var _dispatch_opt: OptionButton = %DispatchOpt
 @onready var _rel_box: VBoxContainer = %RelBox
@@ -70,11 +79,20 @@ var _last_raw := ""
 var _last_plan_key := ""
 var _last_brief := ""
 var _last_ov := ""
+## 需求（按梁型）表：结构键不含 qty —— qty 改动只同步控件，不重建（否则会抢焦点）。
+var _last_type_key := ""
+var _type_spins: Dictionary = {}      # key -> SpinBox
+var _type_syncing := false
+## 工序用时表：key -> [low, mode, high] SpinBox。
+var _proc_spins: Dictionary = {}
+var _proc_syncing := false
 
 ## 制梁计划改过了 —— **工作台去落盘 + 刷顶栏**（项目在哪、指纹怎么算，只有它知道）。
 signal plan_edited
 ## 工艺说明改过了 —— 工作台写进 `_layout`（那才是这份布局的持有者）。
 signal brief_changed(text: String)
+## 工序用时改过了 —— 工作台写进 `_layout.process_times` 并推给会话（作废试运行）。
+signal process_times_changed(times: Dictionary)
 
 ## 需求行有几列（梁型 / 数量/梁号 / 放行h / 架梁h / 截止h / ✕）。
 const DEMAND_COLS := 6
@@ -106,6 +124,16 @@ func _ready() -> void:
 	_rhythm_start.value_changed.connect(_on_rhythm_changed)
 	_rhythm_per_day.value_changed.connect(_on_rhythm_changed)
 	_brief_edit.text_changed.connect(_on_brief_edited)
+
+	# ── 需求（按梁型）/ 工序用时 ──────────────────────────────────────
+	_type_toggle.toggled.connect(_on_type_toggled)
+	_proc_toggle.toggled.connect(_on_proc_toggled)
+	for b in [_type_toggle, _proc_toggle]:
+		(b as Button).add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	for l in [_type_note, _proc_note]:
+		(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		(l as Label).add_theme_color_override("font_color", UiStyle.MUTED)
+	_build_process_rows()
 
 	# ── 方案参数 ──────────────────────────────────────────────────────
 	# 条目**留在代码里**（领域数据，不是版面）——
@@ -231,6 +259,8 @@ func _refresh() -> void:
 	# 它们跟"有没有配 Key"没有任何关系 —— 而 `can_enter_mode(AI)` 也**不看** Key
 	# （那样测试会跟着机器上的 settings.cfg 走）。卡在下面那句 `return` 后面的话，
 	# 没配 Key 的用户就**连需求都填不了**。
+	_refresh_type_block()
+	_refresh_process_block()
 	_refresh_plan_block()
 	_refresh_brief()
 	if _session == null:
@@ -353,6 +383,390 @@ func _is_busy() -> bool:
 #（`DEVELOPMENT.md` §1.2：编辑器只承载布局）。
 
 
+# ---------------------------------------------------------------------------
+# 需求（按梁型）
+# ---------------------------------------------------------------------------
+
+func _refresh_type_block() -> void:
+	_refresh_type_head()
+	var key := _type_structure_key()
+	if key != _last_type_key:
+		_last_type_key = key
+		_rebuild_type_ui()
+	_sync_type_ui()
+
+
+## 一型一行；`types` 为空时退化为「按 row.beam_type 去重」的旧计划视图。
+func _type_entries() -> Array:
+	var out: Array = []
+	if AppState.plan == null:
+		return out
+	var used := {}
+	if not AppState.plan.types.is_empty():
+		for t0 in AppState.plan.types:
+			var t := t0 as BeamTypeDef
+			if t == null or t.key == "" or used.has(t.key):
+				continue
+			used[t.key] = true
+			var rows: Array = []
+			for r0 in AppState.plan.rows:
+				if (r0 as DemandRow).beam_type == t.key:
+					rows.append(r0)
+			out.append(_type_entry(t.key, t.label if t.label != "" else t.key,
+				t.line, t, rows))
+	else:
+		var by := {}
+		for r0 in AppState.plan.rows:
+			var r := r0 as DemandRow
+			if not by.has(r.beam_type):
+				by[r.beam_type] = []
+			(by[r.beam_type] as Array).append(r)
+		for k in by:
+			out.append(_type_entry(str(k), str(k), "", null, by[k]))
+	return out
+
+
+func _type_entry(key: String, label: String, line: String,
+		t: BeamTypeDef, rows: Array) -> Dictionary:
+	var qty := 0
+	for r in rows:
+		qty += int((r as DemandRow).qty)
+	var editable := rows.is_empty() or (rows.size() == 1 and (rows[0] as DemandRow).beam_id == "")
+	if t == null and rows.size() != 1:
+		editable = false
+	return {
+		"key": key, "label": label, "line": line, "type": t, "rows": rows,
+		"qty": qty if not rows.is_empty() else (int(t.qty) if t != null else 0),
+		"editable": editable,
+	}
+
+
+## 重建键**不含 qty**：改数量只同步控件，不重建（重建会抢走正在输入的焦点）。
+func _type_structure_key() -> String:
+	var parts := PackedStringArray([str(AppState.plan.get_instance_id()),
+		str(AppState.plan.types.size()), str(AppState.plan.rows.size())])
+	for e in _type_entries():
+		var d := e as Dictionary
+		parts.append("%s|%d|%s" % [str(d["key"]), (d["rows"] as Array).size(),
+			"1" if bool(d["editable"]) else "0"])
+	return "|".join(parts)
+
+
+func _refresh_type_head() -> void:
+	var entries := _type_entries()
+	var total := 0
+	for e in entries:
+		total += int((e as Dictionary)["qty"])
+	var s := "需求（按梁型）"
+	if not Paths.is_project(AppState.project_dir):
+		s += "  ·  还没有项目"
+	elif entries.is_empty():
+		s += "  ·  还没写"
+	else:
+		s += "  ·  %d 型 · %d 片" % [entries.size(), total]
+	_type_toggle.text = ("▾  " if _type_toggle.button_pressed else "▸  ") + s
+
+
+func _on_type_toggled(on: bool) -> void:
+	_type_body.visible = on
+	_refresh_type_head()
+
+
+func _apply_type_collapse() -> void:
+	_type_body.visible = _type_toggle.button_pressed
+	_refresh_type_head()
+
+
+func _rebuild_type_ui() -> void:
+	for c in _type_box.get_children():
+		c.queue_free()
+	_type_box.get_children().clear()
+	_type_spins.clear()
+	var has_project := Paths.is_project(AppState.project_dir)
+	var entries := _type_entries()
+	if entries.is_empty():
+		_type_note.text = "还没有梁型/需求 —— 在下面的「逐片需求（高级）」里添加，或先导入 Excel。"
+	else:
+		_type_note.text = "类型数量是主入口：改这里会同步唯一汇总需求行；" \
+			+ "某型有多行/逐片梁号时只读，去下面的逐片表改。"
+	for e0 in entries:
+		var e := e0 as Dictionary
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var name_lbl := Label.new()
+		name_lbl.text = str(e["label"])
+		name_lbl.custom_minimum_size = Vector2(150, 0)
+		name_lbl.tooltip_text = "%s（%s）" % [str(e["key"]), str(e["line"])]
+		name_lbl.clip_text = true
+		row.add_child(name_lbl)
+		var line := Label.new()
+		line.text = str(e["line"])
+		line.custom_minimum_size = Vector2(70, 0)
+		line.clip_text = true
+		row.add_child(line)
+		var qty := SpinBox.new()
+		qty.min_value = 0
+		qty.max_value = 1000000
+		qty.step = 1
+		qty.custom_minimum_size = Vector2(84, 0)
+		qty.set_value_no_signal(float(int(e["qty"])))
+		qty.editable = has_project and bool(e["editable"])
+		if not bool(e["editable"]):
+			qty.tooltip_text = "该型有多行/逐片梁号，请到「逐片需求（高级）」里改"
+		qty.value_changed.connect(_on_type_qty_changed.bind(str(e["key"])))
+		row.add_child(qty)
+		_type_box.add_child(row)
+		_type_spins[str(e["key"])] = qty
+
+
+func _sync_type_ui() -> void:
+	_type_syncing = true
+	for e in _type_entries():
+		var d := e as Dictionary
+		var sb := _type_spins.get(str(d["key"]), null) as SpinBox
+		if sb != null:
+			sb.set_value_no_signal(float(int(d["qty"])))
+	_type_syncing = false
+
+
+func _on_type_qty_changed(value: float, key: String) -> void:
+	if _type_syncing:
+		return
+	var entry := {}
+	for e in _type_entries():
+		if str((e as Dictionary)["key"]) == key:
+			entry = e
+			break
+	if entry.is_empty() or not bool(entry.get("editable", false)):
+		return
+	var qty := maxi(1, int(value))
+	var t := entry["type"] as BeamTypeDef
+	var rows: Array = entry["rows"]
+	if t != null:
+		t.qty = qty
+		t.qty_raw = float(qty)
+		if t.rate_per_month > 0.0:
+			t.months = float(qty) / t.rate_per_month
+	if rows.is_empty() and t != null:
+		var dr := DemandRow.new()
+		dr.beam_type = t.key
+		dr.qty = qty
+		dr.release_time = t.release_time_h
+		dr.due_h = t.due_h
+		dr.line = t.line
+		dr.zone = t.zone
+		dr.type_label = t.label
+		AppState.plan.rows.append(dr)
+	elif rows.size() == 1:
+		(rows[0] as DemandRow).qty = qty
+	# 先把结构键对齐，避免 `plan_edited` 同步触发的 `_refresh` 重建这张表、抢走焦点。
+	_last_type_key = _type_structure_key()
+	plan_edited.emit()
+	_rebuild_plan_ui()
+	_refresh_plan_head()
+	_refresh_type_head()
+	_sync_type_ui()
+
+
+## 高级表改了数量/梁号后，反向汇总 `types[].qty`，避免 demand 与 beam_types 漂开。
+func _sync_type_qty_from_rows() -> void:
+	for t0 in AppState.plan.types:
+		var t := t0 as BeamTypeDef
+		var sum := 0
+		var has := false
+		for r0 in AppState.plan.rows:
+			var r := r0 as DemandRow
+			if r.beam_type == t.key:
+				sum += int(r.qty)
+				has = true
+		if not has:
+			continue   # 没行的型不因为别人的行变动而被清零；编辑它的数量时会创建汇总行
+		t.qty = sum
+		t.qty_raw = float(sum)
+		if t.rate_per_month > 0.0:
+			t.months = float(sum) / t.rate_per_month
+
+
+# ---------------------------------------------------------------------------
+# 工序用时（三点）
+# ---------------------------------------------------------------------------
+
+func _layout_for_display() -> YardLayout:
+	if AppState.current_layout != null:
+		return AppState.current_layout
+	if _session != null:
+		return _session.layout
+	return null
+
+
+func _build_process_rows() -> void:
+	for e0 in ConfigFallback.PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		var key := str(e["key"])
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var name_lbl := Label.new()
+		name_lbl.text = str(e["label"])
+		name_lbl.custom_minimum_size = Vector2(110, 0)
+		name_lbl.tooltip_text = "%s（小时）" % key
+		name_lbl.clip_text = true
+		row.add_child(name_lbl)
+		var spins: Array = []
+		var tips := ["最快", "常规", "最慢"]
+		for idx in 3:
+			var sp := SpinBox.new()
+			# 0.5 起步、0.5 步长：目录默认值都是整半点，改完不会被吸附成 10.1。
+			sp.min_value = 0.5
+			sp.max_value = 10000.0
+			sp.step = 0.5
+			sp.custom_minimum_size = Vector2(76, 0)
+			sp.tooltip_text = tips[idx]
+			sp.value_changed.connect(_on_proc_spin_changed.bind(key, idx))
+			row.add_child(sp)
+			spins.append(sp)
+		var reset := Button.new()
+		reset.text = "↺"
+		reset.custom_minimum_size = Vector2(24, 0)
+		reset.tooltip_text = "恢复默认"
+		reset.pressed.connect(_on_proc_reset.bind(key))
+		row.add_child(reset)
+		_proc_spins[key] = spins
+		_proc_box.add_child(row)
+
+
+func _refresh_process_block() -> void:
+	_refresh_proc_head()
+	var l := _layout_for_display()
+	var eff := ConfigFallback.effective_process_times(l)
+	var editable := l != null and Paths.is_scheme(AppState.scheme_root)
+	_proc_syncing = true
+	for key in _proc_spins:
+		var a: Array = eff.get(key, ConfigFallback.process_default(str(key)))
+		var spins: Array = _proc_spins[key]
+		for i in 3:
+			var sp := spins[i] as SpinBox
+			sp.set_value_no_signal(float(a[i]))
+			sp.editable = editable
+	_proc_syncing = false
+	_refresh_proc_note(l)
+
+
+func _refresh_proc_head() -> void:
+	var l := _layout_for_display()
+	var s := "工序用时"
+	if l == null:
+		s += "  ·  还没有方案"
+	elif l.process_times.is_empty():
+		s += "  ·  默认"
+	else:
+		s += "  ·  %d 项已改" % l.process_times.size()
+	_proc_toggle.text = ("▾  " if _proc_toggle.button_pressed else "▸  ") + s
+
+
+func _refresh_proc_note(l: YardLayout) -> void:
+	var base := "三点用时（小时）：最快 / 常规 / 最慢。面板值为准 —— " \
+		+ "AI 只能改工序结构，同名工序的 process_time 会被覆盖回来。\n" \
+		+ "换向时长仍由轨道属性里的「换向时长」控制。"
+	if l == null:
+		_proc_note.text = "先打开一个方案，才能改工序用时。"
+		_proc_note.add_theme_color_override("font_color", UiStyle.MUTED)
+		return
+	var errs := ConfigFallback.process_time_errors(l)
+	if errs.is_empty():
+		_proc_note.text = base
+		_proc_note.add_theme_color_override("font_color", UiStyle.MUTED)
+	else:
+		_proc_note.text = base + "\n⚠ " + "\n⚠ ".join(errs)
+		_proc_note.add_theme_color_override("font_color", UiStyle.WARN)
+
+
+func _on_proc_toggled(on: bool) -> void:
+	_proc_body.visible = on
+	_refresh_proc_head()
+
+
+func _apply_process_collapse() -> void:
+	_proc_body.visible = _proc_toggle.button_pressed
+	_refresh_proc_head()
+
+
+func _on_proc_spin_changed(_value: float, key: String, idx: int) -> void:
+	if _proc_syncing:
+		return
+	var spins: Array = _proc_spins.get(key, [])
+	if spins.size() != 3:
+		return
+	var lo := (spins[0] as SpinBox).value
+	var mo := (spins[1] as SpinBox).value
+	var hi := (spins[2] as SpinBox).value
+	# 被改的那一列保持用户输入，另一列跟着抬/降 —— 永远保证 快≤常规≤慢。
+	if idx == 0:
+		mo = maxf(mo, lo)
+		hi = maxf(hi, mo)
+	elif idx == 1:
+		lo = minf(lo, mo)
+		hi = maxf(hi, mo)
+	else:
+		mo = minf(mo, hi)
+		lo = minf(lo, mo)
+	_proc_syncing = true
+	_set_spin((spins[0] as SpinBox), lo)
+	_set_spin((spins[1] as SpinBox), mo)
+	_set_spin((spins[2] as SpinBox), hi)
+	_proc_syncing = false
+	process_times_changed.emit(_collect_process_times())
+	_refresh_proc_head()
+
+
+func _set_spin(sp: SpinBox, v: float) -> void:
+	if not is_equal_approx(sp.value, v):
+		sp.set_value_no_signal(v)
+
+
+func _on_proc_reset(key: String) -> void:
+	var a := ConfigFallback.process_default(key)
+	var spins: Array = _proc_spins.get(key, [])
+	if spins.size() != 3 or a.size() != 3:
+		return
+	_proc_syncing = true
+	for i in 3:
+		(spins[i] as SpinBox).set_value_no_signal(float(a[i]))
+	_proc_syncing = false
+	process_times_changed.emit(_collect_process_times())
+	_refresh_proc_head()
+
+
+## 只把与目录默认不同的目录键写进覆盖；**未知键原样保留**（手改文件里的扩展不被吞掉）。
+func _collect_process_times() -> Dictionary:
+	var out := {}
+	var l := _layout_for_display()
+	if l != null:
+		for k in l.process_times:
+			if not ConfigFallback.is_catalog_key(str(k)):
+				out[str(k)] = (l.process_times[k] as Array).duplicate(true)
+	for e0 in ConfigFallback.PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		var key := str(e["key"])
+		var spins: Array = _proc_spins.get(key, [])
+		if spins.size() != 3:
+			continue
+		var a := [(spins[0] as SpinBox).value, (spins[1] as SpinBox).value,
+			(spins[2] as SpinBox).value]
+		var def: Array = e["default"]
+		if not _arr_eq(a, def):
+			out[key] = a
+	return out
+
+
+func _arr_eq(a: Array, b: Array) -> bool:
+	if a.size() != b.size():
+		return false
+	for i in a.size():
+		if not is_equal_approx(float(a[i]), float(b[i])):
+			return false
+	return true
+
+
 ## 需求行的列宽。**从表头那 6 个 Label 上读** —— 表头在 `AiPanel.tscn` 里，
 ## 所以"想调列宽就拖表头"这件事成立，而代码这边**不会另抄一份宽度**（抄了就会漂）。
 func _demand_col_widths() -> PackedFloat32Array:
@@ -462,7 +876,7 @@ func _rebuild_plan_ui() -> void:
 ## 架梁从什么时候起，而那两个数直接影响怎么读 makespan。
 func _refresh_plan_head() -> void:
 	var n := AppState.plan.rows.size()
-	var s := "制梁计划"
+	var s := "逐片需求（高级）"
 	if not Paths.is_project(AppState.project_dir):
 		s += "  ·  还没有项目"
 	elif n == 0:
@@ -506,6 +920,7 @@ func _remove_demand(idx: int) -> void:
 ##
 ## **落盘交给工作台** —— 项目在哪、指纹怎么算、写失败怎么显示，那些是它的知识。
 func _after_plan_edit() -> void:
+	_sync_type_qty_from_rows()
 	plan_edited.emit()
 	_rebuild_plan_ui()
 	_refresh_plan_head()
@@ -532,6 +947,7 @@ func _apply_qty_cell(dr: DemandRow, raw: String) -> void:
 		dr.beam_id = ""
 	# **这一格不重建表**：`qty`/`beam_id` 的切换在同一个 LineEdit 里就地完成，
 	# 重建会把用户正在打的那一格换掉。只需落盘 + 刷折叠头。
+	_sync_type_qty_from_rows()
 	plan_edited.emit()
 	_refresh_plan_head()
 

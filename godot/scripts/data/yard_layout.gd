@@ -34,6 +34,14 @@ var mover_pools: Dictionary = {}
 ## 新代码一律用 `DemandPlan`，**别读这个字段**。
 var legacy_demand: Array[DemandRow] = []
 var process_brief: String = ""
+## 方案级工序用时覆盖：{step_name: [low, mode, high]}（小时，三点 = 三角分布）。
+## 空 = 全部用 `ConfigFallback.PROCESS_TIME_CATALOG` 的默认值。
+## 存布局文件是因为它已经有自动保存/指纹/快照/试运行作废这一整套；
+## 将来若把工艺参数整体搬去 `craft.json`，这个键跟着搬。
+var process_times: Dictionary = {}
+## 按梁型覆盖的工序用时：{type_key: {step: [low, mode, high]}}。
+## 没有覆盖的型继续用 `process_times`（默认）。键是需求类型 key（BeamTypeDef.key）。
+var type_process_times: Dictionary = {}
 ## 全梁场共享班组：{trade: 班组数}。空 = 不建模人员（保持旧行为）。
 ## trade ∈ rebar / form / pour / tension / grout；0 或缺 = 该工种不建模。
 var crews: Dictionary = {}
@@ -132,6 +140,10 @@ func to_dict() -> Dictionary:
 	# 空 = 不建模；不写空键，老文件输出保持原样。
 	if not crews.is_empty():
 		d["crews"] = crews.duplicate(true)
+	if not process_times.is_empty():
+		d["process_times"] = process_times.duplicate(true)
+	if not type_process_times.is_empty():
+		d["type_process_times"] = type_process_times.duplicate(true)
 	# ⚠ **`demand` 不再落盘**（2026-09-21）：它搬去了项目级的 `DemandPlan`。
 	# 写出去只会让老读者以为它还是权威 —— 而两份需求必漂。
 	# 有 rails ⇒ tracks/movers/mover_pools 一律**现算**（GeneratorUtil.ensure_derived），不落盘：
@@ -244,6 +256,47 @@ static func from_dict(d: Dictionary) -> YardLayout:
 	if cr is Dictionary:
 		for key in (cr as Dictionary):
 			l.crews[str(key)] = int((cr as Dictionary)[key])
+	var pt: Variant = d.get("process_times", {})
+	if pt is Dictionary:
+		for key in (pt as Dictionary):
+			var v: Variant = (pt as Dictionary)[key]
+			if v is Array and (v as Array).size() == 3:
+				var a: Array = v
+				var ok := true
+				for x in a:
+					if not (x is int or x is float):
+						ok = false
+						break
+				if ok:
+					l.process_times[str(key)] = [float(a[0]), float(a[1]), float(a[2])]
+					continue
+			# **不静默丢**：老文件里手改坏的项要能被看见；文件本身不会被立刻覆盖（载入后还要用户操作）。
+			l.load_warnings.append(
+				"工序用时 %s 不是 [最快, 常规, 最慢] 三个数字，已忽略" % str(key))
+	var tpt: Variant = d.get("type_process_times", {})
+	if tpt is Dictionary:
+		for tk in (tpt as Dictionary):
+			var sv: Variant = (tpt as Dictionary)[tk]
+			if not (sv is Dictionary):
+				l.load_warnings.append("按梁型工序用时 %s 不是字典，已忽略" % str(tk))
+				continue
+			var entry := {}
+			for step in (sv as Dictionary):
+				var vv: Variant = (sv as Dictionary)[step]
+				if vv is Array and (vv as Array).size() == 3:
+					var aa: Array = vv
+					var ok2 := true
+					for x in aa:
+						if not (x is int or x is float):
+							ok2 = false
+							break
+					if ok2:
+						entry[str(step)] = [float(aa[0]), float(aa[1]), float(aa[2])]
+						continue
+				l.load_warnings.append("按梁型工序用时 %s.%s 无效，已忽略"
+					% [str(tk), str(step)])
+			if not entry.is_empty():
+				l.type_process_times[str(tk)] = entry
 	# 有 rails ⇒ 推导结果一律现算，文件里带的那份（老版本写的）读到就丢，免得它变成会过期的副本。
 	# 无 rails 则保留：那是 v1 ring 迁移与老 v2 布局唯一的权威。
 	if not l.rails.is_empty():

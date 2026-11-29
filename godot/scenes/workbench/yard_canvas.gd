@@ -219,6 +219,12 @@ func set_station_labels_enabled(on: bool) -> void:
 		screen_labels.queue_redraw()
 
 
+## 把当前选中的站告诉标签层：选中的标签优先占位，不被别的标签挤掉。
+func set_station_label_selection(defs: Array) -> void:
+	if screen_labels != null:
+		screen_labels.set_selected(defs)
+
+
 ## 把全部站点 + 轨道端点框进视野（载入布局 / 启动时调一次）。
 ## 场地可能是几百米（12px/米下上万像素），不自适应的话打开只看到一小块。
 ## 没有站点也没有轨道时**什么都不做**（不把相机推到无穷远）。
@@ -537,10 +543,16 @@ class ScreenLabelLayer:
 	var _layout: YardLayout = null
 	var _scale := 1.0 / 12.0
 	var _last_xf := Transform2D()
+	## 当前选中的站（由 Workbench 同步）。选中的标签**优先占位**，不会被别的挤掉。
+	var _selected: Array = []
 
 	func set_layout(l: YardLayout) -> void:
 		_layout = l
 		_scale = l.scale_m_per_px
+		queue_redraw()
+
+	func set_selected(defs: Array) -> void:
+		_selected = defs.duplicate()
 		queue_redraw()
 
 	func _process(_dt: float) -> void:
@@ -561,34 +573,76 @@ class ScreenLabelLayer:
 		if zoom < 0.6:
 			return
 		var font := MsdfFonts.get_font()
+		var view := Rect2(Vector2.ZERO, vs)
+		# 先收集，再**按优先级**排：选中 > 固定资源 > 移动台座/龙门吊。
+		# 移动台座允许压在模板/养护棚上（`OVERLAP_ALLOWED`），它的标签固定放在
+		# 框**上方**；固定资源保持原来的框内居中。位置是**固定锚点**，
+		# 不随视野/别的标签改变 —— 平移画布时字不会相对资源跳来跳去。
+		var entries: Array = []
 		for s in _layout.stations:
 			var sd := s as StationDef
 			var sp := xf * sd.pos_px
 			var sz := StationNode.geom_size(sd, _scale) * zoom
 			var half := sz * 0.5
-			if sp.x + half.x < -240.0 or sp.x - half.x > vs.x + 240.0 \
-					or sp.y + half.y < -80.0 or sp.y - half.y > vs.y + 80.0:
+			# 资源**完整在镜头里**才画标签：一半移出画面时只飘着一行字最乱。
+			if not view.encloses(Rect2(sp - half, sz)):
 				continue
-			var title := sd.label if sd.label != "" else sd.id
-			var sub := StationInfo.spec_line(sd)
-			# 字色按站底色明暗自动选：浅底用深字，深底用白字。
-			# 以前副标题用浅蓝，压在蓝色模板上几乎看不见 —— 不是字号问题，是对比度。
+			var prio := 1
+			if _selected.has(sd):
+				prio = 3
+			elif not (sd.type in ["pallet", "mover"]):
+				prio = 2
+			entries.append({
+				"sd": sd, "sp": sp, "half": half, "prio": prio,
+				"moving": sd.type in ["pallet", "mover"],
+				"title": sd.label if sd.label != "" else sd.id,
+				"sub": StationInfo.spec_line(sd),
+			})
+		entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return int(a["prio"]) > int(b["prio"]))
+		var placed: Array = []
+		for e in entries:
+			var sd := e["sd"] as StationDef
+			var sp: Vector2 = e["sp"]
+			var half: Vector2 = e["half"]
+			var title := str(e["title"])
+			var sub := str(e["sub"])
+			# 字色按站底色明暗自动选：浅底用深字，深底用白字（旧规则不变）。
 			var base_col := ResourceColors.color_for_station(sd, StationNode.resource_colors)
 			var lum := 0.2126 * base_col.r + 0.7152 * base_col.g + 0.0722 * base_col.b
 			var ink := Color(0.05, 0.07, 0.10, 0.95) if lum > 0.55 \
 				else Color(0.97, 0.98, 1.0, 0.98)
 			var sub_ink := Color(ink.r, ink.g, ink.b, 0.78)
-			# 名称 + 关键规格，两行整体在矩形里居中；字号固定 17/13px。
 			var title_size := 17
 			var sub_size := 13
 			var gap := 3.0
 			var tw := font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_size).x
 			var sw := font.get_string_size(sub, HORIZONTAL_ALIGNMENT_LEFT, -1, sub_size).x
 			var total := float(title_size + sub_size) + gap
-			var top_y := sp.y - total * 0.5
-			draw_string(font, Vector2(sp.x - tw * 0.5, top_y + title_size), title,
+			var label_w := maxf(tw, sw)
+			# 固定锚点：固定资源 = 框内居中；移动台座/龙门吊 = 框正上方。
+			var top := sp.y - total * 0.5
+			if bool(e["moving"]):
+				top = sp.y - half.y - 6.0 - total
+			var label_rect := Rect2(sp.x - label_w * 0.5, top, label_w, total)
+			# 标签自己也要完整在镜头内 —— 不做"贴边夹回"，那会让字离开资源。
+			if not view.encloses(label_rect):
+				continue
+			# 字叠字：优先级低的**直接藏**，不挪位置（挪位置就会在平移时跳）。
+			var hit := false
+			for p in placed:
+				var pr: Rect2 = p
+				if label_rect.grow(4.0).intersects(pr):
+					hit = true
+					break
+			if hit:
+				continue
+			placed.append(label_rect)
+			# **不加底色芯片**（用户 2026-11-29：芯片不好看）：只画字。
+			var ty := top + title_size
+			draw_string(font, Vector2(sp.x - tw * 0.5, ty), title,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, title_size, ink)
-			draw_string(font, Vector2(sp.x - sw * 0.5, top_y + title_size + gap + sub_size), sub,
+			draw_string(font, Vector2(sp.x - sw * 0.5, ty + gap + sub_size), sub,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, sub_size, sub_ink)
 
 
@@ -722,6 +776,9 @@ class TrackLayer:
 	var _rails: Array = []
 	var _tracks: Array = []
 	var _pos_map: Dictionary = {}
+	## 前进轨（产线）→ 徽标文字 `L01 · 小箱梁 24m · 边中共用`。
+	## **在这里算一次**：每帧绘制都去扫站会把一帧变成 O(轨×站)。
+	var _line_specs: Dictionary = {}
 	var _scale := 1.0 / 12.0   # 米/像素（与全局一致）
 
 	func set_layout(layout: YardLayout) -> void:
@@ -731,6 +788,22 @@ class TrackLayer:
 		_pos_map.clear()
 		for s in layout.stations:
 			_pos_map[s.id] = s.pos_px
+		_line_specs.clear()
+		for r in layout.rails:
+			var rd := r as Dictionary
+			if str(rd.get("kind", "")) != "pallet":
+				continue
+			var role := str(rd.get("role", ""))
+			if not (role in ["", "forward"]):
+				continue
+			var text := ConfigFallback.line_spec_text(ConfigFallback.line_spec(layout, rd))
+			var lid := str(rd.get("line_id", ""))
+			if role == "forward" and lid != "":
+				# 前进线 + 编号 = 一条产线：徽标带编号。
+				_line_specs[str(rd.get("id", ""))] = lid + " · " + text
+			elif text != "未设规格":
+				# 普通台车轨/没编号的前进线：只显示规格，不冒充产线。
+				_line_specs[str(rd.get("id", ""))] = text
 		queue_redraw()
 
 	func _draw() -> void:
@@ -786,6 +859,11 @@ class TrackLayer:
 					Color(0.42, 0.45, 0.52, 0.7), maxf(vw * 0.18, 1.0), true)
 		# 类型徽标（别被远端的钢轨顶到画布外）
 		var badge := "龙门吊轨" if kind == "gantry" else 			("前进线" if role == "forward" else ("返回线" if role == "return" 			else ("横移轨" if role == "xfer" else "台车线")))
+		# 台车轨：有聚合规格就把徽标换成「编号 · 规格」/「规格」，轨道上直接看全。
+		if kind == "pallet":
+			var ls := str(_line_specs.get(str(r.get("id", "")), ""))
+			if ls != "":
+				badge = ls
 		draw_string(MsdfFonts.get_font(), (p0 + p1) * 0.5 + Vector2(-16, -minf(off, 24.0) - 6), badge,
 			HORIZONTAL_ALIGNMENT_CENTER, -1, 11, col.lightened(0.35))
 

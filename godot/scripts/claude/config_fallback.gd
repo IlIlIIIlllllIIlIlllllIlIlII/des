@@ -13,6 +13,255 @@ const SPEC_FORM_MOLDS := ["", "edge", "mid", "both"]
 const SPEC_TYPE_MOLDS := ["", "edge", "mid"]
 ## 胎架部位：空 = 通用 / top 顶板 / bottom 底板。
 const SPEC_JIG_PARTS := ["", "top", "bottom"]
+## 工序用时目录：界面和生成器**共用这一份**默认值（不许在一边抄一份）。
+## `default` 是 [最快, 常规, 最慢]（三角分布）；`cure` 的默认写成三项全等，
+## 生成器仍按标量 72.0 写，避免无意义地改掉现有 process.toml 的字节。
+const PROCESS_TIME_CATALOG := [
+	{"key": "rebar_bind", "label": "钢筋绑扎", "default": [12.0, 16.0, 20.0]},
+	{"key": "bind_top", "label": "顶板绑扎", "default": [10.0, 12.0, 14.0]},
+	{"key": "bind_bottom", "label": "底板绑扎", "default": [12.0, 16.0, 20.0]},
+	{"key": "formwork", "label": "模板安装", "default": [10.0, 12.0, 14.0]},
+	{"key": "pour", "label": "混凝土浇筑", "default": [4.0, 5.0, 6.0]},
+	{"key": "wait_initial", "label": "初凝", "default": [3.0, 4.0, 5.0]},
+	{"key": "strip", "label": "拆模", "default": [6.0, 7.0, 8.0]},
+	{"key": "cure", "label": "养护", "default": [72.0, 72.0, 72.0]},
+	{"key": "tension", "label": "张拉", "default": [10.0, 12.0, 14.0]},
+	{"key": "grout", "label": "压浆", "default": [8.0, 9.0, 10.0]},
+]
+
+
+## 工序表头短名（规格工艺表的列很窄）。
+const PROCESS_SHORT := {
+	"rebar_bind": "绑扎", "bind_top": "顶绑", "bind_bottom": "底绑",
+	"formwork": "模板", "pour": "浇筑", "wait_initial": "初凝",
+	"strip": "拆模", "cure": "养护", "tension": "张拉", "grout": "压浆",
+}
+
+
+static func process_default(key: String) -> Array:
+	for e0 in PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		if str(e.get("key", "")) == key:
+			var d: Array = e["default"]
+			return d.duplicate()
+	return []
+
+
+static func catalog_entry(key: String) -> Dictionary:
+	for e0 in PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		if str(e.get("key", "")) == key:
+			return e
+	return {}
+
+
+static func is_catalog_key(key: String) -> bool:
+	return not catalog_entry(key).is_empty()
+
+
+## 目录默认值 + 方案覆盖里**通过校验**的项。
+static func effective_process_times(layout: YardLayout) -> Dictionary:
+	var out := {}
+	for e0 in PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		var key := str(e.get("key", ""))
+		var d: Array = e["default"]
+		out[key] = d.duplicate()
+	if layout == null:
+		return out
+	for key in layout.process_times:
+		var k := str(key)
+		if not out.has(k):
+			continue   # 未知键由 `process_time_errors()` 硬错，不在这里猜
+		var v: Variant = layout.process_times[key]
+		if not (v is Array) or (v as Array).size() != 3:
+			continue
+		var a: Array = v
+		if not (a[0] is int or a[0] is float) \
+				or not (a[1] is int or a[1] is float) \
+				or not (a[2] is int or a[2] is float):
+			continue
+		var lo := float(a[0])
+		var mo := float(a[1])
+		var hi := float(a[2])
+		if lo <= 0.0 or not (lo <= mo and mo <= hi):
+			continue
+		out[k] = [lo, mo, hi]
+	return out
+
+
+## 某个梁型的生效用时：默认 + `layout.type_process_times[type_key]` 的覆盖。
+static func effective_process_times_for_type(layout: YardLayout, type_key: String) -> Dictionary:
+	var out := effective_process_times(layout)
+	if layout == null or type_key == "":
+		return out
+	var ov: Variant = layout.type_process_times.get(type_key, {})
+	if not (ov is Dictionary):
+		return out
+	for step in (ov as Dictionary):
+		var k := str(step)
+		if not out.has(k):
+			continue   # 未知工序由 `process_time_errors()` 硬错
+		var v: Variant = (ov as Dictionary)[step]
+		if not (v is Array) or (v as Array).size() != 3:
+			continue
+		var a: Array = v
+		var lo := float(a[0])
+		var mo := float(a[1])
+		var hi := float(a[2])
+		if lo <= 0.0 or not (lo <= mo and mo <= hi):
+			continue
+		out[k] = [lo, mo, hi]
+	return out
+
+
+## 每个需求类型 key → 生效用时。AI 链/路由按这个表选时间。
+static func route_process_times(layout: YardLayout, plan: DemandPlan) -> Dictionary:
+	var out := {}
+	if plan == null:
+		return out
+	for t0 in plan.types:
+		var t := t0 as BeamTypeDef
+		if t != null and t.key != "":
+			out[t.key] = effective_process_times_for_type(layout, t.key)
+	return out
+
+
+## 方案里的工序用时是否合法（默认 + 按型覆盖）。**返回人话原文**，由 `build()` 当硬错抛给界面。
+static func process_time_errors(layout: YardLayout, plan: DemandPlan = null) -> PackedStringArray:
+	var errs := PackedStringArray()
+	if layout == null:
+		return errs
+	errs.append_array(_time_map_errors(layout.process_times, "工序用时"))
+	var known := {}
+	if plan != null:
+		for t0 in plan.types:
+			known[str((t0 as BeamTypeDef).key)] = true
+	for tk in layout.type_process_times:
+		var key := str(tk)
+		if plan != null and not known.has(key):
+			errs.append("按梁型工序用时里的 %s 不在需求类型里" % key)
+		var sv: Variant = layout.type_process_times[tk]
+		if not (sv is Dictionary):
+			errs.append("按梁型工序用时 %s 不是字典" % key)
+			continue
+		errs.append_array(_time_map_errors(sv as Dictionary, "按梁型工序用时 %s" % key))
+	return errs
+
+
+static func _time_map_errors(d: Dictionary, what: String) -> PackedStringArray:
+	var errs := PackedStringArray()
+	for key in d:
+		var k := str(key)
+		if not is_catalog_key(k):
+			errs.append("%s 里有未知工序 %s（只认 %s）" % [what, k, str(_catalog_keys())])
+			continue
+		var v: Variant = d[key]
+		if not (v is Array) or (v as Array).size() != 3:
+			errs.append("%s.%s 必须是 [最快, 常规, 最慢] 三个数字" % [what, k])
+			continue
+		var a: Array = v
+		var ok := true
+		for x in a:
+			if not (x is int or x is float):
+				ok = false
+				break
+		if not ok:
+			errs.append("%s.%s 里含非数字" % [what, k])
+			continue
+		var lo := float(a[0])
+		var mo := float(a[1])
+		var hi := float(a[2])
+		if lo <= 0.0 or mo <= 0.0 or hi <= 0.0:
+			errs.append("%s.%s 必须大于 0（%.2f/%.2f/%.2f）" % [what, k, lo, mo, hi])
+		elif lo > mo or mo > hi:
+			errs.append("%s.%s 必须满足 最快 ≤ 常规 ≤ 最慢（%.2f/%.2f/%.2f）"
+				% [what, k, lo, mo, hi])
+	return errs
+
+
+static func _catalog_keys() -> Array:
+	var out: Array = []
+	for e0 in PROCESS_TIME_CATALOG:
+		var e: Dictionary = e0
+		out.append(str(e.get("key", "")))
+	return out
+
+
+## 按路线选时间：多梁型的 route key = 梁型 key → 用该型的覆盖；其余用默认。
+static func apply_process_times_for_plan(cfg: RunConfig, layout: YardLayout,
+		plan: DemandPlan) -> PackedStringArray:
+	var found: Array = []
+	var route_times := route_process_times(layout, plan)
+	var fallback := effective_process_times(layout)
+	for key in cfg.routes:
+		var k := str(key)
+		var times: Dictionary = route_times.get(k, fallback)
+		found.append_array(_apply_times_to_steps(cfg.routes[key], times))
+	for grp in cfg.parallel.values():
+		var subs: Dictionary = grp
+		for sub in subs.values():
+			found.append_array(_apply_times_to_steps(sub, fallback))
+	var out := PackedStringArray()
+	for c in found:
+		out.append(str(c))
+	return out
+
+
+## 把一组工序用时写到已建好的 route/parallel 步上（默认/单型测试用）。
+## 语义相等就不写（保持原文/现有输出）。
+static func apply_process_times(cfg: RunConfig, times: Dictionary) -> PackedStringArray:
+	var found: Array = []
+	# routes：{路线键: [步]}
+	for route in cfg.routes.values():
+		var steps: Array = route
+		found.append_array(_apply_times_to_steps(steps, times))
+	# parallel：{路线键: {子路线键: [步]}} —— 多一层，别当成 Array。
+	for grp in cfg.parallel.values():
+		var subs: Dictionary = grp
+		for sub in subs.values():
+			var steps2: Array = sub
+			found.append_array(_apply_times_to_steps(steps2, times))
+	var out := PackedStringArray()
+	for c in found:
+		out.append(str(c))
+	return out
+
+
+static func _apply_times_to_steps(steps: Array, times: Dictionary) -> Array:
+	var conflicts: Array = []
+	for s in steps:
+		var st := s as RouteStep
+		if st == null:
+			continue
+		if not times.has(st.name):
+			continue
+		if st.is_parallel() or st.is_move() or st.wait_free != "":
+			conflicts.append("工序 %s 在结构步/搬运步上出现，不能配用时" % st.name)
+			continue
+		var target: Array = times[st.name]
+		if not _time_equal(st.process_time, target):
+			st.process_time = target.duplicate()
+	return conflicts
+
+
+## 标量 72 与 [72,72,72] 语义相等 → 不改写。
+static func _time_equal(current: Variant, target: Array) -> bool:
+	if current is Array:
+		var a: Array = current
+		if a.size() != 3:
+			return false
+		return is_equal_approx(float(a[0]), float(target[0])) \
+			and is_equal_approx(float(a[1]), float(target[1])) \
+			and is_equal_approx(float(a[2]), float(target[2]))
+	if current is int or current is float:
+		var v := float(current)
+		return is_equal_approx(v, float(target[0])) \
+			and is_equal_approx(v, float(target[1])) \
+			and is_equal_approx(v, float(target[2]))
+	return false
+
+
 ## 全梁场共享班组：工种键与显示名。0/缺 = 该工种不建模。
 const CREW_TRADES := ["rebar", "form", "pour", "tension", "grout"]
 const CREW_LABELS := {
@@ -109,6 +358,10 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	# 不挂的话拿到的是空壳、那条校验形同虚设。
 	cfg.scenario = sc
 	warnings.append_array(GeneratorUtil.gantry_span_warnings(layout))
+	# 工序用时：目录默认值 + 方案覆盖。**在写 process.toml 之前**贴到步上，
+	# 语义相等的不改（`cure` 的 72.0 / [72,72,72] 保持原文）。
+	var pt_conflicts := apply_process_times_for_plan(cfg, layout, plan)
+	var pt_errors := process_time_errors(layout, plan)
 	var demand := _build_demand(plan)
 	var scenario_toml := TomlWriter.write_scenario(sc, false)
 	var process_toml := TomlWriter.write_process(cfg)
@@ -121,6 +374,8 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	errors.append_array(GeneratorUtil.zone_errors(layout))
 	errors.append_array(_mold_errors(layout, plan))
 	errors.append_array(_crew_errors(layout))
+	errors.append_array(pt_errors)
+	errors.append_array(pt_conflicts)
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -836,6 +1091,97 @@ static func _station_section(sd: StationDef) -> String:
 	return str(sd.params.get("section", "")).strip_edges()
 
 
+## 产线规格的展示名（与属性面板的选项一致）。
+const SECTION_LABELS := {"box": "小箱梁", "t": "单T梁", "double_t": "双T梁"}
+const MOLD_LABELS := {"mid": "中梁专用", "edge": "边梁专用", "both": "边中共用"}
+
+
+## 一条前进轨（产线）的**聚合规格**：从吸附在它上面的站读，不另存一份。
+##
+## 返回 `{length_m, length_mixed, section, section_mixed, mold, mold_mixed, has_any}`。
+## 混合（站与站不一致）时值给回退值，并置 `*_mixed = true` —— 界面据此说"混规格"，
+## 而不是随便挑一个站的值冒充整条线。
+static func line_spec(layout: YardLayout, rd: Dictionary) -> Dictionary:
+	var rid := str(rd.get("id", ""))
+	var lengths: Array = []
+	var sections: Array = []
+	var molds: Array = []
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.rail != rid:
+			continue
+		match sd.type:
+			"form":
+				lengths.append(_station_length(sd))
+				sections.append(_station_section(sd))
+				molds.append(_station_mold(sd))
+			"pallet", "jigs":
+				lengths.append(_station_length(sd))
+				sections.append(_station_section(sd))
+			"cure", "curing":
+				lengths.append(_station_length(sd))
+	var lm := float(_common_or(lengths, 0.0))
+	var sec := str(_common_or(sections, ""))
+	var mold := str(_common_or(molds, ""))
+	return {
+		"length_m": lm, "length_mixed": _values_mixed(lengths),
+		"section": sec, "section_mixed": _values_mixed(sections),
+		"mold": mold, "mold_mixed": _values_mixed(molds),
+		"has_any": lm > 0.0 or sec != "" or mold != "",
+	}
+
+
+## 聚合规格的人话版本：`小箱梁 · 24m · 边中共用` / `未设规格` / `混规格`。
+static func line_spec_text(spec: Dictionary) -> String:
+	if bool(spec.get("length_mixed", false)) or bool(spec.get("section_mixed", false)) \
+			or bool(spec.get("mold_mixed", false)):
+		return "混规格"
+	if not bool(spec.get("has_any", false)):
+		return "未设规格"
+	var parts := PackedStringArray()
+	var sec := str(spec.get("section", ""))
+	if sec != "":
+		parts.append(str(SECTION_LABELS.get(sec, sec)))
+	var lm := float(spec.get("length_m", 0.0))
+	if lm > 0.0:
+		parts.append("%.0fm" % lm)
+	var mold := str(spec.get("mold", ""))
+	if mold != "":
+		parts.append(str(MOLD_LABELS.get(mold, mold)))
+	return " · ".join(parts) if not parts.is_empty() else "未设规格"
+
+
+## 单个站点的规格文本（面板上列本线资源时用）。
+static func station_spec_text(sd: StationDef) -> String:
+	var parts := PackedStringArray()
+	var lm := _station_length(sd)
+	if lm > 0.0:
+		parts.append("%.0fm" % lm)
+	var sec := _station_section(sd)
+	if sec != "" and sd.type in ["form", "pallet", "jigs"]:
+		parts.append(str(SECTION_LABELS.get(sec, sec)))
+	var mold := _station_mold(sd)
+	if mold != "" and sd.type == "form":
+		parts.append(str(MOLD_LABELS.get(mold, mold)))
+	return " · ".join(parts) if not parts.is_empty() else "未设规格"
+
+
+static func _values_mixed(vals: Array) -> bool:
+	if vals.size() < 2:
+		return false
+	var first: Variant = vals[0]
+	for v in vals:
+		if typeof(v) != typeof(first) or v != first:
+			return true
+	return false
+
+
+static func _common_or(vals: Array, fallback: Variant) -> Variant:
+	if vals.is_empty() or _values_mixed(vals):
+		return fallback
+	return vals[0]
+
+
 ## 模板位能力 → 它能接受的**梁型 mold 值**（空 = 不区分）。
 ## 空模板位只接受"不区分"的型；both 接受不区分/边/中。
 static func _accepted_type_molds(form_mold: String) -> Array:
@@ -1166,7 +1512,7 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 	elif has_rebar:
 		var rb := RouteStep.new()
 		rb.name = "rebar_bind"
-		rb.process_time = [12.0, 16.0, 20.0]
+		rb.process_time = process_default("rebar_bind")
 		rb.acquire.assign(_with_crew(["rebar_station"], cctx, "rebar"))
 		steps.append(rb)
 		steps.append(_wait_bed_free())
@@ -1180,23 +1526,23 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 
 	# 2) 制梁核心
 	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
-	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0],
+	steps.append(_tri_step("formwork", process_default("formwork"),
 		_with_crew(["form"], cctx, "form"), ["form"]))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+	steps.append(_tri_step("pour", process_default("pour"),
 		_with_crew(["concrete_placer"], cctx, "pour"), []))
-	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
-	var strip := _tri_step("strip", [6.0, 7.0, 8.0],
+	steps.append(_tri_step("wait_initial", process_default("wait_initial"), [], []))
+	var strip := _tri_step("strip", process_default("strip"),
 		_with_crew([], cctx, "form"), [])
 	strip.release = ["form"]
 	steps.append(strip)
-	var cure := _fixed_step("cure", 72.0)
+	var cure := _fixed_step("cure", float(process_default("cure")[1]))
 	var ca: Array[String] = []
 	if has_curing: ca.append("curing_shed")
 	steps.append(_step_like(cure, ca, []))
 
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+	steps.append(_tri_step("tension", process_default("tension"),
 		_with_crew(["tension_jack"], cctx, "tension"), []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+	steps.append(_tri_step("grout", process_default("grout"),
 		_with_crew(["grout_machine"], cctx, "grout"), []))
 
 	# 3) 移梁 / 存梁 / 装车
@@ -1284,7 +1630,7 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	if has_jigs and has_rebar:
 		var rb1 := RouteStep.new()
 		rb1.name = "rebar_bind"
-		rb1.process_time = [12.0, 16.0, 20.0]
+		rb1.process_time = process_default("rebar_bind")
 		var acq: Array = jig_keys.duplicate()
 		acq.append(crew_key)
 		rb1.acquire.assign(acq)
@@ -1295,7 +1641,7 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 		rj.release.assign(jig_keys.duplicate())
 		steps.append(rj)
 	elif has_rebar:
-		steps.append(_tri_step("rebar_bind", [12.0, 16.0, 20.0],
+		steps.append(_tri_step("rebar_bind", process_default("rebar_bind"),
 			_with_crew(["rebar_station"], ctx, "rebar"), []))
 
 	# 2) 先等模板位空出来，再上台座。
@@ -1308,12 +1654,12 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	steps.append(wf)
 	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
 	steps.append(_acquire_hold_step("formwork", _with_crew([fk], ctx, "form"), [fk]))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+	steps.append(_tri_step("pour", process_default("pour"),
 		_with_crew(["concrete_placer"], ctx, "pour"), []))
-	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
+	steps.append(_tri_step("wait_initial", process_default("wait_initial"), [], []))
 	var strip := RouteStep.new()
 	strip.name = "strip"
-	strip.process_time = [6.0, 7.0, 8.0]
+	strip.process_time = process_default("strip")
 	strip.acquire.assign(_with_crew([], ctx, "form"))
 	strip.release.assign([fk])
 	steps.append(strip)
@@ -1329,9 +1675,9 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	rc.name = "release_cure"
 	rc.release.assign(["curing_shed"])
 	steps.append(rc)
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+	steps.append(_tri_step("tension", process_default("tension"),
 		_with_crew(["tension_jack"], ctx, "tension"), []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+	steps.append(_tri_step("grout", process_default("grout"),
 		_with_crew(["grout_machine"], ctx, "grout"), []))
 
 	# 4) 龙门吊卸到存梁（「move」= 产成语义）；从本线台座位取件
@@ -1420,7 +1766,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	if has_jigs and has_rebar:
 		var rb1 := RouteStep.new()
 		rb1.name = "rebar_bind"
-		rb1.process_time = [12.0, 16.0, 20.0]
+		rb1.process_time = process_default("rebar_bind")
 		var acq: Array = jig_keys.duplicate()
 		acq.append(crew_key)
 		rb1.acquire.assign(acq)
@@ -1429,7 +1775,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	elif has_rebar:
 		var rb := RouteStep.new()
 		rb.name = "rebar_bind"
-		rb.process_time = [12.0, 16.0, 20.0]
+		rb.process_time = process_default("rebar_bind")
 		rb.acquire.assign(_with_crew(["rebar_station"], ctx, "rebar"))
 		steps.append(rb)
 
@@ -1456,12 +1802,12 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 
 	# 4) 正线：装模 → 浇筑 → 初凝 → 拆模
 	#    模板本身已在登车那一步 occupy 到**本线**那座（所以这里不再 acquire 扁平池）
-	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0],
+	steps.append(_tri_step("formwork", process_default("formwork"),
 		_with_crew([], ctx, "form"), []))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+	steps.append(_tri_step("pour", process_default("pour"),
 		_with_crew(["concrete_placer"], ctx, "pour"), []))
-	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
-	steps.append(_tri_step("strip", [6.0, 7.0, 8.0],
+	steps.append(_tri_step("wait_initial", process_default("wait_initial"), [], []))
+	steps.append(_tri_step("strip", process_default("strip"),
 		_with_crew([], ctx, "form"), []))
 	# 拆模**做完**才放模板（独立 0 时长步：release_slot 在本步 acquire 之前执行，
 	# 挂在 strip 上会变成"一开工就放模板"，别的梁可能同时压到同一座模板上）
@@ -1488,10 +1834,10 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 
 	# 5) 返程线：蒸养 → 张拉 → 压浆
 	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
-	steps.append(_fixed_step("cure", 72.0))
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+	steps.append(_fixed_step("cure", float(process_default("cure")[1])))
+	steps.append(_tri_step("tension", process_default("tension"),
 		_with_crew(["tension_jack"], ctx, "tension"), []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+	steps.append(_tri_step("grout", process_default("grout"),
 		_with_crew(["grout_machine"], ctx, "grout"), []))
 	# 梁被吊走 → 腾出养护棚（否则那座棚一直占着，后面的梁排不进来）
 	var lc := RouteStep.new()
@@ -1645,11 +1991,11 @@ static func _build_parallel(crew_keys: Dictionary = {}) -> Dictionary:
 	var crew := str(crew_keys.get("rebar", "rebar_crew"))
 	var top := RouteStep.new()
 	top.name = "bind_top"
-	top.process_time = [10.0, 12.0, 14.0]
+	top.process_time = process_default("bind_top")
 	top.acquire.assign(["jig", crew])
 	var bottom := RouteStep.new()
 	bottom.name = "bind_bottom"
-	bottom.process_time = [12.0, 16.0, 20.0]
+	bottom.process_time = process_default("bind_bottom")
 	bottom.acquire.assign(["jig", crew])
 	sub["bind_top"] = [top]
 	sub["bind_bottom"] = [bottom]
