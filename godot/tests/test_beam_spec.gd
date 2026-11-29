@@ -25,6 +25,7 @@ func _initialize() -> void:
 	_test_line_mixed_spec_error()
 	_test_jig_spec()
 	_test_split_jigs()
+	_test_shared_jigs_across_lines()
 	_test_pallet_spec()
 	_test_storage_spec()
 	_test_legacy_unchanged()
@@ -216,27 +217,29 @@ func _test_jig_spec() -> void:
 		_type("M40_L01", "40米中梁", "L01", "Z1", "flexible_ring", 40.0, "box", "mid"),
 	])
 	var sc := ConfigFallback._build_scenario(l, plan, [])
-	_eq(int(sc.extra_resources.get("jig_L01", -1)), 1, "声明规格的线：胎架容量 = 站数")
+	_eq(int(sc.extra_resources.get("jig_40_box", -1)), 1,
+		"声明规格的线：胎架按规格共享，容量 = 全场同规格站数")
+	_ok(not sc.extra_resources.has("jig_L01"), "规格共享后不该再有按线的 jig_L01")
 	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "规格一致的胎架不该报错")
 
-	# 不一致：模板 40/box，胎架 30/box
+	# 规格不同：模板 40/box，全场只有 30/box 胎架 → 本线没有可用的胎架
 	var l2 := _load_layout()
 	_tag(l2, "f01", 40.0, "box", "both")
 	_tag(l2, "f01b", 40.0, "box", "both")
 	_tag(l2, "jgil01", 30.0, "box", "")
 	GeneratorUtil.ensure_derived(l2)
 	var text := "\n".join(ConfigFallback._mold_errors(l2, plan))
-	_ok(text.contains("jgil01") and text.contains("不一致"),
-		"胎架与模板梁长/截面不一致必须硬错")
+	_ok(text.contains("产线 L01") and text.contains("全场没有同规格的胎架"),
+		"线规格没有同规格胎架必须硬错，实得「%s」" % text)
 
-	# 缺规格：模板已声明，胎架没写
+	# 缺规格：模板已声明，胎架没写 → 同样没有可用胎架
 	var l3 := _load_layout()
 	_tag(l3, "f01", 40.0, "box", "both")
 	_tag(l3, "f01b", 40.0, "box", "both")
 	GeneratorUtil.ensure_derived(l3)
 	var text3 := "\n".join(ConfigFallback._mold_errors(l3, plan))
-	_ok(text3.contains("jgil01") and text3.contains("没写梁长/截面"),
-		"胎架缺规格必须硬错")
+	_ok(text3.contains("产线 L01") and text3.contains("全场没有同规格的胎架"),
+		"胎架缺规格必须硬错，实得「%s」" % text3)
 
 	# 老布局：容量保持每线 4
 	var l4 := _load_layout()
@@ -295,17 +298,17 @@ func _test_split_jigs() -> void:
 	_ok(ConfigFallback._mold_errors(l, plan).is_empty(), "顶/底胎架规格一致，不该报错")
 	var cfg := ConfigFallback._build_runconfig(l, plan, [])
 	var st := _first_step(cfg.routes.get("M40_L01", []) as Array, "rebar_bind")
-	_ok(st != null and st.acquire.has("top_jig_L01") and st.acquire.has("bottom_jig_L01"),
+	_ok(st != null and st.acquire.has("top_jig_40_box") and st.acquire.has("bottom_jig_40_box"),
 		"rebar_bind 该同时占用顶板/底板胎架")
-	_ok(st != null and st.hold.has("top_jig_L01") and st.hold.has("bottom_jig_L01"),
+	_ok(st != null and st.hold.has("top_jig_40_box") and st.hold.has("bottom_jig_40_box"),
 		"顶/底板胎架都该 hold 到台座来")
 	var rel := _first_step(cfg.routes.get("M40_L01", []) as Array, "release_jigs")
-	_ok(rel != null and rel.release.has("top_jig_L01") and rel.release.has("bottom_jig_L01"),
+	_ok(rel != null and rel.release.has("top_jig_40_box") and rel.release.has("bottom_jig_40_box"),
 		"release_jigs 该释放两套胎架")
 	var sc := ConfigFallback._build_scenario(l, plan, [])
-	_eq(int(sc.extra_resources.get("top_jig_L01", -1)), 1, "顶板胎架容量 = 站数")
-	_eq(int(sc.extra_resources.get("bottom_jig_L01", -1)), 1, "底板胎架容量 = 站数")
-	_ok(not sc.extra_resources.has("jig_L01"), "拆开后不该再有通用 jig_L01")
+	_eq(int(sc.extra_resources.get("top_jig_40_box", -1)), 1, "顶板胎架容量 = 站数")
+	_eq(int(sc.extra_resources.get("bottom_jig_40_box", -1)), 1, "底板胎架容量 = 站数")
+	_ok(not sc.extra_resources.has("jig_40_box"), "拆开后不该再有通用 jig_40_box")
 
 	# 只有顶板（T 梁常见）：允许，只用顶板池
 	var l2 := _load_layout()
@@ -320,8 +323,8 @@ func _test_split_jigs() -> void:
 	])
 	_ok(ConfigFallback._mold_errors(l2, plan2).is_empty(), "只有顶板胎架不该报错")
 	var sc2 := ConfigFallback._build_scenario(l2, plan2, [])
-	_eq(int(sc2.extra_resources.get("top_jig_L01", -1)), 1, "只要顶板时只建顶板池")
-	_ok(not sc2.extra_resources.has("bottom_jig_L01"), "没画底板就不该建底板池")
+	_eq(int(sc2.extra_resources.get("top_jig_30_t", -1)), 1, "只要顶板时只建顶板池")
+	_ok(not sc2.extra_resources.has("bottom_jig_30_t"), "没画底板就不该建底板池")
 
 	# 通用 + 顶板混用：硬错
 	var l3 := _load_layout()
@@ -333,20 +336,73 @@ func _test_split_jigs() -> void:
 	_tag_l01_pallets(l3, 40.0, "box")
 	GeneratorUtil.ensure_derived(l3)
 	var text := "\n".join(ConfigFallback._mold_errors(l3, plan))
-	_ok(text.contains("不能同时用通用胎架和顶板/底板胎架"), "通用+顶板混用必须硬错")
+	_ok(text.contains("不能同时画通用胎架和顶板/底板胎架"), "通用+顶板混用必须硬错")
 
-	# 顶板胎架自由放置（不挂前进线）：硬错
+	# 顶板胎架自由放置（不挂前进线）：按规格全场共享，现在合法
 	var l4 := _load_layout()
 	_tag(l4, "f01", 40.0, "box", "both")
 	_tag(l4, "f01b", 40.0, "box", "both")
 	_set_part(l4, "jgil01", "top")
+	_tag(l4, "jgil01", 40.0, "box", "")
 	for s in l4.stations:
 		if (s as StationDef).id == "jgil01":
 			(s as StationDef).rail = ""
 	_tag_l01_pallets(l4, 40.0, "box")
 	GeneratorUtil.ensure_derived(l4)
 	var text4 := "\n".join(ConfigFallback._mold_errors(l4, plan))
-	_ok(text4.contains("没挂在前进线上"), "自由放置的顶板胎架必须硬错")
+	_ok(not text4.contains("没挂在前进线上"),
+		"自由放置的胎架不该再报错，实得「%s」" % text4)
+	_ok(text4.is_empty(), "自由放置 + 同规格胎架该完全干净，实得「%s」" % text4)
+	var sc4 := ConfigFallback._build_scenario(l4, plan, [])
+	_eq(int(sc4.extra_resources.get("top_jig_40_box", -1)), 1,
+		"自由放置的顶板胎架也该进共享池")
+
+
+## 规格共享：两条同规格的线 + 自由放置的胎架 → 一个池；不同规格不串池。
+func _test_shared_jigs_across_lines() -> void:
+	var l := _load_layout()
+	for fid in ["f01", "f01b", "f02", "f02b"]:
+		_tag(l, fid, 25.0, "box", "both")
+	for pid in ["p01a", "p01b", "p01c", "p01d", "p02a", "p02b", "p02c", "p02d"]:
+		_tag(l, pid, 25.0, "box", "")
+	_tag(l, "f03", 30.0, "t", "both")
+	_tag(l, "f03b", 30.0, "t", "both")
+	for pid in ["p03a", "p03b", "p03c", "p03d"]:
+		_tag(l, pid, 30.0, "t", "")
+	# 胎架全部自由放置，不挂前进线
+	_tag(l, "jgil01", 25.0, "box", "")
+	_tag(l, "jgil02", 25.0, "box", "")
+	_tag(l, "jgil03", 30.0, "t", "")
+	for s in l.stations:
+		var sd := s as StationDef
+		if sd.id in ["jgil01", "jgil02", "jgil03"]:
+			sd.rail = ""
+			sd.offset_m = 0.0
+	GeneratorUtil.ensure_derived(l)
+	var plan := _plan([
+		_type("T01_L01", "25箱L01", "L01", "Z1", "flexible_ring", 25.0, "box", "mid"),
+		_type("T02_L02", "25箱L02", "L02", "Z1", "flexible_ring", 25.0, "box", "mid"),
+		_type("T03_L03", "30T L03", "L03", "Z1", "flexible_ring", 30.0, "t", "mid"),
+	])
+	var errs := "\n".join(ConfigFallback._mold_errors(l, plan))
+	_ok(errs.is_empty(), "同规格共享 + 自由胎架该干净，实得「%s」" % errs)
+	var sc := ConfigFallback._build_scenario(l, plan, [])
+	_eq(int(sc.extra_resources.get("jig_25_box", -1)), 2,
+		"25m箱梁胎架全场一个池，容量 = 2")
+	_eq(int(sc.extra_resources.get("jig_30_t", -1)), 1,
+		"30m单T 单独立池，容量 = 1")
+	_ok(not sc.extra_resources.has("jig_L01") and not sc.extra_resources.has("jig_L02"),
+		"规格共享后不该再出现按线的 jig_Lxx")
+	var cfg := ConfigFallback._build_runconfig(l, plan, [])
+	for tk in ["T01_L01", "T02_L02"]:
+		var st := _first_step(cfg.routes.get(tk, []) as Array, "rebar_bind")
+		_ok(st != null and st.acquire.has("jig_25_box"),
+			"%s 该占用共享池 jig_25_box" % tk)
+	var st3 := _first_step(cfg.routes.get("T03_L03", []) as Array, "rebar_bind")
+	_ok(st3 != null and st3.acquire.has("jig_30_t"),
+		"30m单T 该占用自己的 jig_30_t")
+	_ok(st3 != null and not st3.acquire.has("jig_25_box"),
+		"不同规格不能串池")
 
 
 func _test_pallet_spec() -> void:

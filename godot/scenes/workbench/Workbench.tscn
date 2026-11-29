@@ -181,6 +181,47 @@ layout_mode = 2
 autowrap_mode = 3
 text = "0 = 不建模该工种；班组全梁场共享。"
 
+[node name="PolicyToggle" type="Button" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320504]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "▸  调度策略 · 先到先得"
+alignment = 0
+
+[node name="PolicyBody" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320505]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="PolicyQueue" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/PolicyBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "资源排队：先到先得（FCFS）"
+
+[node name="PolicyDispatch" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/PolicyBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "梁片放行：先到先得（FCFS）"
+
+[node name="PolicyJig" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/PolicyBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "胎架：按规格共享（同规格的线共用一个池）"
+
+[node name="PolicyHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/PolicyBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "多线争用同一资源时按请求先后排队；优先级、按线预留、轮转后续开放。"
+
 [node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=10917866]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(140, 0)

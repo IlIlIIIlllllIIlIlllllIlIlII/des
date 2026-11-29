@@ -16,15 +16,19 @@ const DEFAULT_CTX := "__default__"
 const SECTIONS := [["box", "小箱梁"], ["t", "单T梁"], ["double_t", "双T梁"], ["", "未设置"]]
 const MOLDS := [["", "不区分"], ["edge", "边梁"], ["mid", "中梁"]]
 const W_SECTION := 90.0
-const W_LENGTH := 78.0
+## SpinBox 的固有最小宽度 ≈ 91px（LineEdit + 上下钮）。列宽必须 ≥ 这个数，
+## 否则数字框会顶宽标题列，后面的列**整排错位**（2026-11-29 实测 78/70 时错 14px）。
+const W_LENGTH := 92.0
 const W_MOLD := 90.0
-const W_QTY := 70.0
+const W_QTY := 92.0
 const W_ALLOC := 80.0
 const W_PROC := 60.0
 const W_DEL := 28.0
 const SEP := 4
 
 @onready var _show_triple: CheckBox = %ShowTriple
+@onready var _import_btn: Button = %ImportBtn
+@onready var _import_note: Label = %ImportNote
 @onready var _add_spec: Button = %AddSpecBtn
 @onready var _total: Label = %TotalLabel
 @onready var _table_head: HBoxContainer = %TableHead
@@ -45,6 +49,14 @@ var _default_times: Dictionary = {}
 var _type_times: Dictionary = {}
 ## ctx -> {step: Button}
 var _cells: Dictionary = {}
+## type_key -> 「产线」单元格 Label（改规格时只刷这一格）。
+var _line_labels: Dictionary = {}
+## type_key -> 可产产线 id 数组（与生成器同一口径，见 ConfigFallback）。
+var _matches: Dictionary = {}
+## line_id -> `line_contexts()` 的上下文；打开时取一次。
+var _line_ctxs: Dictionary = {}
+## line_id -> {spec, zone, kind}；「从布局导入」扫描用（同样是打开时的快照）。
+var _line_infos: Dictionary = {}
 var _eff_default: Dictionary = {}
 var _ctx := ""
 var _step := ""
@@ -54,6 +66,7 @@ var _syncing := false
 func _ready() -> void:
 	confirmed.connect(_on_confirmed)
 	_add_spec.pressed.connect(_on_add_spec)
+	_import_btn.pressed.connect(_on_import_from_layout)
 	_show_triple.toggled.connect(func(_on: bool) -> void: _refresh_cells())
 	_low.value_changed.connect(_on_editor_spin.bind(0))
 	_mode.value_changed.connect(_on_editor_spin.bind(1))
@@ -62,9 +75,10 @@ func _ready() -> void:
 	_reset.pressed.connect(_on_reset)
 	_build_header()
 	_editor_enabled(false)
-	for l in [_cell_label, _total]:
+	for l in [_cell_label, _total, _import_note]:
 		(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 	_cell_label.add_theme_color_override("font_color", UiStyle.MUTED)
+	_import_note.add_theme_color_override("font_color", UiStyle.MUTED)
 
 
 func open_with(plan: DemandPlan, layout: YardLayout) -> void:
@@ -79,9 +93,30 @@ func open_with(plan: DemandPlan, layout: YardLayout) -> void:
 			_rows.append(r)
 	_default_times = {}
 	_type_times = {}
+	_line_ctxs = {}
+	_line_infos = {}
+	_matches.clear()
+	_import_note.text = ""
 	if layout != null:
 		_default_times = layout.process_times.duplicate(true)
 		_type_times = layout.type_process_times.duplicate(true)
+		# 可产性 / 导入都走生成器那套上下文。用快照 —— `line_contexts()` 会跑
+		# `ensure_derived()` 并回写站位置；取消对话框时不能悄悄动过用户布局。
+		var snap := YardLayout.snapshot(layout)
+		_line_ctxs = ConfigFallback.line_contexts(snap)
+		for r0 in snap.rails:
+			var rd := r0 as Dictionary
+			if str(rd.get("kind", "")) != "pallet" \
+					or str(rd.get("role", "")) != "forward":
+				continue
+			var lid := str(rd.get("line_id", ""))
+			if lid == "":
+				continue
+			_line_infos[lid] = {
+				"spec": ConfigFallback.line_spec(snap, rd),
+				"zone": str(rd.get("zone", "")),
+				"kind": str(rd.get("line_kind", "flexible_ring")),
+			}
 	_eff_default = _compute_eff_default()
 	_ctx = ""
 	_step = ""
@@ -107,6 +142,9 @@ func _build_header() -> void:
 		var l := Label.new()
 		l.text = str(pair[0])
 		l.custom_minimum_size = Vector2(float(pair[1]), 0)
+		if str(pair[0]) == "产线":
+			l.tooltip_text = "绿 = 唯一匹配（自动写入）；黄 = 多条匹配（不自动挑）；" \
+				+ "红 = 无匹配；灰 = 梁型没设规格（已有绑定显示 Lxx ?）"
 		_table_head.add_child(l)
 	for e0 in ConfigFallback.PROCESS_TIME_CATALOG:
 		var e: Dictionary = e0
@@ -127,6 +165,10 @@ func _rebuild() -> void:
 		c.queue_free()
 	_spec_box.get_children().clear()
 	_cells.clear()
+	_line_labels.clear()
+	# 先按当前规格算一遍可产线（唯一匹配会写回 `t.line`），再建行。
+	for t0 in _types:
+		_bind_line(t0 as BeamTypeDef)
 	_spec_box.add_child(_default_row())
 	for t0 in _types:
 		_spec_box.add_child(_spec_row(t0 as BeamTypeDef))
@@ -220,13 +262,12 @@ func _spec_row(t: BeamTypeDef) -> HBoxContainer:
 	row.add_child(qty)
 
 	var alloc := Label.new()
-	alloc.text = t.line if t.line != "" else "待分配"
 	alloc.custom_minimum_size = Vector2(W_ALLOC, 0)
 	alloc.clip_text = true
-	alloc.tooltip_text = "产线绑定暂未实现；已有绑定会保留"
 	alloc.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	alloc.add_theme_color_override("font_color", UiStyle.MUTED)
+	_line_labels[t.key] = alloc
 	row.add_child(alloc)
+	_refresh_line_cell(t)
 
 	_cells[t.key] = {}
 	for e0 in ConfigFallback.PROCESS_TIME_CATALOG:
@@ -243,6 +284,8 @@ func _spec_row(t: BeamTypeDef) -> HBoxContainer:
 		_types.erase(t)
 		_type_times.erase(t.key)
 		_cells.erase(t.key)
+		_line_labels.erase(t.key)
+		_matches.erase(t.key)
 		if _ctx == t.key:
 			_ctx = ""
 			_step = ""
@@ -449,6 +492,172 @@ func _compute_eff_default() -> Dictionary:
 	return ConfigFallback.effective_process_times(tmp)
 
 
+# ------------------------------------------------------------------ 产线可产性
+
+## 按当前规格重算可产产线；**唯一匹配写回 `t.line`**。
+## 多条匹配不自动挑（用户问过"黄灯就一定要选一条吗"），只显示黄灯等布局先定。
+func _bind_line(t: BeamTypeDef) -> Array:
+	var ids: Array = []
+	if not _line_ctxs.is_empty():
+		var lids: Array = _line_ctxs.keys()
+		lids.sort()
+		for lid0 in lids:
+			if ConfigFallback.line_context_accepts_type(_line_ctxs[lid0] as Dictionary, t):
+				ids.append(str(lid0))
+	_matches[t.key] = ids
+	var prev := str(t.line)
+	if ids.size() == 1:
+		t.line = str(ids[0])
+		# 绑到哪条线就跟着那个工区；表里没有工区列，这是唯一的同步点。
+		var z := str((_line_ctxs[ids[0]] as Dictionary).get("zone", ""))
+		if z != "":
+			t.zone = z
+	elif not ids.is_empty() and prev != "" and not ids.has(prev):
+		# 原来绑的线已经装不下这个规格了 —— 留着只会在生成时报"规格不一致"。
+		t.line = ""
+	return ids
+
+
+func _spec_complete(t: BeamTypeDef) -> bool:
+	var sec := t.section.strip_edges()
+	return sec != "" and ConfigFallback.SPEC_SECTIONS.has(sec) \
+		and t.length_m > 0.0 and ConfigFallback.SPEC_TYPE_MOLDS.has(t.mold.strip_edges())
+
+
+func _refresh_line_cell(t: BeamTypeDef) -> void:
+	var lab := _line_labels.get(t.key) as Label
+	if lab == null or not is_instance_valid(lab):
+		return
+	var v := _line_view(t)
+	lab.text = str(v["text"])
+	lab.tooltip_text = str(v["tip"])
+	lab.add_theme_color_override("font_color", v["color"])
+
+
+## 产线单元格四态：绿 = 唯一 / 黄 = 多条 / 红 = 无 / 灰 = 梁型没设规格。
+## **颜色就是可产性**，和生成器的硬错检查是同一口径。
+func _line_view(t: BeamTypeDef) -> Dictionary:
+	if not _spec_complete(t):
+		if str(t.line) != "":
+			# 老计划常见：线绑着、规格没填。别把已有绑定藏起来，也别谎报可产。
+			return {"text": "%s ?" % t.line, "color": UiStyle.MUTED,
+				"tip": "已绑定 %s；梁型还没填全截面/梁长/边中，暂时判断不了可产性" % t.line}
+		return {"text": "未设规格", "color": UiStyle.MUTED,
+			"tip": "先选截面、填梁长（>0）才能匹配产线"}
+	var ids: Array = _matches.get(t.key, [])
+	if ids.is_empty():
+		var want := "%s %sm" % [_label_of(SECTIONS, t.section), _num(t.length_m)]
+		if t.mold != "":
+			want += "（%s）" % _label_of(MOLDS, t.mold)
+		if str(t.line) != "":
+			return {"text": "%s ✗" % t.line, "color": UiStyle.ERR,
+				"tip": "当前绑定 %s 装不下 %s（线规格/模板位/工位对不上）" % [t.line, want]}
+		return {"text": "无匹配", "color": UiStyle.ERR,
+			"tip": "没有产线能产 %s（截面/梁长/边中/模板位必须完全一致）" % want}
+	if ids.size() == 1:
+		return {"text": str(ids[0]), "color": UiStyle.OK,
+			"tip": "唯一匹配：已自动写入产线 %s（保存后生效）" % str(ids[0])}
+	var all := _join_ids(ids)
+	if str(t.line) != "" and ids.has(t.line):
+		return {"text": "%s +%d" % [t.line, ids.size() - 1], "color": UiStyle.WARN,
+			"tip": "匹配 %d 条：%s；当前绑定 %s（多条匹配不自动改）"
+				% [ids.size(), all, t.line]}
+	return {"text": _short_ids(ids), "color": UiStyle.WARN,
+		"tip": "匹配 %d 条：%s；多条匹配不自动挑，先在布局里统一产线规格" % [ids.size(), all]}
+
+
+func _join_ids(ids: Array) -> String:
+	var ps := PackedStringArray()
+	for lid in ids:
+		ps.append(str(lid))
+	return "/".join(ps)
+
+
+func _short_ids(ids: Array) -> String:
+	if ids.size() <= 2:
+		return _join_ids(ids)
+	# 80px 的列塞不下三条 id；写条数，完整清单在 tooltip 里。
+	return "%d 条" % ids.size()
+
+
+## 「从布局导入」：每条前进线的**聚合规格** → 一个梁型（同规格只导一次）。
+##
+## 只增不删、不动已有数量（导入后自己填）；唯一匹配由 `_rebuild()` 自动绑线。
+## 没声明规格 / 混规格 / 线上没有模板位的产线跳过 —— 它们产不了确定的梁型。
+func _on_import_from_layout() -> void:
+	if _line_infos.is_empty():
+		_note("布局里没有前进产线（先画产线）", UiStyle.WARN)
+		return
+	var existing := {}
+	for t0 in _types:
+		existing[_spec_sig(t0 as BeamTypeDef)] = true
+	var added := 0
+	var dup := 0
+	var skipped := 0
+	var lids: Array = _line_infos.keys()
+	lids.sort()
+	for lid0 in lids:
+		var lid := str(lid0)
+		var info: Dictionary = _line_infos[lid]
+		var ctx: Dictionary = _line_ctxs.get(lid, {})
+		if (ctx.get("forms", []) as Array).is_empty():
+			skipped += 1
+			continue
+		var spec: Dictionary = info.get("spec", {})
+		if bool(spec.get("length_mixed", false)) \
+				or bool(spec.get("section_mixed", false)) \
+				or bool(spec.get("mold_mixed", false)):
+			skipped += 1
+			continue
+		var lm := float(spec.get("length_m", 0.0))
+		var sec := str(spec.get("section", ""))
+		if lm <= 0.0 or sec == "":
+			skipped += 1
+			continue
+		var tm := _type_mold_from_line(str(spec.get("mold", "")))
+		var sig := "%s|%.3f|%s" % [sec, lm, tm]
+		if existing.has(sig):
+			dup += 1
+			continue
+		var t := BeamTypeDef.new()
+		t.key = _next_key()
+		t.section = sec
+		t.length_m = lm
+		t.mold = tm
+		t.qty = 1
+		t.qty_raw = 1.0
+		t.kind = str(info.get("kind", "flexible_ring"))
+		t.route_template = t.kind
+		t.due_h = -1.0
+		t.label = _label_for(t)
+		_types.append(t)
+		existing[sig] = true
+		added += 1
+	_rebuild()
+	var msg := "导入：新增 %d 条，已有同规格 %d 条" % [added, dup]
+	if skipped > 0:
+		msg += "，跳过 %d 条（未设规格/混规格）" % skipped
+	_note(msg, UiStyle.WARN if skipped > 0 else UiStyle.MUTED)
+
+
+func _note(text: String, color: Color) -> void:
+	_import_note.text = text
+	_import_note.add_theme_color_override("font_color", color)
+
+
+func _spec_sig(t: BeamTypeDef) -> String:
+	return "%s|%.3f|%s" % [t.section.strip_edges(), t.length_m, t.mold.strip_edges()]
+
+
+## 线聚合的模板能力 → 梁型要求的边中值。
+## `both` 导成空（不区分）—— 它本来就接受空/边/中，空是最宽的那个。
+func _type_mold_from_line(line_mold: String) -> String:
+	match line_mold:
+		"edge": return "edge"
+		"mid": return "mid"
+		_: return ""
+
+
 # ------------------------------------------------------------------ 需求辅助
 
 func _rows_for(key: String) -> Array:
@@ -513,6 +722,9 @@ func _relabel(t: BeamTypeDef) -> void:
 	t.label = _label_for(t)
 	if t.key == "":
 		t.key = _next_key()
+	# 截面/梁长/边中一改，可产性和自动绑定的产线都可能变。
+	_bind_line(t)
+	_refresh_line_cell(t)
 
 
 func _type_label(key: String) -> String:

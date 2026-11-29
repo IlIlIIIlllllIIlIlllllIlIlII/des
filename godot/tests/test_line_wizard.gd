@@ -185,11 +185,11 @@ func _test_create_spec_line_and_jigs_rule() -> void:
 	var plan := _two_type_plan()
 	var res := ConfigFallback.build(layout, plan)
 	var errs := str(res["errors"])
-	_ok(errs.contains("没有胎架站"),
-		"设了模板规格却没有胎架，生成该报硬错（用户口径：胎架自己拖），实得「%s」" % errs)
+	_ok(errs.contains("全场没有同规格的胎架"),
+		"设了模板规格却没有同规格胎架，生成该报硬错（用户口径：胎架自己拖），实得「%s」" % errs)
 
 	# 用户口径：胎架自己拖。**走真实的拖放路径** —— 先给线尾腾出 400px，
-	# 再把「胎架」模板拖到轨上，它必须吸附成挂轨站（`line_contexts` 只收挂轨胎架）。
+	# 再把「胎架」模板拖到轨上。挂不挂轨都可以（规格共享），这里验拖到轨上仍能吸附。
 	var ends: Array = rail.get("ends", [])
 	var e1: Array = ends[1]
 	e1[0] = float(e1[0]) + 400.0
@@ -203,8 +203,7 @@ func _test_create_spec_line_and_jigs_rule() -> void:
 	var jig: StationDef = layout.stations[layout.stations.size() - 1]
 	_ok(jig.type == "jigs", "最后一个站该是刚拖下的胎架，实得 %s" % jig.type)
 	_ok(jig.rail == str(rail.get("id", "")),
-		"胎架拖到前进轨上该吸附成挂轨站（line_contexts 只认挂轨胎架），实得 rail=「%s」"
-			% jig.rail)
+		"胎架拖到前进轨上仍该吸附成挂轨站，实得 rail=「%s」" % jig.rail)
 	_ok(float(jig.params.get("length_m", 0.0)) == 24.0
 		and str(jig.params.get("section", "")) == "box",
 		"拖到产线上的胎架该自动继承本线规格，实得 %s" % str(jig.params))

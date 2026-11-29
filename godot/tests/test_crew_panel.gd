@@ -60,6 +60,17 @@ func _test_panel() -> void:
 	_ok(str((wb.get("_crew_toggle") as Button).text).contains("未配置"),
 		"折叠头该说「未配置」，实得「%s」" % str((wb.get("_crew_toggle") as Button).text))
 
+	# 调度策略：左栏第三个折叠段，第一期只读 FCFS
+	var pol := wb.get("_policy_toggle") as Button
+	var pol_body := wb.get("_policy_body") as Control
+	_ok(pol != null and pol_body != null, "调度策略折叠段该接上")
+	if pol != null:
+		_ok(pol.text.contains("先到先得"), "折叠头该写「先到先得」，实得「%s」" % pol.text)
+		pol.set_pressed_no_signal(true)
+		pol.toggled.emit(true)
+		await process_frame
+		_ok(pol_body != null and pol_body.visible, "展开后策略正文该可见")
+
 	# ① 改数 → 立刻写进 layout.crews
 	_spin(spins, "rebar").value = 2
 	_spin(spins, "form").value = 3

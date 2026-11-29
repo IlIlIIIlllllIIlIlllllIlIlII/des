@@ -25,6 +25,7 @@ from .config import RunConfig, ScenarioParams, _worst_of, sample_duration
 from .data import BeamItem, validate_demand
 from .monitor import (LoadEvent, OccRecord, ResourceStats, StatsCollector,
                       WaitRecord, resource_stats)
+from .policy import make_policy
 
 __all__ = [
     "ModelConfigError",
@@ -191,6 +192,8 @@ class SimulationEngine:
         # 荷载表：引擎里唯一一份"被搬的东西"的状态（每复现重建，见 run_replication）
         self._loads: dict[str, Load] = {}
         self._validate()
+        # 排队策略只在这里选一次；FCFS 是默认，EDD 保留既有行为。
+        self._policy = make_policy(cfg.scenario.dispatch)
 
     # ------------------------------------------------------------------
     # 初始化校验
@@ -212,7 +215,6 @@ class SimulationEngine:
         self._idx = {k: i for i, k in enumerate(self._caps)}  # 全局锁序
         if s.dispatch not in ("fcfs", "edd"):
             raise ModelConfigError(f"dispatch={s.dispatch!r}，应为 'fcfs'|'edd'")
-        self._edd = (s.dispatch == "edd")   # edd：按架梁紧急度派工
         self._seq = {it.beam_id: i for i, it in enumerate(self.cfg.demand)}  # 需求序，打破平局
         self._validate_load_marks()
         self._validate_moves()
@@ -650,10 +652,12 @@ class SimulationEngine:
                 resources[key] = (
                     ReliablePriorityResource(env, cap, *rel, self.rng,
                                              fail_priority=_FAIL_PRIORITY)
-                    if self._edd else ReliableResource(env, cap, *rel, self.rng)
+                    if self._policy.requires_priority
+                    else ReliableResource(env, cap, *rel, self.rng)
                 )
             else:
-                resources[key] = (simpy.PriorityResource(env, cap) if self._edd
+                resources[key] = (simpy.PriorityResource(env, cap)
+                                  if self._policy.requires_priority
                                   else simpy.Resource(env, cap))
 
         collector = StatsCollector(record_steps=detail)
@@ -730,11 +734,8 @@ class SimulationEngine:
         return (self._urg_of(item), self._seq[item.beam_id])
 
     def _req(self, resources, key: str, item: BeamItem):
-        """按派工规则请求资源（edd 带 priority，fcfs 裸 request，行为与旧版一致）。"""
-        res = resources[key]
-        if self._edd:
-            return res.request(priority=self._priority_of(item))
-        return res.request()
+        """把请求交给排队策略；FCFS 裸 request，EDD 带 priority（行为与旧版一致）。"""
+        return self._policy.request(resources[key], item, self._priority_of)
 
     # ------------------------------------------------------------------
     # 单梁进程

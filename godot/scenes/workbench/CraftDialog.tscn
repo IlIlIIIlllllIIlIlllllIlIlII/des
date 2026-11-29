@@ -21,7 +21,7 @@ theme_override_constants/separation = 8
 custom_minimum_size = Vector2(1120, 0)
 layout_mode = 2
 autowrap_mode = 3
-text = "一行一个梁型：截面 / 梁长 / 边中 / 数量 / 产线（暂未绑定）/ 各工序用时。点工序单元格在下方编辑三点；灰=默认，亮=这个梁型覆盖过，* = 有最快/最慢波动。"
+text = "一行一个梁型：截面 / 梁长 / 边中 / 数量 / 产线 / 各工序用时。产线：绿=唯一匹配（自动写入）、黄=多条匹配、红=无匹配、灰=未设规格（已有绑定显示 Lxx ?）。点工序单元格在下方编辑三点；灰=默认，亮=这个梁型覆盖过，* = 有最快/最慢波动。"
 
 [node name="Toolbar" type="HBoxContainer" parent="Body"]
 layout_mode = 2
@@ -37,10 +37,21 @@ tooltip_text = "关闭：每格只显示常规值；打开：显示 最快/常�
 layout_mode = 2
 size_flags_horizontal = 3
 
+[node name="ImportBtn" type="Button" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "从布局导入"
+tooltip_text = "扫描布局里的前进产线，把线规格导入成梁型；已有同规格不重复添加，数量默认 1（导入后自己改）"
+
 [node name="AddSpecBtn" type="Button" parent="Body/Toolbar"]
 unique_name_in_owner = true
 layout_mode = 2
 text = "＋ 添加规格"
+
+[node name="ImportNote" type="Label" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = ""
 
 [node name="TotalLabel" type="Label" parent="Body/Toolbar"]
 unique_name_in_owner = true

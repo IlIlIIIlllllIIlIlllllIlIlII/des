@@ -87,13 +87,16 @@ var _edit_only: Array[Control] = []
 # （`test_modeswitch` / `test_workbench_freeze` / `test_viewer` / `test_toast_visible`）。
 ## 左栏模板面板（浮层）。
 @onready var _left_panel: Control = %LeftPanel
-## 左栏两个折叠段的头（资源模板 / 人员班组）。点一下收起，**摘要写在头上**。
+## 左栏折叠段的头（资源模板 / 人员班组 / 调度策略）。点一下收起，**摘要写在头上**。
 @onready var _palette_toggle: Button = %PaletteToggle
 @onready var _crew_toggle: Button = %CrewToggle
+@onready var _policy_toggle: Button = %PolicyToggle
 ## 资源模板按钮的容器（代码往这里塞；折叠就是把它藏起来）。
 @onready var _palette_items: Control = %PaletteItems
 ## 人员班组的正文（五个 SpinBox + 摘要），折叠时藏起来。
 @onready var _crew_body: Control = %CrewBody
+## 调度策略正文（当前只读，FCFS 默认），折叠时藏起来。
+@onready var _policy_body: Control = %PolicyBody
 ## 五个工种 → 各自的 SpinBox。键与 `ConfigFallback.CREW_TRADES` 一致。
 @onready var _crew_spins: Dictionary = {
 	"rebar": %RebarSpin, "form": %FormSpin, "pour": %PourSpin,
@@ -1001,6 +1004,11 @@ func _bind_ui() -> void:
 	# 摘要写在头上（跟 `AiPanel` 的「制梁计划」同一手）：收起也知道配了什么。
 	_palette_toggle.toggled.connect(_on_palette_toggled)
 	_crew_toggle.toggled.connect(_on_crew_toggled)
+	_policy_toggle.toggled.connect(_on_policy_toggled)
+	for l in _policy_body.get_children():
+		if l is Label:
+			(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+			(l as Label).add_theme_color_override("font_color", UiStyle.MUTED)
 	for t in TEMPLATES:
 		_palette_items.add_child(_make_template_button(t))
 	var palette_hint := %PaletteHint as Label
@@ -1609,9 +1617,19 @@ func _line_resources_summary(rd: Dictionary) -> String:
 		if counts.has(t):
 			parts.append("%s×%d" % [str(names.get(t, t)), int(counts[t])])
 	var spec := ConfigFallback.line_spec(_layout, rd)
-	return "本线资源：%s；规格：%s" % [
+	# 规格声明了以后，胎架不再是"本线的"：显示全场同规格共享池的规模。
+	var shared := ""
+	if bool(spec.get("has_any", false)) and not bool(spec.get("length_mixed", false)) \
+			and not bool(spec.get("section_mixed", false)):
+		var lm := float(spec.get("length_m", 0.0))
+		var sec := str(spec.get("section", ""))
+		if lm > 0.0 and sec != "":
+			var jc := ConfigFallback.jig_pool_counts(_layout, lm, sec)
+			var total := int(jc[""]) + int(jc["top"]) + int(jc["bottom"])
+			shared = "；同规格共享胎架 %d 个（全场）" % total
+	return "本线资源：%s；规格：%s%s" % [
 		" · ".join(parts) if not parts.is_empty() else "无",
-		ConfigFallback.line_spec_text(spec)]
+		ConfigFallback.line_spec_text(spec), shared]
 
 
 ## 左栏「生产线」入口：先选规格，再上膛画线。
@@ -4949,6 +4967,13 @@ func _on_palette_toggled(on: bool) -> void:
 func _on_crew_toggled(on: bool) -> void:
 	_crew_body.visible = on
 	_refresh_crew_summary()
+
+
+## 左栏「调度策略」折叠头。第一期只读：资源排队/梁片放行都是 FCFS。
+## 真正的策略层在 `beamyard/policy.py`；以后在这里加下拉，不在资源名里切配额。
+func _on_policy_toggled(on: bool) -> void:
+	_policy_body.visible = on
+	_policy_toggle.text = ("▾  " if on else "▸  ") + "调度策略 · 先到先得"
 
 
 ## 人员班组**就地**改数：一个动作一个结果 → 立刻写 `_layout.crews` + 落盘 + 作废试运行。

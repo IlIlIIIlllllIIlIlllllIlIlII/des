@@ -664,28 +664,39 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 			var jigs_generic: Array = c.get("jigs", [])
 			var jigs_top: Array = c.get("jigs_top", [])
 			var jigs_bottom: Array = c.get("jigs_bottom", [])
-			# 顶/底板胎架：按线、按种类建独立容量池；顺序 top → bottom（与路线 acquire 同序）。
-			if not jigs_top.is_empty() or not jigs_bottom.is_empty():
-				if not jigs_top.is_empty():
-					var kt := "top_jig_" + str(lid)
-					s.extra_resources[kt] = jigs_top.size()
-					s.resource_labels[kt] = str(lid) + " 顶板胎架"
-					s.resource_labels_short[kt] = str(lid) + "顶板"
-				if not jigs_bottom.is_empty():
-					var kb := "bottom_jig_" + str(lid)
-					s.extra_resources[kb] = jigs_bottom.size()
-					s.resource_labels[kb] = str(lid) + " 底板胎架"
-					s.resource_labels_short[kb] = str(lid) + "底板"
+			if has_len_spec:
+				# 声明规格：按 (梁长, 截面, 部位) 全场共享。同规格的多条线只建一次，
+				# 容量 = 全场同规格胎架站数；不再出现 `jig_Lxx` 这种把配额写进资源名的键。
+				var lm := float(c.get("line_length_m", 0.0))
+				var sec := str(c.get("line_section", ""))
+				for pair in [["top", jigs_top], ["bottom", jigs_bottom], ["", jigs_generic]]:
+					var part := str(pair[0])
+					var ids: Array = pair[1]
+					if ids.is_empty():
+						continue
+					var jk := jig_spec_key(lm, sec, part)
+					if s.extra_resources.has(jk):
+						continue
+					s.extra_resources[jk] = ids.size()
+					_apply_jig_label(s, jk, lm, sec, part)
 			else:
-				var jk := "jig_" + str(lid)
-				# 声明了梁长/截面的线：胎架容量 = **画出来的胎架站数**（不再用 12 线标定的
-				# 每线 4 个）。老布局没声明规格 → 保持 4，兼容既有标定。
-				var jcount := 4
-				if has_len_spec:
-					jcount = jigs_generic.size()
-				s.extra_resources[jk] = jcount
-				s.resource_labels[jk] = str(lid) + " 胎架"
-				s.resource_labels_short[jk] = str(lid) + "胎架"
+				# 老布局（没声明规格）：保持按线切 + 每线 4 个的旧标定。
+				if not jigs_top.is_empty() or not jigs_bottom.is_empty():
+					if not jigs_top.is_empty():
+						var kt := "top_jig_" + str(lid)
+						s.extra_resources[kt] = jigs_top.size()
+						s.resource_labels[kt] = str(lid) + " 顶板胎架"
+						s.resource_labels_short[kt] = str(lid) + "顶板"
+					if not jigs_bottom.is_empty():
+						var kb := "bottom_jig_" + str(lid)
+						s.extra_resources[kb] = jigs_bottom.size()
+						s.resource_labels[kb] = str(lid) + " 底板胎架"
+						s.resource_labels_short[kb] = str(lid) + "底板"
+				else:
+					var jk := "jig_" + str(lid)
+					s.extra_resources[jk] = 4
+					s.resource_labels[jk] = str(lid) + " 胎架"
+					s.resource_labels_short[jk] = str(lid) + "胎架"
 			# 配置了共享班组 → 钢筋班组是全局池，不再按线建。
 			if not crews_on:
 				var ck := "rebar_crew_" + str(lid)
@@ -914,6 +925,8 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 	GeneratorUtil.ensure_derived(layout)
 	var out := {}
 	var crew_keys := _crew_keys(layout)
+	# 胎架按规格全场归组；声明了规格的线用这些共享池，不再按线收。
+	var global_jigs := _global_jig_groups(layout)
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "pallet" or str(rd.get("role", "")) != "forward":
@@ -1023,12 +1036,42 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 					"length_m": _station_length(sd),
 					"section": _station_section(sd),
 				}
+		# 声明了规格的线：胎架按 (梁长, 截面, 部位) **全场共享**，不按线。
+		# 覆盖上面按本轨收集的结果 —— 这样同规格的两条线看到的是同一组胎架。
+		if has_len_spec and line_len > 0.0 and line_sec != "":
+			jigs = []
+			jigs_top = []
+			jigs_bottom = []
+			jig_specs = {}
+			for part in ["", "top", "bottom"]:
+				var gkey := jig_spec_key(line_len, line_sec, part)
+				if not global_jigs.has(gkey):
+					continue
+				var g: Dictionary = global_jigs[gkey]
+				var ids: Array = (g["stations"] as Array).duplicate()
+				for sid in ids:
+					jig_specs[sid] = {
+						"length_m": line_len, "section": line_sec, "part": part,
+					}
+				match part:
+					"top": jigs_top = ids
+					"bottom": jigs_bottom = ids
+					_: jigs = ids
 		var pp := "pallet_" + lid
 		var gp := "gantry_" + zone
 		line_molds.sort()
-		# 胎架资源：通用胎架，或顶板/底板胎架（按线切、按出现的种类建）。
+		# 胎架资源：声明规格的线用规格共享池；老布局没声明规格 → 保持按线切。
 		var jig_keys: Array = []
-		if not jigs_top.is_empty() or not jigs_bottom.is_empty():
+		if has_len_spec and line_len > 0.0 and line_sec != "":
+			if not jigs_top.is_empty() or not jigs_bottom.is_empty():
+				if not jigs_top.is_empty():
+					jig_keys.append(jig_spec_key(line_len, line_sec, "top"))
+				if not jigs_bottom.is_empty():
+					jig_keys.append(jig_spec_key(line_len, line_sec, "bottom"))
+			else:
+				# 没画也给出池名：报错和路线里能点名（容量会是 0）。
+				jig_keys.append(jig_spec_key(line_len, line_sec, ""))
+		elif not jigs_top.is_empty() or not jigs_bottom.is_empty():
 			if not jigs_top.is_empty():
 				jig_keys.append("top_jig_" + lid)
 			if not jigs_bottom.is_empty():
@@ -1057,8 +1100,7 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"truck": trucks, "truck_specs": truck_specs,
 			"pallet_pool": pp if layout.mover_pools.has(pp) else "",
 			"gantry_pool": gp if layout.mover_pools.has(gp) else "",
-			# 胎架按线切：`rebar_bind` 在等台座时一直占着胎架，全局池会让一条线
-			# 把别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
+			# 声明规格的线：按规格共享；老布局：按线切（防全局池互相抢的旧标定）。
 			"jig_key": str(jig_keys[0]) if not jig_keys.is_empty() else "",
 			# 共享班组时用全局 `crew_rebar`；否则保留每线班组（旧行为）。
 			"crew_key": str(crew_keys.get("rebar", "rebar_crew_" + lid)),
@@ -1093,7 +1135,84 @@ static func _station_section(sd: StationDef) -> String:
 
 ## 产线规格的展示名（与属性面板的选项一致）。
 const SECTION_LABELS := {"box": "小箱梁", "t": "单T梁", "double_t": "双T梁"}
+const SECTION_SHORT := {"box": "箱", "t": "T", "double_t": "双T"}
 const MOLD_LABELS := {"mid": "中梁专用", "edge": "边梁专用", "both": "边中共用"}
+
+
+## 胎架按 **(梁长, 截面, 部位)** 归池 —— **不按线**。
+## 同规格的胎架供所有产该规格的线共用；键要能被 TOML 当裸键写出来。
+static func jig_spec_key(length_m: float, section: String, part: String = "") -> String:
+	var l := "%.2f" % length_m
+	while l.ends_with("0"):
+		l = l.substr(0, l.length() - 1)
+	if l.ends_with("."):
+		l = l.substr(0, l.length() - 1)
+	l = l.replace(".", "_")
+	var prefix := "jig"
+	if part == "top":
+		prefix = "top_jig"
+	elif part == "bottom":
+		prefix = "bottom_jig"
+	return "%s_%s_%s" % [prefix, l, section]
+
+
+## 全场同规格胎架的站数（generic/top/bottom）。界面和校验共用。
+static func jig_pool_counts(layout: YardLayout, length_m: float, section: String) -> Dictionary:
+	var out := {"": 0, "top": 0, "bottom": 0}
+	if layout == null or length_m <= 0.0 or section == "":
+		return out
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "jigs":
+			continue
+		if not is_equal_approx(_station_length(sd), length_m) \
+				or _station_section(sd) != section:
+			continue
+		var part := str(sd.params.get("part", "")).strip_edges()
+		if out.has(part):
+			out[part] = int(out[part]) + 1
+	return out
+
+
+## 全场胎架按规格归组：{spec_key: {length_m, section, part, stations}}。
+static func _global_jig_groups(layout: YardLayout) -> Dictionary:
+	var out := {}
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "jigs":
+			continue
+		var lm := _station_length(sd)
+		var sec := _station_section(sd)
+		var part := str(sd.params.get("part", "")).strip_edges()
+		if lm <= 0.0 or sec == "" or not SPEC_JIG_PARTS.has(part):
+			continue
+		var key := jig_spec_key(lm, sec, part)
+		if not out.has(key):
+			out[key] = {"length_m": lm, "section": sec, "part": part, "stations": []}
+		(out[key]["stations"] as Array).append(sd.id)
+	return out
+
+
+static func _len_text(lm: float) -> String:
+	if is_equal_approx(lm, roundf(lm)):
+		return "%.0fm" % lm
+	return "%.1fm" % lm
+
+
+static func _apply_jig_label(s: ScenarioParams, key: String,
+		lm: float, sec: String, part: String) -> void:
+	var base := _len_text(lm) + str(SECTION_LABELS.get(sec, sec))
+	var short := _len_text(lm) + str(SECTION_SHORT.get(sec, sec))
+	match part:
+		"top":
+			s.resource_labels[key] = base + " 顶板胎架"
+			s.resource_labels_short[key] = short + "顶板"
+		"bottom":
+			s.resource_labels[key] = base + " 底板胎架"
+			s.resource_labels_short[key] = short + "底板"
+		_:
+			s.resource_labels[key] = base + " 胎架"
+			s.resource_labels_short[key] = short + "胎架"
 
 
 ## 一条前进轨（产线）的**聚合规格**：从吸附在它上面的站读，不另存一份。
@@ -1115,7 +1234,9 @@ static func line_spec(layout: YardLayout, rd: Dictionary) -> Dictionary:
 				lengths.append(_station_length(sd))
 				sections.append(_station_section(sd))
 				molds.append(_station_mold(sd))
-			"pallet", "jigs":
+			# 胎架**不参与产线规格聚合**：它按规格全场共享，挂在哪条线上
+			# 不代表那条线的规格（以免一个 30m 胎架挨着 40m 线就把线判成"混规格"）。
+			"pallet":
 				lengths.append(_station_length(sd))
 				sections.append(_station_section(sd))
 			"cure", "curing":
@@ -1149,6 +1270,58 @@ static func line_spec_text(spec: Dictionary) -> String:
 	if mold != "":
 		parts.append(str(MOLD_LABELS.get(mold, mold)))
 	return " · ".join(parts) if not parts.is_empty() else "未设规格"
+
+
+## 某个梁型能否放在某条产线上 —— **与 `build()` 的硬错检查同一口径**。
+##
+## 判据全部来自 `line_contexts()` 已经算好的东西：
+##   · 线不混规格、且声明过梁长/截面，与型**精确相等**；
+##   · 线上有兼容 `mold` 的模板位（空 = 只要通用位）；
+##   · 存梁位/养护位/制梁台座/装车台里，凡是写了规格的，都得兼容。
+##
+## 没声明规格的线不算可产：`_mold_errors()` 对"型写了规格、线没声明"是硬错，
+## 界面不能比生成器更宽松 —— 否则绿了，试运行时红。
+static func line_context_accepts_type(ctx: Dictionary, t: BeamTypeDef) -> bool:
+	if ctx.is_empty() or t == null:
+		return false
+	var sec := t.section.strip_edges()
+	var tm := t.mold.strip_edges()
+	if sec == "" or not SPEC_SECTIONS.has(sec):
+		return false
+	if t.length_m <= 0.0 or not SPEC_TYPE_MOLDS.has(tm):
+		return false
+	if bool(ctx.get("line_spec_mixed", false)):
+		return false
+	if not bool(ctx.get("line_has_length_spec", false)):
+		return false
+	if not is_equal_approx(float(ctx.get("line_length_m", 0.0)), t.length_m):
+		return false
+	if str(ctx.get("line_section", "")) != sec:
+		return false
+	if _forms_for_type(ctx, t).is_empty():
+		return false
+	for slot in [["storage", "storage_specs"], ["cures", "cure_specs"],
+			["beds", "bed_specs"], ["truck", "truck_specs"]]:
+		var ids: Array = ctx.get(str(slot[0]), [])
+		if ids.is_empty():
+			continue
+		if _specs_for_type(ids, ctx.get(str(slot[1]), {}), t).is_empty():
+			return false
+	return true
+
+
+## 某个梁型可产的全部产线（升序）。界面只调这一个，不许自己再推一套匹配。
+static func type_line_candidates(layout: YardLayout, t: BeamTypeDef) -> Array:
+	var out: Array = []
+	if layout == null:
+		return out
+	var ctxs := line_contexts(layout)
+	var lids: Array = ctxs.keys()
+	lids.sort()
+	for lid in lids:
+		if line_context_accepts_type(ctxs[lid] as Dictionary, t):
+			out.append(str(lid))
+	return out
 
 
 ## 单个站点的规格文本（面板上列本线资源时用）。
@@ -1263,14 +1436,8 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 	if plan.types.is_empty() and _has_part_jigs(layout):
 		errs.append("顶板/底板胎架需要多梁型计划（types[]）；旧单链 B32 不支持，请先导入/填写梁型")
 
-	# 顶/底板胎架只支持"挂在前进线上"的多线模型；自由放置会静默不参与资源。
-	var seen_top := {}
-	var seen_bottom := {}
-	for lid in ctxs:
-		for jid in (ctxs[lid].get("jigs_top", []) as Array):
-			seen_top[str(jid)] = true
-		for jid in (ctxs[lid].get("jigs_bottom", []) as Array):
-			seen_bottom[str(jid)] = true
+	# 胎架按 (梁长, 截面, 部位) **全场共享** —— 不再要求挂在前进线上；
+	# 自由放在钢筋区也是合法的。
 	for s in layout.stations:
 		var sd0 := s as StationDef
 		if sd0.type == "jigs":
@@ -1279,12 +1446,6 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 				errs.append("胎架 %s：部位 %s 只能用 top / bottom（或留空）"
 					% [sd0.id, p0])
 				continue
-			if p0 == "top" and not seen_top.has(sd0.id):
-				errs.append("顶板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
-					% sd0.id)
-			elif p0 == "bottom" and not seen_bottom.has(sd0.id):
-				errs.append("底板胎架 %s 没挂在前进线上（只支持挂在有 line_id 的前进轨上）"
-					% sd0.id)
 			var jfl := _station_length(sd0)
 			var jfs := _station_section(sd0)
 			if jfl < 0.0:
@@ -1300,6 +1461,23 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 			if not SPEC_SECTIONS.has(pfs):
 				errs.append("移动台座 %s：截面 %s 只能用 box / t / double_t（或留空）"
 					% [sd0.id, pfs])
+
+	# 同一规格的胎架只能选一种模式：通用，或顶板/底板。
+	var jig_groups := _global_jig_groups(layout)
+	var parts_by_spec := {}
+	for gkey in jig_groups:
+		var g: Dictionary = jig_groups[gkey]
+		var sk := "%.2f|%s" % [float(g["length_m"]), str(g["section"])]
+		if not parts_by_spec.has(sk):
+			parts_by_spec[sk] = {}
+		(parts_by_spec[sk] as Dictionary)[str(g["part"])] = true
+	for sk in parts_by_spec:
+		var pm: Dictionary = parts_by_spec[sk]
+		if not pm.has("") or not (pm.has("top") or pm.has("bottom")):
+			continue
+		var pa := str(sk).split("|")
+		errs.append("胎架规格 %s%s：不能同时画通用胎架和顶板/底板胎架（选一种）"
+			% [_len_text(float(pa[0])), str(SECTION_LABELS.get(pa[1], pa[1]))])
 
 	# ① 站点自己的字段合法
 	for s in layout.stations:
@@ -1338,23 +1516,17 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 		jig_ids.append_array(ctx.get("jigs_top", []))
 		jig_ids.append_array(ctx.get("jigs_bottom", []))
 		var jig_specs: Dictionary = ctx.get("jig_specs", {})
-		if bool(ctx.get("jig_mixed", false)):
-			errs.append("产线 %s：不能同时用通用胎架和顶板/底板胎架（选一种）" % str(lid))
 		if has_len_spec:
+			# 规格共享：只要求**全场**有这个规格的胎架；放哪条线/放不放线上都不管。
 			if jig_ids.is_empty():
-				errs.append("产线 %s：模板已声明梁长/截面，但没有胎架站 —— 胎架要按规格画出来"
-					% str(lid))
-			for jid in jig_ids:
-				var js: Dictionary = jig_specs.get(jid, {})
-				var jl := float(js.get("length_m", 0.0))
-				var jsec := str(js.get("section", ""))
-				if jl <= 0.0 or jsec == "":
-					errs.append("产线 %s：胎架 %s 没写梁长/截面（模板已声明规格）"
-						% [str(lid), str(jid)])
-				elif not is_equal_approx(jl, line_len) or jsec != line_sec:
-					errs.append("产线 %s：胎架 %s 规格 %.1fm/%s 与本线模板 %.1fm/%s 不一致"
-						% [str(lid), str(jid), jl, jsec, line_len, line_sec])
+				errs.append("产线 %s：模板已声明 %s%s，但全场没有同规格的胎架"
+					% [str(lid), _len_text(line_len),
+						str(SECTION_LABELS.get(line_sec, line_sec))])
+			# 通用/顶底板混用由上面的全局检查按规格报，不按线重复。
 		else:
+			# 老布局（线没声明规格）：保持按线收的旧语义。
+			if bool(ctx.get("jig_mixed", false)):
+				errs.append("产线 %s：不能同时用通用胎架和顶板/底板胎架（选一种）" % str(lid))
 			for jid in jig_ids:
 				var js: Dictionary = jig_specs.get(jid, {})
 				if float(js.get("length_m", 0.0)) > 0.0 or str(js.get("section", "")) != "":

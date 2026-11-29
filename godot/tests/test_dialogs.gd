@@ -50,7 +50,7 @@ func _initialize() -> void:
 	await _check_wired(_inst(LINE_PATH), "LineDialog",
 		["_id_edit", "_zone_edit", "_section_opt", "_length_spin", "_mold_opt", "_note"])
 	await _check_wired(_inst(CRAFT_PATH), "CraftDialog",
-		["_spec_box", "_add_spec", "_total", "_cell_label",
+		["_spec_box", "_add_spec", "_import_btn", "_import_note", "_total", "_cell_label",
 			"_low", "_mode", "_high", "_vary", "_reset"])
 
 	_check_confirm_ask()
