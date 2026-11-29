@@ -50,6 +50,7 @@ func _initialize() -> void:
 
 	await _check_plan_change_invalidates()
 	await _check_layout_change_invalidates()
+	await _check_crews_invalidate()
 	await _check_in_mode_edit_invalidates()
 	await _check_no_change_does_not_invalidate()
 	await _check_blank_plan_is_released()
@@ -151,6 +152,45 @@ func _check_layout_change_invalidates() -> void:
 	_expect(not bool(s.trial["ok"]),
 		"**改了场地之后，试运行成绩必须作废** —— 不作废的话会写出一份 tested:true、"
 		+ "makespan 却来自另一份场地的配置")
+	_wb.call("set_mode", WorkbenchMode.M.EDIT)
+	await process_frame
+
+
+## ①d **人员班组也属于布局**（`layout.crews`）—— 改完必须作废试运行。
+##
+## 钉的是 `_on_crew_spin_changed()` 里那句 `_gen.set_layout(snapshot)`：少了它，
+## 用户改完班组再落盘，写出的是**旧班组**的配置，而 `trial["ok"]` 还是 true
+## —— 跟 `_on_brief_edited()` 修过的是同一个形状。
+##
+## 走**左栏那个 SpinBox**（用户的实际路径），不直接调内部函数。
+func _check_crews_invalidate() -> void:
+	await _make_session()
+	_expect(bool(_wb.call("set_mode", WorkbenchMode.M.AI)), "该能进模式二")
+	await process_frame
+	var s: GenerateSession = _wb.get("_gen")
+	if s == null:
+		_fails.append("拿不到会话，班组那一半没验到")
+		return
+	s.trial["ran"] = true
+	s.trial["ok"] = true
+	s.state = GenerateSession.S_PASSED
+	_wb.call("set_mode", WorkbenchMode.M.EDIT)
+	await process_frame
+	var spins: Dictionary = _wb.get("_crew_spins")
+	var sb: SpinBox = spins.get("rebar", null) if spins != null else null
+	_expect(sb != null, "**拿不到钢筋班组 SpinBox** —— 下面的断言都会失去意义")
+	if sb == null:
+		return
+	sb.value = 2
+	await process_frame
+	_expect(not bool(s.trial["ok"]),
+		"**改了班组数之后，试运行成绩必须作废** —— 不然会落盘一份旧班组的配置")
+	_expect(s.layout != null and int(s.layout.crews.get("rebar", 0)) == 2,
+		"**会话手里的布局也得带上新班组**，实得 %s"
+			% (str(s.layout.crews) if s.layout != null else "null"))
+	# 清掉，别影响后面的用例（它们各自 `_make_session`，这里只是让现场干净）
+	sb.value = 0
+	await process_frame
 	_wb.call("set_mode", WorkbenchMode.M.EDIT)
 	await process_frame
 

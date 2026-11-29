@@ -39,6 +39,21 @@ def test_export_trace_v6(tmp_path, small_multiline_run) -> None:
     assert d["meta"]["resource_meta"]["jig_L01"]["line"] == "L01"
 
 
+def test_trace_resource_meta_marks_crew_global(small_multiline_run) -> None:
+    """全梁场共享班组不属于任何线/区：resource_meta 归为全局资源。
+
+    `resource_meta` 是**读 cfg 生成**的（不解析资源名），所以这里只钉住归属口径；
+    真正的"带班组跑通无锁序"由 `godot/tests/test_crew_routes.gd` 跑后端验证。
+    """
+    cfg, out = small_multiline_run
+    cfg.scenario.extra_resources["crew_rebar"] = 2
+    cfg.scenario.resource_labels["crew_rebar"] = "钢筋班组"
+    meta = build_trace(cfg, out)["meta"]
+    assert meta["resource_meta"]["crew_rebar"] == {
+        "line": "", "zone": "", "kind": "crew"}
+    assert meta["resources"]["crew_rebar"] == {"cap": 2, "label": "钢筋班组"}
+
+
 def test_trace_doc_gate_is_v6() -> None:
     text = (ROOT / "godot" / "scripts" / "trace" / "trace_doc.gd").read_text(
         encoding="utf-8")

@@ -34,6 +34,9 @@ var mover_pools: Dictionary = {}
 ## 新代码一律用 `DemandPlan`，**别读这个字段**。
 var legacy_demand: Array[DemandRow] = []
 var process_brief: String = ""
+## 全梁场共享班组：{trade: 班组数}。空 = 不建模人员（保持旧行为）。
+## trade ∈ rebar / form / pour / tension / grout；0 或缺 = 该工种不建模。
+var crews: Dictionary = {}
 ## 载入老文件时攒下的告警（**给界面看的**，不只是控制台）：
 ## 目前只有一条 —— 旧口径的 `capacity > 1`。`push_warning` 只进 Godot 控制台，
 ## 而"一个站带 6 个容量被按 1 个处理"是**资源少了 6 倍**，必须让用户看见。
@@ -126,6 +129,9 @@ func to_dict() -> Dictionary:
 		"rails": rails.duplicate(true),
 		"process_brief": process_brief,
 	}
+	# 空 = 不建模；不写空键，老文件输出保持原样。
+	if not crews.is_empty():
+		d["crews"] = crews.duplicate(true)
 	# ⚠ **`demand` 不再落盘**（2026-09-21）：它搬去了项目级的 `DemandPlan`。
 	# 写出去只会让老读者以为它还是权威 —— 而两份需求必漂。
 	# 有 rails ⇒ tracks/movers/mover_pools 一律**现算**（GeneratorUtil.ensure_derived），不落盘：
@@ -234,6 +240,10 @@ static func from_dict(d: Dictionary) -> YardLayout:
 				"edges": (rd.get("edges", {}) as Dictionary).duplicate(true),
 			})
 	l.process_brief = str(d.get("process_brief", ""))
+	var cr: Variant = d.get("crews", {})
+	if cr is Dictionary:
+		for key in (cr as Dictionary):
+			l.crews[str(key)] = int((cr as Dictionary)[key])
 	# 有 rails ⇒ 推导结果一律现算，文件里带的那份（老版本写的）读到就丢，免得它变成会过期的副本。
 	# 无 rails 则保留：那是 v1 ring 迁移与老 v2 布局唯一的权威。
 	if not l.rails.is_empty():

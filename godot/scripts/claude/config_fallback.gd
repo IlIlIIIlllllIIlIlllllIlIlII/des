@@ -13,6 +13,81 @@ const SPEC_FORM_MOLDS := ["", "edge", "mid", "both"]
 const SPEC_TYPE_MOLDS := ["", "edge", "mid"]
 ## 胎架部位：空 = 通用 / top 顶板 / bottom 底板。
 const SPEC_JIG_PARTS := ["", "top", "bottom"]
+## 全梁场共享班组：工种键与显示名。0/缺 = 该工种不建模。
+const CREW_TRADES := ["rebar", "form", "pour", "tension", "grout"]
+const CREW_LABELS := {
+	"rebar": "钢筋班组", "form": "模板班组", "pour": "混凝土班组",
+	"tension": "张拉班组", "grout": "压浆班组",
+}
+const CREW_SHORT := {
+	"rebar": "钢筋", "form": "模板", "pour": "混凝土",
+	"tension": "张拉", "grout": "压浆",
+}
+
+
+static func _crews_active(layout: YardLayout) -> bool:
+	for t in CREW_TRADES:
+		if int(layout.crews.get(t, 0)) > 0:
+			return true
+	return false
+
+
+## 有正数的工种 → {"rebar": "crew_rebar", ...}；0/缺不出现。
+static func _crew_keys(layout: YardLayout) -> Dictionary:
+	var out := {}
+	for t in CREW_TRADES:
+		if int(layout.crews.get(t, 0)) > 0:
+			out[t] = "crew_" + str(t)
+	return out
+
+
+static func _crew_errors(layout: YardLayout) -> PackedStringArray:
+	var errs := PackedStringArray()
+	for key in layout.crews:
+		var k := str(key)
+		if not CREW_TRADES.has(k):
+			errs.append("班组配置里有未知工种 %s（只认 %s）" % [k, str(CREW_TRADES)])
+			continue
+		if int(layout.crews[key]) < 0:
+			errs.append("班组配置 %s 不能为负：%s" % [k, str(layout.crews[key])])
+	return errs
+
+
+## 只留正数：0 = 该工种不建模（`to_dict()` 在空字典时干脆不写键）。
+static func normalize_crews(crews: Dictionary) -> Dictionary:
+	var out := {}
+	for t in CREW_TRADES:
+		var n := int(crews.get(t, 0))
+		if n > 0:
+			out[t] = n
+	return out
+
+
+## 班组摘要（左栏折叠正文用）：「钢筋2 · 模板3 …」/「未配置（不建模）」。
+static func crews_summary(crews: Dictionary) -> String:
+	var parts: PackedStringArray = []
+	for t in CREW_TRADES:
+		var n := int(crews.get(t, 0))
+		if n > 0:
+			parts.append(str(CREW_SHORT[t]) + str(n))
+	if parts.is_empty():
+		return "未配置（不建模）"
+	return " · ".join(parts)
+
+
+## 本步要 acquire 的班组（没有配置就返回空）。
+static func _crew_acquire(ctx: Dictionary, trade: String) -> Array:
+	var keys: Dictionary = ctx.get("crew_keys", {})
+	var k := str(keys.get(trade, ""))
+	return [k] if k != "" else []
+
+
+static func _with_crew(base: Array, ctx: Dictionary, trade: String) -> Array:
+	var out := base.duplicate()
+	for k in _crew_acquire(ctx, trade):
+		if not out.has(k):
+			out.append(k)
+	return out
 
 
 ## `overrides` = 用户在界面上选的**方案级参数**（`PLAN_m3.md` §13.3）——
@@ -45,6 +120,7 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	errors.append_array(ov_errors)
 	errors.append_array(GeneratorUtil.zone_errors(layout))
 	errors.append_array(_mold_errors(layout, plan))
+	errors.append_array(_crew_errors(layout))
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -203,6 +279,9 @@ static func _write_file(path: String, text: String) -> Error:
 static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Array) -> ScenarioParams:
 	var ov := layout.scenario_overrides()
 	var s := ScenarioParams.new()
+	# 配置了全梁场共享班组时：班组资源全局一份，不再按线建 `rebar_crew_<line>`。
+	var crews_on := _crews_active(layout)
+	var crew_keys := _crew_keys(layout)
 	if layout.name != "":
 		s.name = layout.name
 	s.replications = 1
@@ -352,10 +431,12 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 				s.extra_resources[jk] = jcount
 				s.resource_labels[jk] = str(lid) + " 胎架"
 				s.resource_labels_short[jk] = str(lid) + "胎架"
-			var ck := "rebar_crew_" + str(lid)
-			s.extra_resources[ck] = 1
-			s.resource_labels[ck] = str(lid) + " 钢筋班组"
-			s.resource_labels_short[ck] = str(lid) + "班组"
+			# 配置了共享班组 → 钢筋班组是全局池，不再按线建。
+			if not crews_on:
+				var ck := "rebar_crew_" + str(lid)
+				s.extra_resources[ck] = 1
+				s.resource_labels[ck] = str(lid) + " 钢筋班组"
+				s.resource_labels_short[ck] = str(lid) + "班组"
 	# 端头换向装置（横移台车/摆渡车）：有横移轨的端各一台 cap-N 共享装置。
 	# 多线共用同一端头装置 → 换向排队，瓶颈在报表利用率里可见。
 	for end_name in ["head", "tail"]:
@@ -393,7 +474,7 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 		_ensure_extra(s, warnings, "jig")   # 旧单线布局：保留全局 jig
 	if not per_site or fixed_cure_count > 0:
 		_ensure_extra(s, warnings, "curing_shed")
-	if line_count == 0:
+	if line_count == 0 and not crews_on:
 		_ensure_extra(s, warnings, "rebar_crew")   # 旧单线布局：保留全局班组
 	# 胎架不能按"每线 1 个"给：`rebar_bind` 在等台座时会一直占着胎架，
 	# 1 个/线会把整条线压到 ~138h/片（实测 12 线总产能掉到 ~26 片/月）。
@@ -418,6 +499,19 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 		if lbl != "":
 			s.resource_labels[mid] = lbl
 			s.resource_labels_short[mid] = lbl
+	# 全梁场共享班组：每个配置了正数的工种一个全局池 `crew_<trade>`。
+	# 放在最后 → 锁序排在设备之后（班组本步 acquire、步末释放，不跨步 hold）。
+	if crews_on:
+		s.extra_resources.erase("rebar_crew")
+		s.resource_labels.erase("rebar_crew")
+		s.resource_labels_short.erase("rebar_crew")
+		for t in CREW_TRADES:
+			if not crew_keys.has(t):
+				continue
+			var ck := str(crew_keys[t])
+			s.extra_resources[ck] = int(layout.crews.get(t, 0))
+			s.resource_labels[ck] = str(CREW_LABELS[t])
+			s.resource_labels_short[ck] = str(CREW_SHORT[t])
 	return s
 
 
@@ -472,6 +566,7 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 		warnings.append("布局无龙门吊：兜底跳过移梁/move 步骤（用 gantry 池代替）")
 	var has_pallet: bool = layout.has_pallet_pool()
 	var nmap := _node_map(layout)
+	var crew_keys := _crew_keys(layout)
 
 	# 产线归属：不依赖 plan —— `program_sections()`（AI 拼装那半）也要写 [lines]。
 	var ctxs := line_contexts(layout)
@@ -487,10 +582,10 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 				has_storage, has_truck, warnings)
 		else:
 			cfg.routes["B32"] = _build_route(nmap, has_jigs, has_rebar, has_storage,
-				has_truck, has_curing, has_mover)
+				has_truck, has_curing, has_mover, crew_keys)
 		# 并行子路线（只有老式链用；台车模型不分叉）
 		if has_jigs and not has_pallet:
-			cfg.parallel["B32"] = _build_parallel()
+			cfg.parallel["B32"] = _build_parallel(crew_keys)
 	else:
 		# 多梁型：每个生产阶段一条链。一条路线只用一个台座池 + 本区龙门吊池，
 		# 归属来自 plan.types，池/工位来自该线的 line_context —— 这是"三个多月"不返工的关键。
@@ -563,6 +658,7 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 static func line_contexts(layout: YardLayout) -> Dictionary:
 	GeneratorUtil.ensure_derived(layout)
 	var out := {}
+	var crew_keys := _crew_keys(layout)
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "pallet" or str(rd.get("role", "")) != "forward":
@@ -709,7 +805,9 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			# 胎架按线切：`rebar_bind` 在等台座时一直占着胎架，全局池会让一条线
 			# 把别的线的胎架全占走（实测 12 线总产能掉到 ~28 片/月、jig 排队 3,612）。
 			"jig_key": str(jig_keys[0]) if not jig_keys.is_empty() else "",
-			"crew_key": "rebar_crew_" + lid,
+			# 共享班组时用全局 `crew_rebar`；否则保留每线班组（旧行为）。
+			"crew_key": str(crew_keys.get("rebar", "rebar_crew_" + lid)),
+			"crew_keys": crew_keys,
 			"template": str(rd.get("template", "")),
 		}
 	return out
@@ -1042,8 +1140,10 @@ static func _first_pool_member(layout: YardLayout, pool: String) -> String:
 
 
 static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
-		has_storage: bool, has_truck: bool, has_curing: bool, has_mover: bool) -> Array:
+		has_storage: bool, has_truck: bool, has_curing: bool, has_mover: bool,
+		crew_keys: Dictionary = {}) -> Array:
 	var steps: Array = []
+	var cctx := {"crew_keys": crew_keys}
 
 	# 1) 绑扎阶段
 	if has_jigs and has_rebar:
@@ -1067,7 +1167,7 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 		var rb := RouteStep.new()
 		rb.name = "rebar_bind"
 		rb.process_time = [12.0, 16.0, 20.0]
-		rb.acquire = ["rebar_station"]
+		rb.acquire.assign(_with_crew(["rebar_station"], cctx, "rebar"))
 		steps.append(rb)
 		steps.append(_wait_bed_free())
 		if has_mover:
@@ -1080,10 +1180,13 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 
 	# 2) 制梁核心
 	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
-	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], ["form"], ["form"]))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0],
+		_with_crew(["form"], cctx, "form"), ["form"]))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+		_with_crew(["concrete_placer"], cctx, "pour"), []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
-	var strip := _tri_step("strip", [6.0, 7.0, 8.0], [], [])
+	var strip := _tri_step("strip", [6.0, 7.0, 8.0],
+		_with_crew([], cctx, "form"), [])
 	strip.release = ["form"]
 	steps.append(strip)
 	var cure := _fixed_step("cure", 72.0)
@@ -1091,8 +1194,10 @@ static func _build_route(nmap: Dictionary, has_jigs: bool, has_rebar: bool,
 	if has_curing: ca.append("curing_shed")
 	steps.append(_step_like(cure, ca, []))
 
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+		_with_crew(["tension_jack"], cctx, "tension"), []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+		_with_crew(["grout_machine"], cctx, "grout"), []))
 
 	# 3) 移梁 / 存梁 / 装车
 	if has_mover and has_storage:
@@ -1139,7 +1244,8 @@ static func _build_legacy_pallet_route(layout: YardLayout, has_jigs: bool, has_r
 		"pallet_pool": "pallet" if layout.mover_pools.has("pallet") else "",
 		"gantry_pool": _gantry_id(layout),
 		"jig_key": "jig",
-		"crew_key": "rebar_crew",
+		"crew_key": str(_crew_keys(layout).get("rebar", "rebar_crew")),
+		"crew_keys": _crew_keys(layout),
 	}
 	return _build_pallet_route(layout, ctx, has_jigs, has_rebar, warnings)
 
@@ -1189,7 +1295,8 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 		rj.release.assign(jig_keys.duplicate())
 		steps.append(rj)
 	elif has_rebar:
-		steps.append(_tri_step("rebar_bind", [12.0, 16.0, 20.0], ["rebar_station"], []))
+		steps.append(_tri_step("rebar_bind", [12.0, 16.0, 20.0],
+			_with_crew(["rebar_station"], ctx, "rebar"), []))
 
 	# 2) 先等模板位空出来，再上台座。
 	# **顺序不能反**：扁平 `bed` 的容量是"台车台座 + 外模台座"（48）。若外模线先抢 bed、
@@ -1200,12 +1307,14 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	wf.wait_free = fk
 	steps.append(wf)
 	steps.append(_acquire_hold_step("mount_bed", ["bed"], ["bed"]))
-	steps.append(_acquire_hold_step("formwork", [fk], [fk]))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_acquire_hold_step("formwork", _with_crew([fk], ctx, "form"), [fk]))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+		_with_crew(["concrete_placer"], ctx, "pour"), []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
 	var strip := RouteStep.new()
 	strip.name = "strip"
 	strip.process_time = [6.0, 7.0, 8.0]
+	strip.acquire.assign(_with_crew([], ctx, "form"))
 	strip.release.assign([fk])
 	steps.append(strip)
 
@@ -1220,8 +1329,10 @@ static func _build_fixed_bed_route(_layout: YardLayout, ctx: Dictionary, has_jig
 	rc.name = "release_cure"
 	rc.release.assign(["curing_shed"])
 	steps.append(rc)
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+		_with_crew(["tension_jack"], ctx, "tension"), []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+		_with_crew(["grout_machine"], ctx, "grout"), []))
 
 	# 4) 龙门吊卸到存梁（「move」= 产成语义）；从本线台座位取件
 	if gantry_pool != "" and not storage_ids.is_empty():
@@ -1319,7 +1430,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		var rb := RouteStep.new()
 		rb.name = "rebar_bind"
 		rb.process_time = [12.0, 16.0, 20.0]
-		rb.acquire = ["rebar_station"]
+		rb.acquire.assign(_with_crew(["rebar_station"], ctx, "rebar"))
 		steps.append(rb)
 
 	# 台车模型才按位存梁（本线 ctx 有存梁位 + 本区龙门吊池）
@@ -1345,10 +1456,13 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 
 	# 4) 正线：装模 → 浇筑 → 初凝 → 拆模
 	#    模板本身已在登车那一步 occupy 到**本线**那座（所以这里不再 acquire 扁平池）
-	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0], [], []))
-	steps.append(_tri_step("pour", [4.0, 5.0, 6.0], ["concrete_placer"], []))
+	steps.append(_tri_step("formwork", [10.0, 12.0, 14.0],
+		_with_crew([], ctx, "form"), []))
+	steps.append(_tri_step("pour", [4.0, 5.0, 6.0],
+		_with_crew(["concrete_placer"], ctx, "pour"), []))
 	steps.append(_tri_step("wait_initial", [3.0, 4.0, 5.0], [], []))
-	steps.append(_tri_step("strip", [6.0, 7.0, 8.0], [], []))
+	steps.append(_tri_step("strip", [6.0, 7.0, 8.0],
+		_with_crew([], ctx, "form"), []))
 	# 拆模**做完**才放模板（独立 0 时长步：release_slot 在本步 acquire 之前执行，
 	# 挂在 strip 上会变成"一开工就放模板"，别的梁可能同时压到同一座模板上）
 	var rf := RouteStep.new()
@@ -1375,8 +1489,10 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	# 5) 返程线：蒸养 → 张拉 → 压浆
 	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
 	steps.append(_fixed_step("cure", 72.0))
-	steps.append(_tri_step("tension", [10.0, 12.0, 14.0], ["tension_jack"], []))
-	steps.append(_tri_step("grout", [8.0, 9.0, 10.0], ["grout_machine"], []))
+	steps.append(_tri_step("tension", [10.0, 12.0, 14.0],
+		_with_crew(["tension_jack"], ctx, "tension"), []))
+	steps.append(_tri_step("grout", [8.0, 9.0, 10.0],
+		_with_crew(["grout_machine"], ctx, "grout"), []))
 	# 梁被吊走 → 腾出养护棚（否则那座棚一直占着，后面的梁排不进来）
 	var lc := RouteStep.new()
 	lc.name = "leave_cure"
@@ -1524,16 +1640,17 @@ static func _gantry_id(layout: YardLayout) -> String:
 ## 并行绑扎子路线（**只有老式工序链用**，要逐行对齐 config/demo_ring/process.toml）。
 ## 台车模型不走这里：并行子路线结束必须把手里的资源全放空，胎架一放就得重新申请，
 ## 同一瞬间会被别的梁按 FIFO 抢走 → 丢位子。详见 _build_pallet_route 里"绑扎"的说明。
-static func _build_parallel() -> Dictionary:
+static func _build_parallel(crew_keys: Dictionary = {}) -> Dictionary:
 	var sub := {}
+	var crew := str(crew_keys.get("rebar", "rebar_crew"))
 	var top := RouteStep.new()
 	top.name = "bind_top"
 	top.process_time = [10.0, 12.0, 14.0]
-	top.acquire.assign(["jig", "rebar_crew"])
+	top.acquire.assign(["jig", crew])
 	var bottom := RouteStep.new()
 	bottom.name = "bind_bottom"
 	bottom.process_time = [12.0, 16.0, 20.0]
-	bottom.acquire.assign(["jig", "rebar_crew"])
+	bottom.acquire.assign(["jig", crew])
 	sub["bind_top"] = [top]
 	sub["bind_bottom"] = [bottom]
 	return sub

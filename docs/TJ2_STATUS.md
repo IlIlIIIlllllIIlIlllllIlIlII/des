@@ -3,7 +3,7 @@
 > **新对话先读这份**，再读计划文件：
 > `C:\Users\Lenovo\.claude\plans\e-workingproject-des-tj2-2026-10-26-1-xl-mossy-llama.md`
 >
-> 状态日期：2026-11-27。工作分支：`feat/tj2-multitype`（未提交，改动都在工作区）。
+> 状态日期：2026-11-29。工作分支：`feat/tj2-multitype`（未提交，改动都在工作区）。
 > 本文只记"现在到哪了、下一步从哪接"，不重复计划里的设计论证。
 
 ---
@@ -29,6 +29,8 @@
 | 端到端 7231 片 | ✅ | 无死锁、全部产完；makespan 33,455h（46.5 月） |
 | 按线/区/型报表 | ✅ | `report.json.kpis` + `report.txt` 三张表 |
 | trace v6 / 回放分组 | ✅ | 梁带 line/zone/type_label；回放可按梁型/产线/工区着色 |
+| 人员班组（全梁场共享） | ✅ | `layout.crews` + 左栏「人员班组」折叠段；生成 `crew_<trade>`，步内 acquire、不 hold；见 `docs/MVP_MULTITYPE.md` §11 |
+| 生产线快捷入口 | ✅ | 左栏「生产线」→ 选编号/工区/梁型/梁长/边中 → 画前进方向 → 自动生成前进轨 + 台座/模板/养护棚（紧贴、规格齐）；见 `docs/MVP_MULTITYPE.md` §12 |
 | Excel 导入界面 | ❌ | 下一轮；当前只有 `python -m beamyard.import_xlsx` |
 | 严格 25±15% | ❌ | 软线 20.1–21.2；默认软闸（25% 下限）过，严格闸不绿 |
 | 起重吨位匹配 | ❌ | 用户已定后续单独立项 |
@@ -87,6 +89,28 @@
 - 布局站点属性面板已有「可产梁长 / 截面 / 边中能力」；型上的规格来自 Excel
   导入或手改 `demand.json`，**仍无独立界面**。AI 提示词与后端逐工位校验也已接上。
 - 完整范围与限制见 `docs/MVP_MULTITYPE.md`。
+
+### 人员班组（全梁场共享，2026-11-28）
+
+- **数据**：布局 `layout.json` 顶层 `crews: {trade: 班组数}`（`rebar/form/pour/tension/grout`）；
+  空 = 不建模，生成输出与旧版逐字节一致。
+- **生成**：非空时建全局 `crew_<trade>`，**不再建每线 `rebar_crew_<line>`**；
+  工序本步 acquire 班组、步末自动释放，**不 hold**；设备在班组之前。
+- **界面**：左栏资源面板的「人员班组」折叠段（就地五个 SpinBox + 摘要，不弹窗）；
+  资源模板段也可折叠，收起时头上仍显示「共 N 组」。随布局自动保存。
+- **报表/trace**：`crew_*` 自动进资源表与全局瓶颈；`resource_meta` 标为
+  `{line:"", zone:"", kind:"crew"}`（全局资源，不归属任何线/区）。
+- **不做**：工区/产线归属、个人工人、班次出勤、每班组人数参与调度。
+- 完整口径见 `docs/MVP_MULTITYPE.md` §11。
+
+### 生产线快捷入口（2026-11-29）
+
+- 左栏「生产线」拖到画布 → 规格对话框（编号自动 Lxx 可改、工区默认 Z1、
+  梁型/梁长/边中）→ 上膛画前进方向 → 松手生成一条 `forward` 轨 + 三站
+  （移动台座 → 模板 → 养护棚），按画布最小框紧贴，线长按资源自动。
+- 规格写到各站支持的字段；**不建**返回线/横移轨/胎架/存梁/装车/龙门吊 —— 用户后面补。
+- 设了梁长/截面后，生成前仍需同规格胎架（`_mold_errors()` 现有硬规则，对话框已写明）。
+- 牙：`godot/tests/test_line_wizard.gd`；详见 `docs/MVP_MULTITYPE.md` §12。
 
 ---
 
@@ -227,6 +251,9 @@ python -m beamyard.main run \
 - `godot/scripts/trace/trace_doc.gd` — MIN_VERSION 6 + 四张归属表。
 - `godot/scenes/workbench/replay_panel.gd` + `ReplayPanel.tscn` — 梁色分组。
 - `godot/scenes/workbench/run_compare_dialog.gd` + `RunCompareDialog.tscn` — 最慢线/区 tooltip。
+- `godot/scripts/data/yard_layout.gd` — `crews` 字段与 `to_dict/from_dict` 往返。
+- `godot/scenes/workbench/{Workbench.tscn,workbench.gd}` — 左栏两个折叠段（资源模板 / 人员班组）+「生产线」快捷入口。
+- `godot/scenes/workbench/{line_dialog.gd,LineDialog.tscn}` — 生产线规格对话框。
 
 **配置 / 夹具**
 - `config/tj2/{layout,scenario,process,demand}.toml`。
@@ -239,6 +266,8 @@ python -m beamyard.main run \
 
 1. **调度语义不改**：引擎只加了归属校验、watchdog 修正、trace 元数据；资源请求/锁序/绑定一行没动。
 2. **多线模式禁止全局 `pallet` / `jig` / `rebar_crew` / `gantry1`**：必须按线/区切；池成员互斥。
+   唯一例外是用户显式配置的共享班组 `crew_<trade>`（全梁场有意共享），
+   且它只在本步 acquire、不 hold；未配置时必须仍按线建 `rebar_crew_<line>`。
 3. **外模线先 `wait_free = "form"` 再 `mount_bed`**：否则扁平 `bed` 会被抢光，饿死台车线。
 4. **`_guard_h` 必须随梁数增长**：不能退回 `max`。
 5. **trace v6 闸门**：旧 trace 不许静默按新分组显示。
@@ -255,7 +284,7 @@ python -m beamyard.main run \
 ## 10. 新对话建议的第一件事
 
 1. 读本文 + 计划文件。
-2. 跑 `python -m pytest -q` 和 Godot 循环，确认 286/1skip、53/0。
+2. 跑 `python -m pytest -q` 和 Godot 循环，确认 303/1skip、全绿。
 3. 让用户二选一：
    - **Batch 9 标定**：向用户要真实节拍/台座/胎架/模板/养护位/存梁与架梁节奏；目标把软线从 20.1 拉到 21.25+。
    - **Batch 7 通用导入**：先做 `xlsx_to_grid` + 映射对话框 + profile；TJ2 变内置方案；AI 只建议映射。

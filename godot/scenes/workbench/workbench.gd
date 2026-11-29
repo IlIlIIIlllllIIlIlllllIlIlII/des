@@ -28,7 +28,7 @@ extends Control
 ##     （窗口 `aspect=expand`，窗口变窄逻辑宽度也变小），HBox 不换行，右边的按钮会被切出可视区。
 ##   · **铺满屏幕的浮层一律 `mouse_filter = 2`（IGNORE）**：`ModeBar` 和 `EmptyHint` 都是。
 ##     不关的话它们会把画布的鼠标事件整条吃掉（按钮本身仍然点得到，IGNORE 只影响空白带）。
-##   · `%PaletteItems` 是个**空壳容器**，只为给 8 个模板按钮一个位置 ——
+##   · `%PaletteItems` 是个**空壳容器**，只为给模板按钮一个位置 ——
 ##     它们在 `_bind_ui()` 里按 `TEMPLATES` 现造。想改按钮出现在哪，拖这个壳就行。
 ##   · **画布 `%CanvasWrap` 别加 `custom_minimum_size`**：它的锚点是 FULL_RECT，
 ##     撑满 `CanvasStage` 就对了；给它一个最小尺寸会让 SubViewport 缩水成看不见的一条。
@@ -38,6 +38,10 @@ extends Control
 # 每个资源 = 1 个单位：数量 = 画布上放置的个数（存梁台座用 n×m 矩阵批量铺）
 # 说明：制梁台座由"移动台座"承担（梁在移动台座上制梁），不再单列，避免重复。
 const TEMPLATES := [
+	# 伪模板：它不是一个站，而是"一条产线"的快捷入口 —— 拖下来先选规格，
+	# 再在画布上画前进方向，松手时由 `_finish_line_rail()` 一次铺出默认资源。
+	# **不会被当成 StationDef 放进画布**（`_place_template()` 里先拦截）。
+	{"type": "line", "label": "生产线", "color_key": "pallet"},
 	{"type": "form", "label": "模板"},
 	# 三种胎架**共用同一个站型** `jigs`，只是预置 `params.part`；
 	# 模型里永远只有一种胎架，顶/底板是属性（和截面一样）。
@@ -83,6 +87,20 @@ var _edit_only: Array[Control] = []
 # （`test_modeswitch` / `test_workbench_freeze` / `test_viewer` / `test_toast_visible`）。
 ## 左栏模板面板（浮层）。
 @onready var _left_panel: Control = %LeftPanel
+## 左栏两个折叠段的头（资源模板 / 人员班组）。点一下收起，**摘要写在头上**。
+@onready var _palette_toggle: Button = %PaletteToggle
+@onready var _crew_toggle: Button = %CrewToggle
+## 资源模板按钮的容器（代码往这里塞；折叠就是把它藏起来）。
+@onready var _palette_items: Control = %PaletteItems
+## 人员班组的正文（五个 SpinBox + 摘要），折叠时藏起来。
+@onready var _crew_body: Control = %CrewBody
+## 五个工种 → 各自的 SpinBox。键与 `ConfigFallback.CREW_TRADES` 一致。
+@onready var _crew_spins: Dictionary = {
+	"rebar": %RebarSpin, "form": %FormSpin, "pour": %PourSpin,
+	"tension": %TensionSpin, "grout": %GroutSpin,
+}
+## 人员班组正文底部那行摘要（班组：钢筋2 · …）。
+@onready var _crew_summary: Label = %CrewSummary
 ## 空场地时画布上那句话。**只在编辑态 + 空场地时显示**（见 `_update_empty_hint()`）。
 @onready var _empty_hint: Label = %EmptyHint
 ## 顶栏那一层（浮层）。它的高度会变，而**变的是面板的顶边，不是画布**。
@@ -110,6 +128,12 @@ const NEW_PROJECT_SCENE := preload("res://scenes/workbench/NewProjectDialog.tscn
 ## 「新建项目」对话框。**懒建一次**（跟 `_settings` 一个道理）——
 ## 它只在**拖下第一个资源**时弹一次，之后项目就存在了。
 var _new_project: NewProjectDialog = null
+## 「新建生产线」对话框的场景。懒建一次，见 `_open_line_dialog()`。
+const LINE_SCENE := preload("res://scenes/workbench/LineDialog.tscn")
+## 「新建生产线」对话框。懒建一次 —— 改规格之后还要接着画线，跨两次交互活着。
+var _line_dialog: LineDialog = null
+## 正在等画线的生产线规格（空 = 没有向导）。由 `_finish_line_rail()` 消费。
+var _line_pending: Dictionary = {}
 ## 建项目**成功之后**要做的那件事（回调用）。见 `_ensure_project()`。
 var _pending_after_project := Callable()
 ## 上面那件事的人话名字，只用来拼"没有建项目，XX 没有做"。
@@ -629,6 +653,8 @@ func _clear_inflight_gestures() -> void:
 		_g_defs = []
 		_g_rails = []
 	# 下面几条是**工具与视觉**的清理，与"有没有手势"无关 —— 永远做。
+	# 生产线向导也在这里收掉：切模式之后再回来，不该还留着上一次的规格。
+	_line_pending.clear()
 	_rail_drawing = false
 	_matrix_arm = false
 	_panning = false
@@ -753,6 +779,11 @@ func _check_rail_constraints() -> void:
 # ---------------------------------------------------------------------------
 
 const OVERLAP_ALLOWED := [["pallet", "form"], ["pallet", "cure"]]
+
+## 「生产线」默认站之间的间隙（画布像素）。**不能是 0** ——
+## 两个框的边界由不同的浮点算式落在同一个值上时，Godot 的 `intersects` 会判成交叠，
+## 自动保存就会反复报"资源重叠"。1px 在屏幕上看不出来。
+const LINE_GAP_PX := 1.0
 
 
 func _overlap_allowed(a: String, b: String) -> bool:
@@ -956,12 +987,30 @@ func _bind_ui() -> void:
 	_rail_preview.visible = false
 	_world.add_child(_rail_preview)
 
-	# ── 左栏：模板按钮按 `TEMPLATES` 现造，插在标题与提示之间那个空 VBox 里 ──
+	# ── 左栏：两个折叠段（头 = Button，正文 = VBox）──
+	# 摘要写在头上（跟 `AiPanel` 的「制梁计划」同一手）：收起也知道配了什么。
+	_palette_toggle.toggled.connect(_on_palette_toggled)
+	_crew_toggle.toggled.connect(_on_crew_toggled)
 	for t in TEMPLATES:
-		%PaletteItems.add_child(_make_template_button(t))
+		_palette_items.add_child(_make_template_button(t))
 	var palette_hint := %PaletteHint as Label
 	palette_hint.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 	palette_hint.add_theme_color_override("font_color", UiStyle.MUTED)
+	# 人员班组：**方案级、不参与拖拽**，就地填组数。一个动作一个结果 —— 改完立刻落盘。
+	for t in ConfigFallback.CREW_TRADES:
+		var sb := _crew_spin(t)
+		if sb == null:
+			continue
+		sb.min_value = 0
+		sb.max_value = 999
+		sb.step = 1
+		sb.value_changed.connect(_on_crew_spin_changed)
+	var crew_hint := %CrewHint as Label
+	crew_hint.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	crew_hint.add_theme_color_override("font_color", UiStyle.MUTED)
+	_crew_summary.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	_crew_summary.add_theme_color_override("font_color", UiStyle.MUTED)
+	_refresh_crew_summary()
 
 	# ── 右栏 ───────────────────────────────────────────────────────────
 	# 配色与字号从 `UiStyle` 给，**不写进 .tscn** —— 那边抄一份，"一处定义、处处引用"
@@ -1039,10 +1088,15 @@ var _rail_kind_idx := 0
 func _on_rail_kind_changed(idx: int) -> void:
 	_rail_kind_idx = idx
 	_rail_kind = "gantry" if idx == 4 else "pallet"
+	# 换了轨型 = 放弃这次「生产线」向导（它只画前进线）。
+	_line_pending.clear()
 
 
 func _on_rail_draw_toggled(pressed: bool) -> void:
 	_rail_drawing = pressed
+	# 用户亲手拨开关 = 放弃向导；`_arm_line_tool()` 用的是 `set_pressed_no_signal`，
+	# 不会走到这里。
+	_line_pending.clear()
 	if pressed:
 		_matrix_arm = false
 		_matrix_btn.set_pressed_no_signal(false)
@@ -1055,6 +1109,7 @@ func _on_rail_draw_toggled(pressed: bool) -> void:
 
 func _on_matrix_toggled(pressed: bool) -> void:
 	_matrix_arm = pressed
+	_line_pending.clear()
 	if pressed:
 		_rail_drawing = false
 		_rail_draw_btn.set_pressed_no_signal(false)
@@ -1079,12 +1134,20 @@ func _set_tool(text: String = "", color := Color.WHITE) -> void:
 func _finish_rail(world: Vector2) -> void:
 	# 跟 `_place_template()` 同一道闸。**闸在"画完一条轨"这一下**，
 	# 不在「铺轨」按钮上 —— 按钮只是个上膛开关，真正改布局的是松开鼠标这一下。
+	var is_line := not _line_pending.is_empty()
 	if not Paths.is_scheme(AppState.scheme_root):
-		_ensure_project("铺设轨道", _finish_rail.bind(world))
+		_ensure_project("铺设生产线" if is_line else "铺设轨道", _finish_rail.bind(world))
 		return
 	if _rail_draw_from.distance_to(world) < 8.0:
 		_rail_preview.visible = false
 		_rail_drawing = false
+		if is_line:
+			# 向导还在：重新上膛，别让用户再走一遍规格框。
+			_arm_line_tool(str(_line_pending.get("line_id", "")))
+			_show_toast("这条生产线画得太短了，再拖一次（右键取消）")
+		return
+	if is_line:
+		_finish_line_rail(world)
 		return
 	var base := "pallet_line"
 	if _rail_kind_idx == 4:
@@ -1096,6 +1159,13 @@ func _finish_rail(world: Vector2) -> void:
 	rail_def["id"] = id
 	_snap_rail_ys(rail_def)  # 端点吸附到网格顶点
 	_layout.rails.append(rail_def)
+	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
+	_finish_new_rail(rail_def, "已铺设 %s「%s」" % [names[_rail_kind_idx], id])
+
+
+## 新轨道的统一收尾（普通铺轨 / 生产线共用）。
+## 调用时 `rail_def` 必须已经在 `_layout.rails` 里；生产线还要先把站也放进去。
+func _finish_new_rail(rail_def: Dictionary, toast_text: String) -> void:
 	_rail_preview.visible = false
 	_rail_drawing = false
 	_rebuild_tracks()
@@ -1103,8 +1173,190 @@ func _finish_rail(world: Vector2) -> void:
 	_select_rail(rail_def)
 	_rail_draw_btn.set_pressed_no_signal(false)
 	_set_tool()
-	var names := ["台车线（普通）", "台车前进线", "台车返回线", "横移轨", "龙门吊轨"]
-	_show_toast("已铺设 %s「%s」" % [names[_rail_kind_idx], id])
+	_show_toast(toast_text)
+	_refresh_scenario_label()
+	_update_empty_hint()
+
+
+## 「生产线」向导：把画出来的方向变成一条前进轨 + 默认三站。
+##
+## 顺序不能乱：
+##   1. 先建**临时轨**入 `_layout.rails`（`_apply_auto_size()` 要靠它判方向）；
+##   2. 造三站并写规格、套自动尺寸；
+##   3. 按画布显示框沿轨**依次紧贴**排（1px 间隙防浮点贴边误判）；
+##   4. 重叠预检 —— 有冲突就撤掉临时轨、保留向导，让用户换个位置重画；
+##   5. 线长改写成三个框的实际跨度，再入模型、收尾。
+##
+## **不建返回线/横移轨/胎架**：用户后面自己补。无返回轨时 `_build_raceway()`
+## 的闭环边会沿同一轨折返（`ret_id==""` 的兜底），不会硬错。
+func _finish_line_rail(world: Vector2) -> void:
+	var spec := _line_pending.duplicate()
+	var lid := str(spec.get("line_id", ""))
+	if lid == "" or _used_line_ids().has(lid):
+		_show_toast("产线编号 %s 不能用（空或重复）" % lid)
+		_cancel_line_pending()
+		return
+	var a := _snap_point(_rail_draw_from)
+	var b := _snap_point(world)
+	# 资源是轴对齐矩形：斜排会让相邻框互相压住，所以方向归到主轴。
+	if absf(b.x - a.x) >= absf(b.y - a.y):
+		b.y = a.y
+	else:
+		b.x = a.x
+	var dir := b - a
+	if dir.length() < 8.0:
+		_arm_line_tool(lid)
+		_show_toast("这条生产线画得太短了，再拖一次（右键取消）")
+		return
+	dir = dir.normalized()
+	var rail_id := _unique_rail_id("fwd_" + lid)
+	var prov_px := maxf(a.distance_to(b), 40.0)
+	var rail_def := {
+		"id": rail_id, "kind": "pallet", "role": "forward", "gauge_m": 1.0,
+		"line_id": lid, "zone": str(spec.get("zone", "")),
+		"line_kind": "flexible_ring",
+		"ends": [[a.x, a.y], [a.x + dir.x * prov_px, a.y + dir.y * prov_px]],
+	}
+	_layout.rails.append(rail_def)
+	var defs := _build_line_station_defs(spec, rail_id)
+	var m_per_px := _layout.scale_m_per_px
+	var horizontal := absf(dir.x) >= absf(dir.y)
+	var cursor := 0.0
+	for sd0 in defs:
+		var sd := sd0 as StationDef
+		var gs := StationNode.geom_size(sd, m_per_px)
+		var along := gs.x if horizontal else gs.y
+		var center := cursor + along * 0.5
+		sd.offset_m = center * m_per_px
+		sd.pos_px = a + dir * center
+		cursor += along + LINE_GAP_PX
+	# 预检：三站还没入模型，`_find_overlap` 只对已有资源判 —— 这正是想要的。
+	for sd0 in defs:
+		var sd := sd0 as StationDef
+		var hit := _find_overlap(sd, sd.pos_px)
+		if hit != null:
+			_layout.rails.erase(rail_def)
+			_show_toast("%s，生产线没放下；换个位置再画一次" % _overlap_msg(sd, hit))
+			return
+	var total_px := maxf(cursor - LINE_GAP_PX, 1.0)
+	rail_def["ends"] = [[a.x, a.y], [a.x + dir.x * total_px, a.y + dir.y * total_px]]
+	for sd0 in defs:
+		_layout.stations.append(sd0 as StationDef)
+	_line_pending.clear()
+	_finish_new_rail(rail_def,
+		"已生成生产线 %s：移动台座 → 模板 → 养护棚；缺的资源再拖" % lid)
+
+
+## 默认三站（移动台座 → 模板 → 养护棚）+ 规格。
+## 规格只写到**该站支持的字段**：模板 length/section/mold、台座 length/section、
+## 养护棚只有 length（棚子不区分箱/T）。
+func _build_line_station_defs(spec: Dictionary, rail_id: String) -> Array:
+	var section := str(spec.get("section", ""))
+	var length_m := float(spec.get("length_m", 0.0))
+	var mold := str(spec.get("mold", ""))
+	var labels := {"pallet": "移动台座", "form": "模板", "cure": "养护棚"}
+	var out: Array = []
+	for type in ["pallet", "form", "cure"]:
+		var sd := StationDef.new()
+		sd.type = type
+		sd.label = str(labels[type])
+		sd.id = _unique_id(type)
+		sd.rail = rail_id
+		var plan := _default_plan(type)
+		sd.plan_w_m = plan.x
+		sd.plan_d_m = plan.y
+		if type == "pallet":
+			sd.params["speed_mps"] = 1.0
+		if length_m > 0.0:
+			sd.params["length_m"] = length_m
+		if section != "" and type in ["pallet", "form"]:
+			sd.params["section"] = section
+		if mold != "" and type == "form":
+			sd.params["mold"] = mold
+		# 轨已经在 `_layout.rails` 里 —— `_apply_auto_size()` 要靠它判沿轨方向。
+		_apply_auto_size(sd, false)
+		out.append(sd)
+	return out
+
+
+## 左栏「生产线」入口：先选规格，再上膛画线。
+func _open_line_dialog() -> void:
+	_cancel_line_pending()
+	if _line_dialog == null or not is_instance_valid(_line_dialog):
+		# ⚠ 必须从场景实例化 —— 控件树在 `LineDialog.tscn` 里（裸 `.new()` 是空壳）。
+		_line_dialog = LINE_SCENE.instantiate() as LineDialog
+		_line_dialog.submitted.connect(_on_line_dialog_submitted)
+		add_child(_line_dialog)
+	_line_dialog.open_with(_next_line_id(), "Z1", _used_line_ids())
+
+
+func _on_line_dialog_submitted(line_id: String, zone: String, section: String,
+		length_m: float, mold: String) -> void:
+	var lid := str(line_id).strip_edges()
+	var zn := str(zone).strip_edges()
+	if lid == "" or zn == "" or _used_line_ids().has(lid):
+		_show_toast("产线编号 %s 不能用（空或重复）" % lid)
+		return
+	_line_pending = {
+		"line_id": lid, "zone": zn, "section": str(section),
+		"length_m": float(length_m), "mold": str(mold),
+	}
+	_arm_line_tool(lid)
+
+
+## 把「铺轨」工具拨到前进线并上膛。用 `set_pressed_no_signal` ——
+## 走信号会进 `_on_rail_draw_toggled()`，那里会把刚设好的 `_line_pending` 清掉。
+func _arm_line_tool(line_id: String) -> void:
+	_rail_kind_idx = 1
+	_rail_kind = "pallet"
+	_rail_kind_opt.select(1)          # `select()` 不发信号，索引要手动写
+	_rail_drawing = true
+	_rail_draw_btn.set_pressed_no_signal(true)
+	_matrix_arm = false
+	_matrix_btn.set_pressed_no_signal(false)
+	_rail_preview.visible = false
+	_set_tool("生产线 %s：拖动画出前进方向（松手按规格生成，右键取消）" % line_id,
+		Color(1, 0.9, 0.4))
+
+
+func _cancel_line_pending() -> void:
+	if _line_pending.is_empty():
+		return
+	_line_pending.clear()
+	_rail_drawing = false
+	_rail_draw_btn.set_pressed_no_signal(false)
+	_rail_preview.visible = false
+	_set_tool()
+
+
+## 布局里已经占用的产线编号（去重）。
+func _used_line_ids() -> PackedStringArray:
+	var out := PackedStringArray()
+	if _layout == null:
+		return out
+	for r in _layout.rails:
+		var lid := str((r as Dictionary).get("line_id", ""))
+		if lid != "" and not out.has(lid):
+			out.append(lid)
+	return out
+
+
+## 下一个空编号：取 `L<数字>` 最大值 +1，格式 `L%02d`，跳过已占用的。
+func _next_line_id() -> String:
+	var used := {}
+	var max_n := 0
+	if _layout != null:
+		for r in _layout.rails:
+			var lid := str((r as Dictionary).get("line_id", ""))
+			if lid == "":
+				continue
+			used[lid] = true
+			if lid.begins_with("L") and lid.substr(1).is_valid_int():
+				max_n = maxi(max_n, int(lid.substr(1)))
+	var n := max_n + 1
+	while used.has("L%02d" % n):
+		n += 1
+	return "L%02d" % n
 
 
 ## 某条龙门吊轨上已经放了几台龙门吊。
@@ -1276,7 +1528,11 @@ func _make_template_button(t: Dictionary) -> Button:
 	# **绑整条模板，不绑 type**：三种胎架同 type、不同预置 params。
 	b.gui_input.connect(_on_template_gui_input.bind(t))
 	# 颜色键也绑整条模板：jigs 的顶/底板各自一色。
-	var key := ResourceColors.key_for_template(t)
+	# 显式 `color_key` 优先 —— 「生产线」不是真实站型，借用台座的颜色，
+	# 不给 `ResourceColors` 加一个永远不会有站点的假键。
+	var key := str(t.get("color_key", ""))
+	if key == "":
+		key = ResourceColors.key_for_template(t)
 	b.set_meta("color_key", key)
 	_style_palette_button(b, ResourceColors.color_for_key(key, _resource_colors))
 	return b
@@ -1372,6 +1628,7 @@ func _default_plan(type: String) -> Vector2:
 func _refresh_from_layout() -> void:
 	_ui_building = true
 	_refresh_scenario_label()
+	_refresh_crew_summary()
 	# 网格刻度 + 轨道层一起刷（原来分两句，现在由画布统一管 —— 这两件事永远同进同退）
 	_canvas.set_layout(_layout)
 	_rebuild_rail_nodes()
@@ -1423,6 +1680,11 @@ func _rebuild_station_nodes() -> void:
 
 func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	if t.is_empty():
+		return
+	if str(t.get("type", "")) == "line":
+		# 复合入口：拖拽/双击都只是"我要建一条线"，落点不用 —— 先选规格，
+		# 再真正画前进方向。**绝不能落到下面造 StationDef**（那是单个资源的路）。
+		_open_line_dialog()
 		return
 	var sd := StationDef.new()
 	sd.type = str(t["type"])
@@ -1490,15 +1752,19 @@ func _commit_placement(sd: StationDef) -> void:
 	_select_station(node)
 
 
-## 可挂轨资源类型（模板/养护棚/移动台座→台车轨；龙门吊→龙门吊轨）
+## 可挂轨资源类型（模板/胎架/养护棚/移动台座→台车轨；龙门吊→龙门吊轨）
+##
+## **胎架必须能挂前进轨**：`ConfigFallback.line_contexts()` 只收 `sd.rail == 前进轨`
+## 的胎架；不挂轨的胎架会被静默忽略，而"模板声明了规格就要有同规格胎架"的硬规则
+## 又会报"没有胎架站"—— 两边对不上时用户只会看到一条修不好的错。
 func _rail_capable(type: String) -> bool:
-	return type in ["form", "cure", "pallet", "mover"]
+	return type in ["form", "jigs", "cure", "pallet", "mover"]
 
 
 func _rail_allows(type: String, kind: String) -> bool:
 	if kind == "gantry":
 		return type == "mover"
-	return type in ["form", "cure", "pallet"]
+	return type in ["form", "jigs", "cure", "pallet"]
 
 
 ## 布置点判定：可挂轨资源靠轨吸附；其余自动推离轨道。
@@ -2169,6 +2435,7 @@ func _on_canvas_input(event: InputEvent) -> void:
 			else:
 				_finish_rail(world)
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			_line_pending.clear()
 			_rail_drawing = false
 			_rail_preview.visible = false
 			_rail_draw_btn.set_pressed_no_signal(false)
@@ -2554,6 +2821,8 @@ func _on_new_project(project_name: String, parent_dir: String) -> void:
 
 
 func _on_new_project_canceled() -> void:
+	# 没建项目 = 这次「生产线」也没了；工具收回去，别留一个上膛状态。
+	_cancel_line_pending()
 	_pending_after_project = Callable()
 	_show_toast("没有建项目，%s没有做。\n（项目建好之后，每次改动都会自动存盘。）" % _pending_what)
 	_pending_what = ""
@@ -2682,6 +2951,8 @@ func _do_save(path: String) -> void:
 ## 第二参数已废弃（2026-11 清理）：过去会存进 `AppState.layout_path`，而它全仓库零读取。
 ## 保留形参只是为了避免一次性改 14 处测试调用；**新代码不要再传**。
 func _apply_layout(l: YardLayout, _path: String) -> void:
+	# 换了一份布局 = 上一次没画完的向导作废（否则会拿旧规格画到新场地上）。
+	_cancel_line_pending()
 	_layout = l
 	_rebuild_tracks()
 	AppState.set_layout(_layout)
@@ -4146,6 +4417,66 @@ func _guard_dirty(what: String, then_call: Callable) -> void:
 	d.ask("有未保存的布局改动",
 		"%s会丢掉它们。\n（想留的话先点顶部的「另存布局…」。）" % what,
 		"丢掉，%s" % what, "留下")
+
+
+## 左栏「资源模板」折叠头。
+func _on_palette_toggled(on: bool) -> void:
+	_palette_items.visible = on
+	_palette_toggle.text = ("▾  " if on else "▸  ") + "资源模板（拖到画布）"
+
+
+## 左栏「人员班组」折叠头。摘要写在头上 —— 收起也知道配了几组。
+func _on_crew_toggled(on: bool) -> void:
+	_crew_body.visible = on
+	_refresh_crew_summary()
+
+
+## 人员班组**就地**改数：一个动作一个结果 → 立刻写 `_layout.crews` + 落盘 + 作废试运行。
+##
+## 班组数属于**这份布局**（`layout.json` 的 `crews`）；自动保存的指纹轮询兜底，
+## 这里直接 `_write_now()`，跟需求行 / 工艺说明同一手。
+func _on_crew_spin_changed(_value: float) -> void:
+	if _layout == null:
+		return
+	var raw := {}
+	for t in ConfigFallback.CREW_TRADES:
+		var sb := _crew_spin(t)
+		if sb != null:
+			raw[t] = int(sb.value)
+	var next := ConfigFallback.normalize_crews(raw)
+	if _layout.crews == next:
+		return
+	_layout.crews = next
+	_auto_err = _write_now()
+	_refresh_crew_summary()
+	# ⚠ 必须推快照：`set_layout()` 会作废「已通过」的试运行。
+	# 不推的话，改完班组再按保存，写出的是旧班组配置，而 `trial["ok"]` 还挂着 true
+	# —— 正是 `_on_brief_edited()` 头注释里那种"两处不一致且不报错"。
+	if _gen != null:
+		_gen.set_layout(YardLayout.snapshot(_layout))
+
+
+## 回填 + 摘要：布局换了（载入 / 新建 / 撤销）也从这里同步到五个 SpinBox。
+func _refresh_crew_summary() -> void:
+	if _crew_summary == null:
+		return
+	var crews: Dictionary = {} if _layout == null else _layout.crews
+	for t in ConfigFallback.CREW_TRADES:
+		var sb := _crew_spin(t)
+		if sb != null:
+			# 回填**不许**反过来触发 `_on_crew_spin_changed()` —— 那会写盘、白作废试运行
+			sb.set_value_no_signal(int(crews.get(t, 0)))
+	_crew_summary.text = ConfigFallback.crews_summary(crews)
+	if _crew_toggle != null:
+		var total := 0
+		for t in ConfigFallback.CREW_TRADES:
+			total += int(crews.get(t, 0))
+		var arrow := "▾  " if _crew_toggle.button_pressed else "▸  "
+		_crew_toggle.text = arrow + "人员班组 · " + ("未配置" if total <= 0 else "共 %d 组" % total)
+
+
+func _crew_spin(trade: String) -> SpinBox:
+	return _crew_spins.get(trade, null) as SpinBox
 
 
 ## 设置是**模态对话框**，不是一个页面 —— 所以画布在下面一直活着

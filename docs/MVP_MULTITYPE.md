@@ -1,6 +1,6 @@
 # MVP：多梁型 + 模板规格绑定
 
-> 状态日期：2026-11-27。分支：`feat/tj2-multitype`（未提交，改动在工作区）。
+> 状态日期：2026-11-29。分支：`feat/tj2-multitype`（未提交，改动在工作区）。
 >
 > **一句话**：一条线同一时刻只产一种规格；全厂多种规格并行生产；模板位决定
 > “这一套能产什么梁”；梁型只能绑到规格完全匹配的模板位。**不建模换型。**
@@ -204,7 +204,7 @@ AI 写的 `move.to/from` 是否落在兼容模板位上；提示词同时列出�
 ## 9. 验证
 
 ```bash
-# Python（默认 302 通过，1 跳过 = 全量 e2e）
+# Python（默认 303 通过，1 跳过 = 全量 e2e）
 python -m pytest -q
 
 # 规格路由 / 硬错
@@ -246,3 +246,63 @@ python -m beamyard.main run \
 - 导入：`beamyard/import_xlsx.py`（`_SPEC_BY_LABEL`、`_TYPE_MOLD_BY_TEMPLATE`）
 - 提示词：`godot/scripts/claude/prompt_builder.gd`
 - 测试：`godot/tests/test_beam_spec.gd`、`test_form_spec_ui.gd`、`tests/test_beam_spec.py`
+
+---
+
+## 11. 人员：全梁场共享班组
+
+**口径**：不考虑工区；整个梁场共享一份班组池；不建模个人 / 班次 / 出勤。
+
+| 工种键 | 显示 | 占用的工序 |
+|---|---|---|
+| `rebar` | 钢筋班组 | `rebar_bind` |
+| `form` | 模板班组 | `formwork`、`strip` |
+| `pour` | 混凝土班组 | `pour` |
+| `tension` | 张拉班组 | `tension` |
+| `grout` | 压浆班组 | `grout` |
+
+- 数据在方案布局里：`layout.json` 顶层 `crews: {trade: 班组数}`；
+  **左栏资源面板里的「人员班组」折叠段**就地编辑（不弹窗），改完立刻落盘。
+- **0 / 缺 = 该工种不建模**（工序不占班组）；整个 `crews` 为空 = 不建模人员，
+  生成结果与旧版**逐字节一致**。
+- 生成 `crew_<trade>` 全局资源；配置了班组时**不再生成每线 `rebar_crew_<line>`**。
+- 班组**本步 acquire、步末自动释放，绝不 hold**（避免跨步持有打破锁序）。
+  同一 acquire 列表里设备在前、班组在后。
+- 报表：`crew_*` 进入资源利用率表与全局瓶颈 Top3，中文名来自 `resource_labels`；
+  trace v6 的 `resource_meta` 把它标为全局资源（`line=""`、`zone=""`、`kind="crew"`）。
+- 已知限制：按线 KPI 的瓶颈只看本线资源（全局班组不重复计入每条线）；
+  Excel 导入不写班组。
+
+**验证**：`test_layout_crews.gd`、`test_crew_resources.gd`、`test_crew_routes.gd`
+（含后端真跑锁序）、`test_crew_panel.gd`（左栏就地编辑 + 折叠）、`test_dialogs.gd`、
+`test_line_wizard.gd`（生产线快捷入口）、
+`tests/test_trace_v6.py::test_trace_resource_meta_marks_crew_global`。
+
+---
+
+## 12. 生产线快捷入口
+
+左栏「资源模板」顶部有「生产线」：拖到画布（或双击）先选：
+
+- 产线编号（自动取下一个 `Lxx`，可改，必须唯一）；
+- 工区（默认 `Z1`）；
+- 梁型/截面、梁长、边/中（都可不设；选了梁型就必须填梁长，
+  否则会得到一条生成不了的线）。
+
+点「下一步：画线」后在画布拖动画出**前进方向**，松手自动生成：
+
+- 一条 `kind=pallet, role=forward` 的前进轨（写 `line_id` / `zone` / `line_kind=flexible_ring`）；
+- 三个默认站：**移动台座 → 模板 → 养护棚**，按画布最小框（96×68 保底）依次紧贴；
+- 线长 = 三个框沿轨长度之和（画线只提供起点和方向，长度不算）；
+- 规格写到各站支持的字段：模板 `length_m/section/mold`、台座 `length_m/section`、
+  养护棚 `length_m`。
+
+**不生成**返回线、横移轨、胎架、存梁、装车、龙门吊 —— 用户后面自己拖/铺。
+无返回轨时 `GeneratorUtil._build_raceway()` 的闭环边沿同一轨折返，不会硬错。
+
+限制：
+
+- 方向按主轴对齐（斜线会归到横/竖）—— 资源框是轴对齐矩形，斜排会互相压住；
+- 设了梁长/截面后，现有硬规则要求本线有**同规格胎架**，否则生成报“没有胎架站”；
+  对话框里已提前写明；
+- 与已有资源重叠时这次不落，保留规格与画线状态，让用户换个位置重画。

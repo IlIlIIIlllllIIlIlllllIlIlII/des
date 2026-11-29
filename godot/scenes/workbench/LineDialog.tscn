@@ -1,0 +1,103 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/line_dialog.gd" id="1_ln"]
+
+[node name="LineDialog" type="ConfirmationDialog"]
+title = "新建生产线"
+size = Vector2i(560, 420)
+min_size = Vector2i(560, 420)
+ok_button_text = "下一步：画线"
+cancel_button_text = "取消"
+script = ExtResource("1_ln")
+
+[node name="Body" type="VBoxContainer" parent="."]
+offset_left = 8.0
+offset_top = 8.0
+offset_right = 552.0
+offset_bottom = 360.0
+theme_override_constants/separation = 10
+
+[node name="Hint" type="Label" parent="Body"]
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "先定这条线要产什么梁，再在画布上拖动画出前进方向。线长会按资源自动排，不用算。"
+
+[node name="IdRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="IdLabel" type="Label" parent="Body/IdRow"]
+custom_minimum_size = Vector2(90, 0)
+layout_mode = 2
+text = "产线编号"
+
+[node name="IdEdit" type="LineEdit" parent="Body/IdRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="ZoneRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ZoneLabel" type="Label" parent="Body/ZoneRow"]
+custom_minimum_size = Vector2(90, 0)
+layout_mode = 2
+text = "工区"
+
+[node name="ZoneEdit" type="LineEdit" parent="Body/ZoneRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="SectionRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="SectionLabel" type="Label" parent="Body/SectionRow"]
+custom_minimum_size = Vector2(90, 0)
+layout_mode = 2
+text = "梁型（截面）"
+
+[node name="SectionOpt" type="OptionButton" parent="Body/SectionRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="LengthRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="LengthLabel" type="Label" parent="Body/LengthRow"]
+custom_minimum_size = Vector2(90, 0)
+layout_mode = 2
+text = "梁长（米）"
+
+[node name="LengthSpin" type="SpinBox" parent="Body/LengthRow"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(120, 0)
+layout_mode = 2
+max_value = 300.0
+step = 0.5
+suffix = " m"
+
+[node name="MoldRow" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MoldLabel" type="Label" parent="Body/MoldRow"]
+custom_minimum_size = Vector2(90, 0)
+layout_mode = 2
+text = "边/中"
+
+[node name="MoldOpt" type="OptionButton" parent="Body/MoldRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Note" type="Label" parent="Body"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(520, 0)
+layout_mode = 2
+autowrap_mode = 3

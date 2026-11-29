@@ -52,21 +52,138 @@ anchor_bottom = 1.0
 offset_right = 170.0
 grow_vertical = 2
 
-[node name="PaletteBox" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel" unique_id=926289962]
+[node name="Scroll" type="ScrollContainer" parent="Root/CanvasStage/LeftPanel" unique_id=1957320484]
 layout_mode = 2
+horizontal_scroll_mode = 0
+
+[node name="PaletteBox" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll" unique_id=926289962]
+layout_mode = 2
+size_flags_horizontal = 3
 theme_override_constants/separation = 4
 
-[node name="PaletteTitle" type="Label" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=691518672]
+[node name="PaletteToggle" type="Button" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320485]
+unique_name_in_owner = true
 layout_mode = 2
-text = "资源模板（拖到画布）"
+toggle_mode = true
+button_pressed = true
+text = "▾  资源模板（拖到画布）"
+alignment = 0
 
-[node name="PaletteItems" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=1014830233]
+[node name="PaletteItems" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1014830233]
 unique_name_in_owner = true
 layout_mode = 2
 theme_override_constants/separation = 4
 
-[node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/PaletteBox" unique_id=10917866]
+[node name="CrewToggle" type="Button" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320486]
 unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "▸  人员班组 · 未配置"
+alignment = 0
+
+[node name="CrewBody" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320487]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RebarRow" type="HBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320488]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="RebarLabel" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/RebarRow" unique_id=1957320489]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "钢筋"
+
+[node name="RebarSpin" type="SpinBox" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/RebarRow" unique_id=1957320490]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+max_value = 999.0
+
+[node name="FormRow" type="HBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320491]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="FormLabel" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/FormRow" unique_id=1957320492]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "模板"
+
+[node name="FormSpin" type="SpinBox" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/FormRow" unique_id=1957320493]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+max_value = 999.0
+
+[node name="PourRow" type="HBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320494]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="PourLabel" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/PourRow" unique_id=1957320495]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "混凝土"
+
+[node name="PourSpin" type="SpinBox" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/PourRow" unique_id=1957320496]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+max_value = 999.0
+
+[node name="TensionRow" type="HBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320497]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="TensionLabel" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/TensionRow" unique_id=1957320498]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "张拉"
+
+[node name="TensionSpin" type="SpinBox" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/TensionRow" unique_id=1957320499]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+max_value = 999.0
+
+[node name="GroutRow" type="HBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320500]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="GroutLabel" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/GroutRow" unique_id=1957320501]
+custom_minimum_size = Vector2(64, 0)
+layout_mode = 2
+size_flags_horizontal = 3
+text = "压浆"
+
+[node name="GroutSpin" type="SpinBox" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody/GroutRow" unique_id=1957320502]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(56, 0)
+layout_mode = 2
+max_value = 999.0
+
+[node name="CrewSummary" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320483]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "未配置班组（不建模）"
+
+[node name="CrewHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/CrewBody" unique_id=1957320503]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "0 = 不建模该工种；班组全梁场共享。"
+
+[node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=10917866]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
 layout_mode = 2
 autowrap_mode = 3
 text = "右键/中键拖动平移 · 滚轮缩放 · Delete 删除

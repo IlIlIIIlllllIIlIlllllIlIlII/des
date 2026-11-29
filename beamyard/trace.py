@@ -81,6 +81,11 @@ def _resource_meta(cfg: RunConfig) -> dict:
             put(s, lid, ln.zone, "storage")
         for s in ln.truck:
             put(s, lid, ln.zone, "truck")
+    # 全梁场共享班组：不属于任何一条线/区（line/zone 为空）。
+    # 回放/监视器据此知道它是全局资源，而不是某条线漏了归属。
+    for key, cap in cfg.scenario.extra_resources.items():
+        if str(key).startswith("crew_") and int(cap) > 0:
+            put(str(key), "", "", "crew")
     return out
 
 

@@ -26,6 +26,7 @@ const NP_PATH := "res://scenes/workbench/NewProjectDialog.tscn"
 const SETTINGS_PATH := "res://scenes/workbench/SettingsDialog.tscn"
 const CONFIRM_PATH := "res://scenes/workbench/ConfirmDialog.tscn"
 const OPEN_PROJECT_PATH := "res://scenes/workbench/OpenProjectDialog.tscn"
+const LINE_PATH := "res://scenes/workbench/LineDialog.tscn"
 
 var _fails: PackedStringArray = []
 var _holder: Node = null
@@ -45,6 +46,8 @@ func _initialize() -> void:
 			"_max_tokens", "_timeout", "_eff", "_notes"])
 	await _check_wired(_inst(CONFIRM_PATH), "ConfirmDialog", ["_msg"])
 	await _check_wired(_inst(OPEN_PROJECT_PATH), "OpenProjectDialog", ["_list"])
+	await _check_wired(_inst(LINE_PATH), "LineDialog",
+		["_id_edit", "_zone_edit", "_section_opt", "_length_spin", "_mold_opt", "_note"])
 
 	_check_confirm_ask()
 	_check_md_to_bb()
