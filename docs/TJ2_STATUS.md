@@ -297,9 +297,52 @@ python -m beamyard.main run \
 ## 10. 新对话建议的第一件事
 
 1. 读本文 + 计划文件。
-2. 跑 `python -m pytest -q` 和 Godot 循环，确认 303/1skip、全绿。
+2. 跑 `python -m pytest -q` 和 Godot 循环，确认 316/1skip、全绿。
 3. 让用户二选一：
    - **Batch 9 标定**：向用户要真实节拍/台座/胎架/模板/养护位/存梁与架梁节奏；目标把软线从 20.1 拉到 21.25+。
    - **Batch 7 通用导入**：先做 `xlsx_to_grid` + 映射对话框 + profile；TJ2 变内置方案；AI 只建议映射。
 4. 若继续标定，优先看 `results/tj2/final/report.txt` 的「按产线」与资源表里的 `jig_Lxx` / `pallet_Lxx` 等待。
 5. 若做通用导入，先定三种形态（长表 / 矩阵 / 产线排产）的 profile schema，再动 UI。
+
+---
+
+## 11. 移动台座返回：简化模型（第一版已实现，跨线共享/阻挡未做）
+
+按 `docs/PALLET_RETURN.md` 收敛，2026-11-29 落地：
+
+- ✅ 布局开关 `pallet_return_mode = "gantry_parking"`；空 = 旧模型（老布局零变化）；
+- ✅ 停车区**动态按米占**：`resources.parking_<zone>` 存返回线总长；
+  每台车按自己的 `length_m` 占位（混规格不会算错）；没有返回线/长度为 0 硬错；
+- ✅ 空台座不再沿轨回程：`pallet_to_form` 带 `empty_by_gantry`，由龙门吊 0h 搬；
+  不占轨道段、不计走行、不建模与吊梁抢龙门吊；头端 `xfer_head` 在新模式下不生成；
+- ✅ 后端每台台座一个常驻代理：卸梁后回停车区，满了在 `returning` 等位；
+- ✅ 台座载梁在轨移动仍按距离/速度计时；
+- ✅ **台座按同工区 + 同规格共享** `pallet_<zone>_<len>_<sec>`；跨线派工时由
+  龙门吊 0h 搬到目标线，运行时改 `_mover_track`（配置 home track 不改）；
+- ✀ **单轨 first-reachable 阻挡未做**：方案见 `docs/PLAN_PALLET_RETURN.md` §6.1
+  （第一个可达空位、等挡路站）；当前每线一模板/一养护棚，候选组退化为单点；
+- ✀ 返回线拓扑、横移连接、空台座沿轨空驶、返回段阻挡第一版不做。
+
+测试：`godot/tests/test_pallet_return.gd`、`tests/test_pallet_return.py`。
+UI：左栏「台座返回」折叠段 + **工艺配置对话框顶部的台座返回开关**（同一份布局字段）。
+实施切片与遗留见 `docs/PLAN_PALLET_RETURN.md` §6。
+
+**单轨 first-reachable 阻挡**：方案已记录在 `docs/PLAN_PALLET_RETURN.md` §6.1，未实现。
+**TJ2 重新标定**：用户 2026-11-29 明确暂不管。
+
+## 12. 工艺配置可视化流程编辑
+
+方案见 `docs/PLAN_CRAFT_UI.md`。2026-11-29 **切片 A + B MVP 已落地**：
+
+- 项目级 `craft.json`（`CraftPlan` / `CraftFlow` / `CraftStep`），随项目打开/保存；
+- 工艺配置里新增流程区：规格 → 产线，工序默认折叠，可同时展开多条；
+- 一行一道工序，设备/人力写完整占用集合；2a/2b 并行；创建标准流程、复制为新流程、校验；
+- `CraftFlowCompiler` 标准台车流程 → `RouteStep`，与 `_build_pallet_route` 等价性测试通过；
+- 生成器按 assignment 选流程；没有 `craft.json` 的工程输出不变；craft 变更会作废试运行。
+
+已合成一张层级树：规格组 → 产线 → 工序（工序默认折叠，可同时展开多条）。
+规格组改规格与**规格数量**（`DemandPlan.spec_qty`，权威）；产线数量是只读“分配”，
+多线规格数量不足时提示“待分配 N 片”，不自动重分。
+旧的 10 个“工序用时格子”已从 UI 移除，流程行里的三点时长取代。
+欠账：自动搬运/等待的灰色只读行未在 UI 显示；跨线复制的“目标产线”弹层未做；
+固定台座/外模快拆线的编译器未做。

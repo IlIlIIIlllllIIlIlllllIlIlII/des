@@ -12,6 +12,124 @@ const XFER_DEFAULT_COUNT := 1
 ## 产线类型的两个合法值。与后端 `beamyard/config.py:LINE_KINDS` 同口径。
 const LINE_KINDS := ["flexible_ring", "external_mold_quick"]
 
+## 没有任何台座站可量时，停车位的默认台车长度（米）。
+## 正常布局里台座站会带着 `plan_*`（自动尺寸），用不到这个兜底。
+const PALLET_DEFAULT_LENGTH_M := 12.0
+
+
+## 停车区资源键。工区为空（老布局/单区）时用 `default`，避免生成 `parking_` 这种空后缀。
+static func parking_resource_key(zone: String) -> String:
+	return "parking_" + (zone if zone != "" else "default")
+
+
+static func parking_label(zone: String) -> String:
+	return ("%s 停车区" % zone) if zone != "" else "停车区"
+
+
+## 台座池名。新模型 + 线声明了规格 → 同工区同规格共用一个池
+## `pallet_<zone>_<len>_<sec>`；否则仍按线 `pallet_<line>`。
+## 与 `ConfigFallback.line_contexts()` 必须同一口径，否则路线会引用不存在的池。
+static func pallet_pool_key(layout: YardLayout, line_id: String, zone: String,
+		length_m: float, section: String) -> String:
+	if layout != null and layout.uses_gantry_parking() \
+			and length_m > 0.0 and section != "":
+		var l := "%.2f" % length_m
+		while l.ends_with("0"):
+			l = l.substr(0, l.length() - 1)
+		if l.ends_with("."):
+			l = l.substr(0, l.length() - 1)
+		l = l.replace(".", "_")
+		var base := "pallet_%s_%s" % [l, section]
+		return ("pallet_" + zone + "_" + l + "_" + section) if zone != "" else base
+	return "pallet_" + line_id
+
+
+## 前进线上声明的规格（取模板位；与 `ConfigFallback.line_contexts` 同口径）。
+## 不一致时 `mixed=true`，调用方退回"按线池"，不猜。
+static func line_spec_on_rail(stations: Array) -> Dictionary:
+	var lm := 0.0
+	var sec := ""
+	var found := false
+	var mixed := false
+	for s0 in stations:
+		var sd := s0 as StationDef
+		if sd.type != "form":
+			continue
+		var sl := float(sd.params.get("length_m", 0.0))
+		var ss := str(sd.params.get("section", "")).strip_edges()
+		if sl <= 0.0 and ss == "":
+			continue
+		if not found:
+			found = true
+			lm = sl
+			sec = ss
+		elif not is_equal_approx(sl, lm) or ss != sec:
+			mixed = true
+	return {"length_m": lm, "section": sec, "mixed": mixed}
+
+
+static func _rail_len_m(layout: YardLayout, rd: Dictionary) -> float:
+	var ends: Array = rd.get("ends", [])
+	if ends.size() != 2:
+		return 0.0
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	return a.distance_to(b) * layout.scale_m_per_px
+
+
+## 单个台座站沿轨方向的实际长度（米）。停车位按**每台车自己的长度**动态占，
+## 所以这个值要写到 mover 定义里（`length_m`），不能用一个平均值代替。
+## 与 `_apply_auto_size` 同口径：沿轨方向取 plan_w（横轨）或 plan_d（竖轨）。
+static func station_along_m(layout: YardLayout, sd: StationDef) -> float:
+	var along := maxf(sd.plan_w_m, sd.plan_d_m)
+	if sd.rail != "":
+		var rd := _rail_by_id(layout, sd.rail)
+		var ends: Array = rd.get("ends", [])
+		if ends.size() == 2:
+			var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+			var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+			along = sd.plan_w_m if absf(b.x - a.x) >= absf(b.y - a.y) else sd.plan_d_m
+	# 站上显式写了梁长（自动尺寸没跑到时）就取它：台车长度至少跟梁一样长。
+	var declared := float(sd.params.get("length_m", 0.0))
+	if declared > along:
+		along = declared
+	return along if along > 1e-9 else PALLET_DEFAULT_LENGTH_M
+
+
+## 本工区台座长度的参考值（最大值）。**只给 UI 提示用，不用于算容量** ——
+## 容量是运行时按每台车实际长度动态占的。
+static func pallet_length_m(layout: YardLayout, zone: String = "") -> float:
+	var global_max := 0.0
+	var zone_max := 0.0
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "pallet":
+			continue
+		var along := station_along_m(layout, sd)
+		global_max = maxf(global_max, along)
+		if zone == "" or station_zone(layout, sd) == zone:
+			zone_max = maxf(zone_max, along)
+	var lm := zone_max if zone_max > 1e-9 else global_max
+	return lm if lm > 1e-9 else PALLET_DEFAULT_LENGTH_M
+
+
+## 每个工区返回线的**总长度（米）**：{zone: 米}。
+## 停车区是动态的：每台车按自己的 `length_m` 占这段空间，
+## 不再预先除出一个"能停几台"的固定数（混规格时那个数没有唯一答案）。
+static func parking_space_m(layout: YardLayout) -> Dictionary:
+	var out := {}
+	if layout == null:
+		return out
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet" or str(rd.get("role", "")) != "return":
+			continue
+		var z := str(rd.get("zone", ""))
+		out[z] = float(out.get(z, 0.0)) + _rail_len_m(layout, rd)
+	return out
+
+
+
 
 ## 站点所属工区：挂轨站**从轨道继承**；自由站才用 `StationDef.zone` 自己的值。
 ## 两处都写且冲突由 `zone_errors()` 报出来。
@@ -128,11 +246,14 @@ static func sync_movers(layout: YardLayout) -> void:
 		var tid := "pallet_loop" if kind == "pallet" else "gantry_ring"
 		var order: Array = layout.track_order(tid)
 		var speed := float(sd.params.get("speed_mps", 1.0 if kind == "pallet" else 0.5))
-		mv.append({
+		var entry := {
 			"id": sd.id, "kind": kind, "track": tid,
 			"start": str(order[0]) if not order.is_empty() else sd.id,
 			"speed_mps": speed,
-		})
+		}
+		if kind == "pallet" and layout.uses_gantry_parking():
+			entry["length_m"] = station_along_m(layout, sd)
+		mv.append(entry)
 	layout.movers = mv
 	# 移动体池：所有 pallet 类 mover 归入池 "pallet"（龙门吊不池化）
 	var pool: Array = []
@@ -283,11 +404,14 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 			if sd.type != "pallet" and sd.type != "mover":
 				continue
 			var km := "pallet" if sd.type == "pallet" else "gantry"
-			layout.movers.append({
+			var mentry := {
 				"id": sd.id, "kind": km, "track": rid + "_loop", "start": first,
 				"speed_mps": float(sd.params.get("speed_mps", 1.0 if km == "pallet" else 0.5)),
 				"line_id": line_id, "zone": rzone,
-			})
+			}
+			if km == "pallet" and layout.uses_gantry_parking():
+				mentry["length_m"] = station_along_m(layout, sd)
+			layout.movers.append(mentry)
 			if km == "pallet":
 				if line_id != "":
 					if not line_pallets.has(line_id):
@@ -559,6 +683,13 @@ static func _build_raceway(layout: YardLayout) -> void:
 		var sts := _rail_stations_by_offset(layout, rid)
 		if sts.size() < 2:
 			continue   # 一条线上只有 0~1 个站，环没意义（后端要求 ≥2 个位置）
+		# 新模型 + 线声明规格：同工区同规格的台座归一个池（跨线共享），
+		# 空台座由龙门吊 0h 搬到目标线，运行时再重定位台座所在轨道。
+		var spec := line_spec_on_rail(sts)
+		var pool_key := "pallet_" + line_id
+		if line_id != "" and not bool(spec["mixed"]):
+			pool_key = pallet_pool_key(layout, line_id, zone,
+				float(spec["length_m"]), str(spec["section"]))
 		var positions: Array = []
 		for s in sts:
 			positions.append((s as StationDef).id)
@@ -586,21 +717,24 @@ static func _build_raceway(layout: YardLayout) -> void:
 			# 停靠点取**它自己所在的节点**（它本来就在环上），不要都塞到环的第一个节点 ——
 			# 否则多台台座会叠在同一个位置（回放里只看得见一台）
 			var st := sd.id if positions.has(sd.id) else start
-			layout.movers.append({
+			var pentry := {
 				"id": sd.id, "kind": "pallet", "track": ring_id, "start": st,
 				"speed_mps": float(sd.params.get("speed_mps", 1.0)),
 				"line_id": line_id, "zone": zone,
-			})
+			}
+			if layout.uses_gantry_parking():
+				pentry["length_m"] = station_along_m(layout, sd)
+			layout.movers.append(pentry)
 			if line_id != "":
-				if not line_pallets.has(line_id):
-					line_pallets[line_id] = []
-				(line_pallets[line_id] as Array).append(sd.id)
+				if not line_pallets.has(pool_key):
+					line_pallets[pool_key] = []
+				(line_pallets[pool_key] as Array).append(sd.id)
 			else:
 				global_pallets.append(sd.id)
 	_build_non_pallet_rings(layout)  # 最后：龙门吊轨（此时前进/返回线站点坐标已落实，投影准确）
-	# 台座池：有 line_id 就按线切（**互不重叠**）；旧布局没有 line_id → 仍用一个全局 pallet 池。
-	for lid in line_pallets:
-		layout.mover_pools["pallet_" + str(lid)] = line_pallets[lid]
+	# 台座池：有 line_id 就按线/规格切（**互不重叠**）；旧布局没有 line_id → 仍用一个全局 pallet 池。
+	for pk in line_pallets:
+		layout.mover_pools[str(pk)] = line_pallets[pk]
 	if line_pallets.is_empty() and not global_pallets.is_empty():
 		layout.mover_pools["pallet"] = global_pallets
 

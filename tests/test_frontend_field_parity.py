@@ -104,6 +104,8 @@ def backend_move_keys() -> set[str]:
         "from_bound": ({"mover": "g1", "to": "a", "from_bound": True}, "bool"),
         "bind": ({"mover": "g1", "to": "a", "bind": True}, "bool"),
         "occupy": ({"mover": "g1", "to": ["a"], "occupy": True}, "bool（to 须为数组）"),
+        "empty_by_gantry": ({"mover": "g1", "to": "a", "empty_by_gantry": True},
+                            "bool（空台座 0h 龙门吊搬运）"),
     }
     accepted = {"mover", "to", "to_bound"}
     for key, (move, _shape) in probes.items():

@@ -51,7 +51,8 @@ func _initialize() -> void:
 		["_id_edit", "_zone_edit", "_section_opt", "_length_spin", "_mold_opt", "_note"])
 	await _check_wired(_inst(CRAFT_PATH), "CraftDialog",
 		["_spec_box", "_add_spec", "_import_btn", "_import_note", "_total", "_cell_label",
-			"_low", "_mode", "_high", "_vary", "_reset"])
+			"_low", "_mode", "_high", "_vary", "_reset",
+			"_return_mode_chk", "_return_info", "_flow_box", "_flow_status"])
 
 	_check_confirm_ask()
 	_check_md_to_bb()

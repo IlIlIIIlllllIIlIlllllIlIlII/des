@@ -123,7 +123,8 @@ class StepDef:
                 raise ValueError(
                     f"StepDef['{self.name}']: move 步不允许带 process_time/acquire/"
                     f"hold/release/release_at/wait_until/parallel/wait_free（纯移动步）")
-            allowed = {"mover", "to", "to_bound", "from", "from_bound", "bind", "occupy"}
+            allowed = {"mover", "to", "to_bound", "from", "from_bound", "bind",
+                       "occupy", "empty_by_gantry"}
             unknown = set(self.move) - allowed
             if "mover" not in self.move or unknown:
                 raise ValueError(
@@ -183,7 +184,7 @@ class StepDef:
                     raise ValueError(
                         f"StepDef['{self.name}'].move 的 to 必须是位置名或位置名数组，"
                         f"实际 {to_spec!r}")
-            for flag in ("bind", "occupy", "from_bound"):
+            for flag in ("bind", "occupy", "from_bound", "empty_by_gantry"):
                 if flag in self.move and not isinstance(self.move[flag], bool):
                     raise ValueError(
                         f"StepDef['{self.name}'].move 的 {flag} 必须是 true/false，"
@@ -259,6 +260,9 @@ class MoverDef:
     track: str
     start: str  # 初始位置，必须在 track.positions 内
     speed: float  # 米/秒，>0
+    # 台车沿轨长度（米）。只有停车区动态占位要用；龙门吊/老配置 = 0。
+    # 生成器从布局台座站的 `plan_w_m`/`plan_d_m` 写入；**不写就不落键**，老 TOML 不变。
+    length_m: float = 0.0
 
 
 # --------------------------------------------------------------------------
@@ -434,10 +438,13 @@ class ScenarioParams:
             "gantry": self.gantry_cranes,
             "storage": self.storage_capacity,
         })
-        # 其余自定义资源（可覆盖内置数量；同名键保持原位置）
+        # 其余自定义资源（可覆盖内置数量；同名键保持原位置）。
+        # `parking_*` 例外：它的值是**米**不是"个数"，由引擎用 simpy.Container
+        # 动态占位，不进普通资源容量表（否则会被当成 cap-N 的 Resource 统计）。
         for k, v in self.extra_resources.items():
-            if not str(k).startswith("form_"):
-                caps[str(k)] = v
+            if str(k).startswith("form_") or str(k).startswith("parking_"):
+                continue
+            caps[str(k)] = v
         return {k: v for k, v in caps.items()}
 
 
@@ -586,6 +593,14 @@ class RunConfig:
             caps.setdefault(name, 1)
             for a, b, _l in self.track_forward_edges(mv.track):
                 caps.setdefault(self.segment_key(mv.track, a, b), 1)
+        # 空台座可被搬到别的线（`empty_by_gantry`）：目标线的轨道段也必须注册，
+        # 否则共享池里那台台座搬到一条"本线没有台座"的轨时，段资源会 KeyError。
+        # 只在新模型配置里发生；老配置没有这个键，资源表逐字节不变。
+        if any(st.move.get("empty_by_gantry")
+               for route in self.routes.values() for st in route):
+            for tname in self.tracks:
+                for a, b, _l in self.track_forward_edges(tname):
+                    caps.setdefault(self.segment_key(tname, a, b), 1)
         # 移动体池：容量 = 成员数（move 引用池名时先在此排队/派工）
         for pname, members in self.mover_pools.items():
             caps[pname] = len(members)
@@ -811,7 +826,8 @@ def _parse_movers(raw: dict) -> dict:
     if not raw.get("movers"):
         return {}
     return {name: MoverDef(track=md["track"], start=md["start"],
-                           speed=float(md["speed"]))
+                           speed=float(md["speed"]),
+                           length_m=float(md.get("length_m", 0.0)))
             for name, md in raw["movers"].items()}
 
 
@@ -1156,7 +1172,8 @@ def _build_routes_lines(routes) -> list[str]:
 
 
 def _move_body(move: dict) -> str:
-    """move 行内表的正文：mover, from?, to|to_bound, from_bound?, bind?, occupy?（键序固定）。"""
+    """move 行内表的正文：mover, from?, to|to_bound, from_bound?, bind?, occupy?,
+    empty_by_gantry?（键序固定）。"""
     parts = [f"mover = {move['mover']!r}"]
     if "from" in move:
         parts.append(f"from = {move['from']!r}")
@@ -1170,6 +1187,8 @@ def _move_body(move: dict) -> str:
         parts.append("bind = true")
     if move.get("occupy"):
         parts.append("occupy = true")
+    if move.get("empty_by_gantry"):
+        parts.append("empty_by_gantry = true")
     return ", ".join(parts)
 
 
@@ -1292,7 +1311,10 @@ def _build_movers_lines(movers) -> list[str]:
     L = ["", "# ---- 轨道移动体（龙门吊/轨道小车等）----"]
     for name, md in movers.items():
         L += [f"[movers.{name}]", f"track = {md.track!r}",
-              f"start = {md.start!r}", f"speed = {md.speed}   # 米/秒", ""]
+              f"start = {md.start!r}", f"speed = {md.speed}   # 米/秒"]
+        if float(getattr(md, "length_m", 0.0)) > 0.0:
+            L.append(f"length_m = {float(md.length_m)}   # 台车沿轨长度（停车区动态占位）")
+        L.append("")
     return L
 
 

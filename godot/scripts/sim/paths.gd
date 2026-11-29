@@ -29,6 +29,8 @@ const LAYOUT_FILE := "layout.json"
 const GENERATED_LAYOUT_FILE := "generated_layout.json"
 ## 项目的制梁计划（需求）。**编辑态存 JSON**，理由见 `demand_file()`。
 const DEMAND_FILE := "demand.json"
+## 项目的工艺流程库（可视化流程编辑的编辑态）。没有 = 旧行为。
+const CRAFT_FILE := "craft.json"
 
 
 static func repo_root() -> String:
@@ -84,6 +86,12 @@ static func project_file(dir: String) -> String:
 ##   · **`demand.toml` 是生成物** —— 前端只写不读（跟 `scenario.toml` / `process.toml` 一样）。
 static func demand_file(project: String) -> String:
 	return project.path_join(DEMAND_FILE)
+
+
+## 工艺流程库落在项目这一层（与 demand.json 同级）。
+## 没有这个文件 = 项目还没用新流程编辑器，生成继续走 AI / 兜底。
+static func craft_file(project: String) -> String:
+	return project.path_join(CRAFT_FILE)
 
 
 ## **"这里是不是项目的地盘" —— 全仓库唯一一处判据。**

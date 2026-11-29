@@ -222,6 +222,40 @@ layout_mode = 2
 autowrap_mode = 3
 text = "多线争用同一资源时按请求先后排队；优先级、按线预留、轮转后续开放。"
 
+[node name="ReturnToggle" type="Button" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320510]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+text = "▸  台座返回 · 旧模型"
+alignment = 0
+
+[node name="ReturnBody" type="VBoxContainer" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=1957320511]
+unique_name_in_owner = true
+visible = false
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="ReturnOn" type="CheckButton" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+text = "龙门吊 + 停车区（空台座 0h 搬回）"
+
+[node name="ReturnSummary" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "旧模型：空台座沿轨道自己回程"
+
+[node name="ReturnHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+autowrap_mode = 3
+text = "停车位 = 返回线长度 ÷ 台车长度（台车之间紧贴），自动算，不手填。
+开启后空台座不再沿轨空驶：由龙门吊 0h 搬回停车区。第一版不建模它与吊梁抢龙门吊。"
+
 [node name="PaletteHint" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox" unique_id=10917866]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(140, 0)

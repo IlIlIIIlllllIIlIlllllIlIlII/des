@@ -188,9 +188,14 @@ class SimulationEngine:
         self.rng = rng if rng is not None else random.Random(self.cfg.scenario.seed)
         # 移动体初始位置与走行统计（run_replication 每复现会重新重置）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
+        # 运行时轨道：同规格台座可以被派到别的线（空台座由龙门吊 0h 搬到目标线），
+        # 所以"这台车现在在哪条轨"必须可与配置里的 home track 不同。
+        self._mover_track = {m: mv.track for m, mv in self.cfg.movers.items()}
         self._mover_stats = {}
         # 荷载表：引擎里唯一一份"被搬的东西"的状态（每复现重建，见 run_replication）
         self._loads: dict[str, Load] = {}
+        # 台座停车区：{台座: 停车区资源键}；空 = 旧模型（不建模停车）
+        self._pallet_parking: dict[str, str] = {}
         self._validate()
         # 排队策略只在这里选一次；FCFS 是默认，EDD 保留既有行为。
         self._policy = make_policy(cfg.scenario.dispatch)
@@ -218,6 +223,7 @@ class SimulationEngine:
         self._seq = {it.beam_id: i for i, it in enumerate(self.cfg.demand)}  # 需求序，打破平局
         self._validate_load_marks()
         self._validate_moves()
+        self._validate_parking()
 
         if s.completion_event not in ("storage", "ship"):
             raise ModelConfigError(f"completion_event={s.completion_event!r}，应为 storage|ship")
@@ -293,6 +299,13 @@ class SimulationEngine:
         """校验 move 步引用与轨道/移动体定义的一致性（主路线与并行子路线统一）。"""
         base_keys = set(self._caps_base)
         scan = [(label, st) for label, st in self._iter_steps() if st.move]
+        # 带 `empty_by_gantry` 的池：空台座可以被搬到别的线，运行时重定位轨道。
+        # 对这些池，不再要求"每台成员的 home track 上都有候选位"。
+        relocatable_pools = {
+            str(st.move.get("mover"))
+            for _label, st in scan
+            if st.move.get("empty_by_gantry") and str(st.move.get("mover")) in self.cfg.mover_pools
+        }
 
         for label, st in scan:
             mv_name = st.move["mover"]
@@ -337,7 +350,8 @@ class SimulationEngine:
                         raise ModelConfigError(
                             f"{label}: 移动体池 {mv_name} 引用了未定义移动体 {member!r}；"
                             f"已定义 {sorted(self.cfg.movers)}")
-                    self._check_mover_move(label, member, to_list, pickup)
+                    self._check_mover_move(label, member, to_list, pickup,
+                                           relocatable=mv_name in relocatable_pools)
                 continue
             if mv_name not in self.cfg.movers:
                 raise ModelConfigError(
@@ -347,9 +361,89 @@ class SimulationEngine:
                     f"{label}: 移动体名 {mv_name!r} 与普通资源键冲突，请改名")
             self._check_mover_move(label, mv_name, to_list, pickup)
 
+    @staticmethod
+    def _parking_key_for_zone(zone: str) -> str:
+        """与 `godot/scripts/util/generator_util.gd` 的 `parking_resource_key` 同口径。"""
+        return "parking_" + (zone or "default")
+
+    def _validate_parking(self) -> None:
+        """停车区：容量正、每台台座都能找到自己的停车区。
+
+        停车区由**布局的返回线长度**推出来（见 `GeneratorUtil.parking_capacities`），
+        配置里只以 `resources.parking_<zone>` 的形式出现。这里不重算容量，
+        只保证"算出来的东西能用"：
+          · 容量必须 > 0（0 会让台座永远等不到位，watchdog 之前一直空转）；
+          · 池里的每台台座都必须映射到一个具体停车区（多工区时不能猜）。
+        没有 `parking_*` 资源 = 旧模型，全部跳过。
+        """
+        s = self.cfg.scenario
+        keys = sorted(str(k) for k in s.extra_resources
+                      if str(k).startswith("parking_"))
+        if not keys:
+            self._pallet_parking = {}
+            self._pallet_len = {}
+            return
+        errs: list[str] = []
+        for k in keys:
+            cap = float(s.extra_resources.get(k, 0))
+            if cap <= 0:
+                errs.append(f"停车区 {k!r} 的返回线长度为 {cap:g} m，必须 > 0")
+        mapped: dict[str, str] = {}
+        for lid, ln in self.cfg.lines.items():
+            pname = ln.pallet_pool
+            if not pname:
+                continue
+            key = self._parking_key_for_zone(ln.zone)
+            if key not in keys:
+                if len(keys) == 1:
+                    key = keys[0]
+                else:
+                    errs.append(
+                        f"产线 {lid}: 台座池 {pname!r} 找不到停车区 {key!r}"
+                        f"（已定义 {keys}）")
+                    continue
+            for m in self.cfg.mover_pools.get(pname, ()):
+                mapped[str(m)] = key
+        # 没有挂到产线上的老式台座池：只有一个停车区时才允许兜底，多个就让用户说清楚。
+        for pname, members in self.cfg.mover_pools.items():
+            if not (str(pname) == "pallet" or str(pname).startswith("pallet_")):
+                continue
+            for m in members:
+                if str(m) in mapped:
+                    continue
+                if len(keys) == 1:
+                    mapped[str(m)] = keys[0]
+                else:
+                    errs.append(
+                        f"台座池 {pname!r} 的台座 {m!r} 找不到停车区："
+                        f"本配置有多个停车区 {keys}，请给台座池指定所属产线/工区")
+        # 动态占位要每台车自己的长度：缺了就没法算它占多少米。
+        pallet_len: dict[str, float] = {}
+        for p, key in mapped.items():
+            mv = self.cfg.movers.get(p)
+            lm = float(getattr(mv, "length_m", 0.0)) if mv is not None else 0.0
+            if lm <= 0.0:
+                errs.append(f"台座 {p!r} 缺 length_m（台车沿轨长度）：停车区按实际长度"
+                            f"动态占位，不能用一个平均长度代替")
+                continue
+            cap = float(s.extra_resources.get(key, 0.0))
+            if lm > cap + 1e-9:
+                errs.append(f"台座 {p!r} 长 {lm:g} m，超过停车区 {key!r} 的 "
+                            f"{cap:g} m，永远停不进去")
+                continue
+            pallet_len[p] = lm
+        if errs:
+            raise ModelConfigError("停车区配置错误：\n- " + "\n- ".join(errs))
+        self._pallet_parking = mapped
+        self._pallet_len = pallet_len
+
     # ------------------------------------------------------------------
     # 荷载：位置解析 + 两个写入口
     # ------------------------------------------------------------------
+    def _track_of(self, mover: str) -> str:
+        """移动体此刻所在的轨道（运行时可能被重定位到别的线）。"""
+        return self._mover_track.get(mover, self.cfg.movers[mover].track)
+
     def load_place(self, load_id: str) -> Optional[str]:
         """荷载此刻在哪 —— **裸查表**，不做轨道闸门。
 
@@ -380,12 +474,13 @@ class SimulationEngine:
         node = self.load_place(load_id)
         if node is None:
             return None
-        pos = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        track = self._track_of(mv_name)
+        pos = self.cfg.tracks[track].positions
         if node not in pos:
             load = self._loads[load_id]
             raise ModelConfigError(
                 f"{load_id}: 取件点解析到 {node!r}（载体 {load.carrier or '无'}），"
-                f"不在移动体 {mv_name} 的轨道 {self.cfg.movers[mv_name].track} 上 "
+                f"不在移动体 {mv_name} 的轨道 {track} 上 "
                 f"{list(pos)} —— 荷载在移动体到不了的地方（配置/拓扑有错）")
         return node
 
@@ -458,7 +553,7 @@ class SimulationEngine:
         （多线各自成环 → 各回各线的起点）；都没有就退回第一个。"""
         if isinstance(frm, str):
             return frm
-        tr = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        tr = self.cfg.tracks[self._track_of(mv_name)].positions
         for t in frm:
             if str(t) in tr:
                 return str(t)
@@ -469,7 +564,7 @@ class SimulationEngine:
         return sum(l for _a, _b, l in self._route_edges(mover, to))
 
     def _check_mover_move(self, label: str, mv_name: str, to_list: list,
-                          pickup: Optional[object]) -> None:
+                          pickup: Optional[object], relocatable: bool = False) -> None:
         """单个移动体的 move 步一致性校验（普通移动体与池成员共用）。
 
         to_list / pickup_list = 目标位 / 取件点候选（单个时是长度 1 的列表）。
@@ -496,23 +591,33 @@ class SimulationEngine:
         # to_list 为空 = 这一步写的是 `to_bound`，目标运行时才知道，静态无候选可查：
         # 由 `_exec_move` 解出目标后照同样的口径兜底报错。
         on_track = [t for t in to_list if t in positions]
-        if to_list and not on_track:
-            if len(to_list) == 1:
+        if relocatable:
+            # 可重定位池：成员先被 0h 搬到本片梁那条轨，静态只查"候选位真的存在"。
+            all_nodes = {n for td in self.cfg.tracks.values() for n in td.positions}
+            if to_list and not any(str(t) in all_nodes for t in to_list):
                 raise ModelConfigError(
-                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to_list[0]!r}；"
-                    f"位置：{list(positions)}")
-            raise ModelConfigError(
-                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 to 的任何一个候选位 "
-                f"{to_list}；位置：{list(positions)}")
-        for p in pickup_list:
-            if p not in positions and len(pickup_list) == 1:
+                    f"{label}: 移动体池 {mv_name} 的 to 候选位都不在任何轨道上：{to_list}")
+            if pickup_list and not any(str(p) in all_nodes for p in pickup_list):
                 raise ModelConfigError(
-                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {p!r}；"
-                    f"位置：{list(positions)}")
-        if pickup_list and not any(p in positions for p in pickup_list):
-            raise ModelConfigError(
-                f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 from 的任何一个候选位 "
-                f"{pickup_list}；位置：{list(positions)}")
+                    f"{label}: 移动体池 {mv_name} 的 from 候选位都不在任何轨道上：{pickup_list}")
+        else:
+            if to_list and not on_track:
+                if len(to_list) == 1:
+                    raise ModelConfigError(
+                        f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无位置 {to_list[0]!r}；"
+                        f"位置：{list(positions)}")
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 to 的任何一个候选位 "
+                    f"{to_list}；位置：{list(positions)}")
+            for p in pickup_list:
+                if p not in positions and len(pickup_list) == 1:
+                    raise ModelConfigError(
+                        f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 无取件点 {p!r}；"
+                        f"位置：{list(positions)}")
+            if pickup_list and not any(p in positions for p in pickup_list):
+                raise ModelConfigError(
+                    f"{label}: 移动体 {mv_name} 的轨道 {mv.track} 上没有 from 的任何一个候选位 "
+                    f"{pickup_list}；位置：{list(positions)}")
         for a, b, _l in self.cfg.track_forward_edges(mv.track):
             seg = self.cfg.segment_key(mv.track, a, b)
             if seg in self._caps_base:
@@ -583,7 +688,18 @@ class SimulationEngine:
         """
         members = self.cfg.mover_pools.get(mover)
         if members is not None:
-            return max(self._track_worst_move(m) for m in members)
+            # 可重定位的空台座可能被派到任意一条线；用**最长轨道**做上界，宁松勿误判死锁。
+            worst = 0.0
+            for m in members:
+                mv = self.cfg.movers[m]
+                if m in self._pallet_parking:
+                    longest = max(
+                        sum(l for _a, _b, l in self.cfg.track_forward_edges(t))
+                        for t in self.cfg.tracks)
+                    worst = max(worst, longest / (mv.speed * 3600.0))
+                else:
+                    worst = max(worst, self._track_worst_move(m))
+            return worst
         mv = self.cfg.movers[mover]
         total_m = sum(l for _a, _b, l in self.cfg.track_forward_edges(mv.track))
         return total_m / (mv.speed * 3600.0)
@@ -637,11 +753,17 @@ class SimulationEngine:
         env = simpy.Environment()
         # 移动体位置/走行统计：跨梁共享、每复现重置（C4 确定性兼容）
         self._mover_pos = {m: mv.start for m, mv in self.cfg.movers.items()}
+        self._mover_track = {m: mv.track for m, mv in self.cfg.movers.items()}
         self._mover_stats = {}
         # 荷载表：**每复现重建**（与 _mover_pos 同待遇）。此刻全部"未进场"
         # （carrier 与 node 都是 None）—— 但那是"还没开工"，不是"悬空"，
         # 两者由"有没有过 attach/detach"区分，见 tests/test_load.py。
         self._loads = {d.beam_id: Load(id=d.beam_id) for d in self.cfg.demand}
+        # 停车区：每复现重建。没有 `_pallet_parking` = 旧模型，下面全是空表。
+        self._pallet_state: dict[str, str] = {}
+        self._pallet_claim_ev: dict[str, object] = {}
+        self._pallet_return_ev: dict[str, object] = {}
+        self._pallet_changed = env.event()
         caps = self._caps
         resources: dict[str, simpy.Resource] = {}
         for key, cap in caps.items():
@@ -661,6 +783,23 @@ class SimulationEngine:
                                   else simpy.Resource(env, cap))
 
         collector = StatsCollector(record_steps=detail)
+        # 停车区是**按米**的动态占位：一个 simpy.Container，容量 = 返回线总长。
+        # 每台车按自己的 `length_m` get 空间；混规格（25m/30m/40m）都能正确共存。
+        parking_space: dict[str, simpy.Container] = {}
+        for key in set(self._pallet_parking.values()):
+            cap_m = float(self.cfg.scenario.extra_resources.get(key, 0.0))
+            parking_space[key] = simpy.Container(env, capacity=cap_m, init=cap_m)
+        # 停车区代理：每台台座一个常驻进程 —— 空闲时才占停车位，被某片梁领走时让位。
+        # 它不改路线、不占工序锁序：停车位与梁的资源配置是两本独立的账。
+        for pname, key in self._pallet_parking.items():
+            if pname not in self.cfg.movers:
+                continue
+            self._pallet_state[pname] = "waiting"
+            self._pallet_claim_ev[pname] = env.event()
+            first = env.event()
+            first.succeed()
+            self._pallet_return_ev[pname] = first
+            env.process(self._pallet_agent(env, pname, key, parking_space[key], collector))
         procs = []
         for item in self.cfg.demand:
             p = env.process(self._beam_flow(env, item, resources, collector))
@@ -738,6 +877,93 @@ class SimulationEngine:
         return self._policy.request(resources[key], item, self._priority_of)
 
     # ------------------------------------------------------------------
+    # 停车区（龙门吊 + 停车场简化模型）
+    # ------------------------------------------------------------------
+    def _pallet_agent(self, env, pallet: str, key: str, space, collector):
+        """一台台座的常驻生命周期：回到场 → 占一段停车空间 → 被梁领走 → 再回场。
+
+        **停车区是按米动态占的**：这台车要多长就占多少米（`MoverDef.length_m`）。
+        剩余长度不够时它就在 `returning` 等（SimPy Container 自己排队），
+        所以混规格的台座也能正确共存，不需要预先算"能停几台"。
+        空台座搬运由龙门吊完成且**不记时长**（`pallet_to_form` 的 `empty_by_gantry`），
+        这里没有走行/吊装时间，只有等空间的真实等待。
+        """
+        amount = self._pallet_len[pallet]
+        while True:
+            # 等"这台台座回到场"（首圈直接放行：开工时台座就在场）。
+            yield self._pallet_return_ev[pallet]
+            self._pallet_return_ev[pallet] = env.event()
+            collector.on_wait_start(key, pallet, "park", env.now)
+            self._pallet_state[pallet] = "returning"
+            yield space.get(amount)      # 占 amount 米；不够就等，动态排队
+            collector.on_wait_served(key, pallet, env.now)
+            self._pallet_state[pallet] = "parked"
+            self._pallet_claim_ev[pallet] = env.event()
+            self._notify_pallet(env)
+            # 等某片梁来领。
+            yield self._pallet_claim_ev[pallet]
+            space.put(amount)            # 让出这段长度
+            self._pallet_state[pallet] = "in_use"
+
+    def _notify_pallet(self, env) -> None:
+        """叫醒等台座的梁；事件用完就换新的，避免"迟到的等待者"永远等旧事件。"""
+        ev = self._pallet_changed
+        if ev is not None and not ev.triggered:
+            ev.succeed()
+        self._pallet_changed = env.event()
+
+    def _pallet_ready(self, mover: str) -> bool:
+        """这台台座此刻能不能被派工。没有停车建模的台座恒为 true（旧模型）。"""
+        if mover not in self._pallet_state:
+            return True
+        return self._pallet_state.get(mover) == "parked"
+
+    def _relocate_empty_pallet(self, mover: str, to_spec) -> None:
+        """把空台座"搬"到目标候选位所在的那条轨（0h，由龙门吊完成）。
+
+        目标位通常是一组模板位；它们全在**本片梁那条前进线**的环上。改的是运行时
+        `_mover_track` + `_mover_pos`，**不动 `cfg.movers[...].track`** —— 配置是静态输入，
+        回放读 trace，不读这份运行时状态。找不到目标轨（配置错）就保持原样，
+        后面的轨道闸门会报出来。
+        """
+        cands = ([str(to_spec)] if isinstance(to_spec, str)
+                 else [str(x) for x in (to_spec or ())])
+        if not cands:
+            return
+        fallback = None
+        for tid, td in self.cfg.tracks.items():
+            hits = [n for n in cands if n in td.positions]
+            if not hits:
+                continue
+            if td.kind == "ring":
+                self._mover_track[mover] = tid
+                self._mover_pos[mover] = hits[0]
+                return
+            if fallback is None:
+                fallback = (tid, hits[0])
+        if fallback is not None:
+            self._mover_track[mover] = fallback[0]
+            self._mover_pos[mover] = fallback[1]
+
+    def _claim_pallet(self, mover: str, env) -> None:
+        """从停车区领走一台台座（车位在代理进程里释放，这里是纯状态切换）。"""
+        if mover not in self._pallet_state:
+            return
+        self._pallet_state[mover] = "claimed"
+        ev = self._pallet_claim_ev.get(mover)
+        if ev is not None and not ev.triggered:
+            ev.succeed()
+
+    def _return_pallet(self, mover: str, env) -> None:
+        """台座卸完梁回场：交给代理进程去抢先停车位。"""
+        if mover not in self._pallet_state:
+            return
+        self._pallet_state[mover] = "returning"
+        ev = self._pallet_return_ev.get(mover)
+        if ev is not None and not ev.triggered:
+            ev.succeed()
+
+    # ------------------------------------------------------------------
     # 单梁进程
     # ------------------------------------------------------------------
     def _beam_flow(self, env, item: BeamItem, resources, collector: StatsCollector):
@@ -779,6 +1005,8 @@ class SimulationEngine:
         for k in sorted(bound):
             resources[k].release(bound.pop(k))
             collector.on_release(k, beam, env.now)
+            if k in self._pallet_state:
+                self._return_pallet(k, env)
 
         ship_time = t_end if route else (produce_time or 0.0)
         if produce_time is None:
@@ -813,6 +1041,9 @@ class SimulationEngine:
                 if (is_moverish and step.release_bound) or (not is_moverish and step.release_slot):
                     resources[k].release(bound.pop(k))
                     collector.on_release(k, beam, env.now)
+                    if is_moverish and step.release_bound:
+                        # 台座卸完梁才回停车区；从这里起它可以被别的梁领走。
+                        self._return_pallet(k, env)
         # 1) release_at="start"：本步获取前先释放
         if step.release_at == "start":
             for k in step.release:
@@ -925,7 +1156,7 @@ class SimulationEngine:
           走到端点为止（没有闭环边）。龙门吊轨就是这种。
         """
         mv = self.cfg.movers[mover]
-        td = self.cfg.tracks[mv.track]
+        td = self.cfg.tracks[self._track_of(mover)]
         positions = td.positions
         cur = self._mover_pos[mover]
         i, j = positions.index(cur), positions.index(to)
@@ -952,7 +1183,7 @@ class SimulationEngine:
         （多线各自成环时，"只在本环上挑"这一条就挡住了跨线）。"""
         if isinstance(to_spec, str):
             return [to_spec]
-        var_on_track = self.cfg.tracks[self.cfg.movers[mv_name].track].positions
+        var_on_track = self.cfg.tracks[self._track_of(mv_name)].positions
         return [str(t) for t in to_spec if str(t) in var_on_track] \
             or [str(t) for t in to_spec]
 
@@ -1064,54 +1295,78 @@ class SimulationEngine:
         #     池要现派车时目标位依赖抽到的那台车，只能等派完车、出发前再占（见 ②）。
         occ_rq = None
         to = ""
+        claimed_transient = False
 
         if mv_name is None and pool is not None:
-            # 池派工：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车
+            # 池派工：先占池容量槽排队（fcfs/edd 派工作用于池上），再挑一台空闲台车。
+            # 停车区模式下"空闲"还不够 —— 台座必须**已经停在停车位**才可被领用；
+            # 全在回场路上/等车位时，这里等一个"停车区变了"的事件，而不是死等某台车。
             collector.on_wait_start(pool_name, beam, step.name, env.now)
             req_pool = self._req(resources, pool_name, item)
             yield req_pool
             collector.on_acquire(pool_name, beam, env.now)
             pickup0 = step.move.get("from")
-            if pickup0 is None:
-                # 无取件点：任取第一台空闲车
-                for member in pool:
-                    if resources[member].count == 0:
-                        mv_name = member
-                        break
-            else:
-                # 有取件点：选空驶回位最短者；平局则选累计走行最少者（均衡负载）
-                best_dist = float("inf")
-                best_member: Optional[str] = None
-                for member in pool:
-                    if resources[member].count != 0:
-                        continue
-                    # 每台车按**自己轨道上**的取件点算空驶（多线各自成环时才有意义）
-                    dist = self._deadhead_len(member, self._pickup_node(member, pickup0))
-                    if best_member is None or dist < best_dist - 1e-9:
-                        best_dist = dist
-                        best_member = member
-                    elif abs(dist - best_dist) < 1e-9:
-                        cnt_cur = self._mover_stats.get(member, [0, 0, 0])[0]
-                        cnt_best = self._mover_stats.get(best_member, [0, 0, 0])[0]
-                        if cnt_cur < cnt_best:
+            while mv_name is None:
+                if pickup0 is None:
+                    # 无取件点：任取第一台空闲车
+                    for member in pool:
+                        if resources[member].count == 0 and self._pallet_ready(member):
+                            mv_name = member
+                            break
+                else:
+                    # 有取件点：选空驶回位最短者；平局则选累计走行最少者（均衡负载）
+                    best_dist = float("inf")
+                    best_member: Optional[str] = None
+                    pickup_nodes = ([pickup0] if isinstance(pickup0, str)
+                                    else [str(x) for x in pickup0])
+                    for member in pool:
+                        if resources[member].count != 0 or not self._pallet_ready(member):
+                            continue
+                        # 该车的运行时轨道上至少有一个取件点，否则算不了空驶
+                        mpos = self.cfg.tracks[self._track_of(member)].positions
+                        if not any(p in mpos for p in pickup_nodes):
+                            continue
+                        # 每台车按**自己轨道上**的取件点算空驶（多线各自成环时才有意义）
+                        dist = self._deadhead_len(member, self._pickup_node(member, pickup0))
+                        if best_member is None or dist < best_dist - 1e-9:
+                            best_dist = dist
                             best_member = member
-                mv_name = best_member
-            if mv_name is None:
-                raise ModelConfigError(
-                    f"移动体池 {pool_name} 无空闲台车（池容量与成员数不一致）")
+                        elif abs(dist - best_dist) < 1e-9:
+                            cnt_cur = self._mover_stats.get(member, [0, 0, 0])[0]
+                            cnt_best = self._mover_stats.get(best_member, [0, 0, 0])[0]
+                            if cnt_cur < cnt_best:
+                                best_member = member
+                    mv_name = best_member
+                if mv_name is not None:
+                    break
+                # 有停车建模的池：等"某台台座停进了停车区/被领走"；没有就维持旧错误。
+                if not any(m in self._pallet_state for m in pool):
+                    raise ModelConfigError(
+                        f"移动体池 {pool_name} 无空闲台车（池容量与成员数不一致）")
+                yield self._pallet_changed
+            # 领走：占用停车位的那台台座让出车位，进入"在用"。
+            # 不 bind 的临时行程到站就还车（见本函数末尾）。
+            self._claim_pallet(str(mv_name), env)
+            if not want_bind:
+                claimed_transient = True
         elif mv_name is None:
             mv_name = pool_name
+
+        # 同规格台座跨线：空台座由龙门吊 0h 搬到**本片梁那条线**的模板位。
+        # 运行时把它的轨道也改过去；否则 `_pick_candidates` 会拿旧线的站去过滤。
+        if want_bind and bool(step.move.get("empty_by_gantry")):
+            self._relocate_empty_pallet(str(mv_name), to_spec)
 
         # ⓐ' 运行时轨道闸门：`to_bound` 的目标位**静态查不出来**（要去问那台车此刻在哪），
         #     所以只能在这里兜底 —— 口径与 `_load_pickup` 一致：解出来的节点必须在本移动体
         #     的轨道上，否则是配置/拓扑错误（如台车停在一个龙门吊轨上没有的工位）。
         #     不报的话 `_route_edges` 会抛 `ValueError: 'X' is not in list`，看不出病根。
-        if want_to_bound and to_spec not in \
-                self.cfg.tracks[self.cfg.movers[mv_name].track].positions:
+        track_now = self._track_of(mv_name)
+        if want_to_bound and to_spec not in self.cfg.tracks[track_now].positions:
             raise ModelConfigError(
                 f"[{beam}] {step.name}: to_bound 解到 {to_spec!r}，"
-                f"不在移动体 {mv_name} 的轨道 {self.cfg.movers[mv_name].track} 上 "
-                f"{list(self.cfg.tracks[self.cfg.movers[mv_name].track].positions)} —— "
+                f"不在移动体 {mv_name} 的轨道 {track_now} 上 "
+                f"{list(self.cfg.tracks[track_now].positions)} —— "
                 f"绑定的那台车停在移动体到不了的地方（配置/拓扑有错）")
 
         # ⓐ'' 移动体定了（单点名 / 非池 / 池里已绑定给本梁的那台车）→ 目标位可以现在就选。
@@ -1183,10 +1438,18 @@ class SimulationEngine:
         # ③ 逐腿逐边：req 段 → timeout(边长/速度) → release
         mv = self.cfg.movers[mv_name]
         speed_h = mv.speed * 3600.0  # 米/小时
+        # 空台座由龙门吊搬到停车区/模板位：**0 时长、不占轨道段**（用户 2026-11-29 定的简化）。
+        # 只作用于空驶腿；载着梁的腿照旧按距离/速度计时。
+        zero_empty = bool(step.move.get("empty_by_gantry"))
         for leg in legs:
             # 腿名报**裸步名**，"空不空"由 `dh` 这个**字段**说 —— 不再把物理事实编码进
             # 字符串、再让回放 `contains("@")` 解析回来（godot/TODO.md 第 13 条第 2 步）。
             dh = leg.kind == LEG_DEADHEAD
+            if zero_empty and dh:
+                t_leg = env.now
+                self._mover_pos[mv_name] = leg.to
+                collector.on_step(beam, step.name, t_leg, env.now, dh=True)
+                continue
             # 载运腿开头 = **挂钩/上车那一刻**（取件点）。已在车上（如台车从模板位
             # 一路开到养护棚：荷载一直在 p1 上）就不再重复挂。
             ld = self._loads.get(leg.load) if leg.load else None
@@ -1195,7 +1458,7 @@ class SimulationEngine:
             t_leg = env.now
             leg_edges = self._route_edges(mv_name, leg.to)
             for a, b, length_m in leg_edges:
-                ek = self.cfg.segment_key(mv.track, a, b)
+                ek = self.cfg.segment_key(self._track_of(mv_name), a, b)
                 collector.on_wait_start(ek, beam, step.name, env.now, dh=dh)
                 rq = self._req(resources, ek, item)
                 yield rq
@@ -1246,6 +1509,9 @@ class SimulationEngine:
         if req_pool is not None:
             resources[pool_name].release(req_pool)
             collector.on_release(pool_name, beam, env.now)
+        # 没 bind 的临时台座行程：到站就回停车区，不停在站上占着一台"在用"车。
+        if claimed_transient:
+            self._return_pallet(str(mv_name), env)
 
         # ⑤ 到站才算"占用"（互斥早在 ⓐ'/② 就拿到了，这里只是补上"梁真的搬到位了"）：
         #    · 目的工位（存梁位/模板位…）：梁这一刻才放上去

@@ -43,6 +43,7 @@ func _initialize() -> void:
 	await _test_open_add_process()
 	await _test_cancel_and_entry()
 	await _test_line_producibility()
+	await _test_spec_qty_owner()
 	await _test_import_from_layout()
 	await _finish()
 
@@ -55,9 +56,8 @@ func _test_open_add_process() -> void:
 	if _dlg == null:
 		return
 	_eq((_dlg.get("_types") as Array).size(), 1, "载入现有 1 条需求")
-	var cells: Dictionary = _dlg.get("_cells")
-	_ok(cells.has(CraftDialog.DEFAULT_CTX), "该有默认工艺行")
-	_ok(cells.has("D01"), "该有 D01 的工艺行")
+	var rows: Dictionary = _dlg.get("_line_rows")
+	_ok(rows.has("D01"), "层级树该有 D01 的产线行")
 
 	_dlg.call("_on_add_spec")
 	await process_frame
@@ -66,39 +66,36 @@ func _test_open_add_process() -> void:
 	if types.size() != 2:
 		return
 	var nt := types[1] as BeamTypeDef
-	var row := _dlg.get("_spec_box").get_child(2) as HBoxContainer
-	_ok(row != null, "新规格该有控件行")
-	if row == null:
+	# 规格字段在“规格组头”里；改一次，组内所有线一起改。
+	var gk := str(_dlg.call("_spec_group_key", nt))
+	var head := (_dlg.get("_spec_headers") as Dictionary).get(gk) as HBoxContainer
+	_ok(head != null, "新规格该有规格组头")
+	if head == null:
 		return
-	(row.get_child(0) as OptionButton).selected = 1   # 单T梁
-	(row.get_child(0) as OptionButton).item_selected.emit(1)
-	(row.get_child(1) as SpinBox).value = 30.0
-	(row.get_child(2) as OptionButton).selected = 1   # 边梁
-	(row.get_child(2) as OptionButton).item_selected.emit(1)
-	(row.get_child(3) as SpinBox).value = 42.0
+	(head.get_child(3) as SpinBox).value = 30.0
+	await process_frame
+	var sec := head.get_child(2) as OptionButton
+	sec.selected = 1                                   # 单T梁
+	sec.item_selected.emit(1)
+	await process_frame
+	gk = str(_dlg.call("_spec_group_key", nt))
+	head = (_dlg.get("_spec_headers") as Dictionary).get(gk) as HBoxContainer
+	var mold := head.get_child(4) as OptionButton
+	mold.selected = 1                                  # 边梁
+	mold.item_selected.emit(1)
+	await process_frame
+	gk = str(_dlg.call("_spec_group_key", nt))
+	head = (_dlg.get("_spec_headers") as Dictionary).get(gk) as HBoxContainer
+	var qty := head.get_child(5) as SpinBox
+	_ok(qty != null, "规格组头该有数量框")
+	if qty != null:
+		qty.value = 42.0
 	await process_frame
 	_eq(nt.section, "t", "截面")
 	_eq(float(nt.length_m), 30.0, "梁长")
 	_eq(nt.mold, "edge", "边中")
 	_eq(int(nt.qty), 42, "数量")
 	_eq(nt.line, "", "没有可产产线时不写 line")
-
-	# 新规格的浇筑：关波动 → 只用常规 10
-	_dlg.call("_on_cell_pressed", nt.key, "pour")
-	await process_frame
-	var vary := _dlg.get("_vary") as CheckBox
-	vary.set_pressed_no_signal(false)
-	_dlg.call("_on_vary_toggled", false)
-	(_dlg.get("_mode") as SpinBox).value = 10.0
-	await process_frame
-
-	# 默认行的浇筑：也关波动 → 只用常规 7
-	_dlg.call("_on_cell_pressed", CraftDialog.DEFAULT_CTX, "pour")
-	await process_frame
-	vary.set_pressed_no_signal(false)
-	_dlg.call("_on_vary_toggled", false)
-	(_dlg.get("_mode") as SpinBox).value = 7.0
-	await process_frame
 
 	_dlg.call("_on_confirmed")
 	_dlg.hide()
@@ -121,13 +118,6 @@ func _test_open_add_process() -> void:
 		if rr.beam_type == str(nt.key):
 			row_qty += int(rr.qty)
 	_eq(row_qty, 42, "新增类型该有汇总需求行")
-	_eq(str(_app.current_layout.process_times.get("pour", [])), str([7.0, 7.0, 7.0]),
-		"默认行该写等值三元组")
-	var tt_map: Dictionary = _app.current_layout.type_process_times
-	_ok(tt_map.has(str(nt.key)), "新规格该有自己的工艺覆盖")
-	if tt_map.has(str(nt.key)):
-		_eq(str((tt_map[str(nt.key)] as Dictionary).get("pour", [])),
-			str([10.0, 10.0, 10.0]), "新规格的浇筑覆盖")
 	_ok(FileAccess.file_exists(Paths.demand_file(_app.project_dir)), "demand.json 该落盘")
 
 
@@ -137,8 +127,12 @@ func _test_cancel_and_entry() -> void:
 	_ok(_dlg != null and _dlg.visible, "顶栏「工艺配置」该弹这个对话框")
 	_eq(int(_wb.get("_mode")), WorkbenchMode.M.EDIT, "弹对话框时不该切模式")
 	var before := int((_app.plan.types[0] as BeamTypeDef).qty)
-	var row := _dlg.get("_spec_box").get_child(1) as HBoxContainer
-	(row.get_child(3) as SpinBox).value = 99.0
+	var d01 := (_dlg.get("_types") as Array)[0] as BeamTypeDef
+	var hq := _spec_head_for(d01)
+	var qty := hq.get_child(5) as SpinBox
+	_ok(qty != null, "取消用例：规格数量框该在")
+	if qty != null:
+		qty.value = 99.0
 	_dlg.canceled.emit()
 	_dlg.hide()
 	await process_frame
@@ -185,51 +179,59 @@ func _test_line_producibility() -> void:
 	_eq(d02.zone, "Z1", "自动绑定该把线的工区带上")
 	_eq(d03.line, "L05", "唯一匹配该自动写入 D03.line")
 	_eq(d01.line, "", "多条匹配不自动挑")
-	_ok(_line_lab("D01").text == "L01/L02", "多条匹配该列出 L01/L02，实得「%s」" % _line_lab("D01").text)
+	_ok(_line_lab("D01").text == "未分配", "多条匹配时线号列应写「未分配」")
+	_ok(_line_lab("D01").tooltip_text.contains("L01/L02"),
+		"多条匹配的 tooltip 该列 L01/L02，实得「%s」" % _line_lab("D01").tooltip_text)
 	_ok(_line_lab("D01").get_theme_color("font_color") == UiStyle.WARN, "多条匹配该是黄色")
+	_ok(_line_lab("D02").text == "L03", "唯一匹配该写 L03")
 	_ok(_line_lab("D02").get_theme_color("font_color") == UiStyle.OK, "唯一匹配该是绿色")
 	_ok(_line_lab("D03").text == "L05", "D03 该显示 L05")
-	_ok(_line_lab("D04").text == "未设规格", "没填规格该显示「未设规格」")
+	_ok(_line_lab("D04").text == "未分配", "没填规格时线号列写「未分配」")
+	_ok(_line_lab("D04").tooltip_text.contains("未设规格"), "没填规格的 tooltip 该说明")
 	_ok(_line_lab("D04").get_theme_color("font_color") == UiStyle.MUTED, "未设规格该是灰色")
 	# 老计划：线绑着、规格没填。绑定不能藏，但也不能装成绿。
 	d04.line = "L01"
 	_dlg.call("_refresh_line_cell", d04)
-	_ok(_line_lab("D04").text == "L01 ?", "没规格但已有绑定该显示「L01 ?」，实得「%s」" % _line_lab("D04").text)
+	_ok(_line_lab("D04").text == "L01", "没规格但已有绑定该写 L01")
+	_ok(_line_lab("D04").tooltip_text.contains("?"), "没法校验时 tooltip 该带 ?")
 	_ok(_line_lab("D04").get_theme_color("font_color") == UiStyle.MUTED, "没法校验时该是灰色")
 	d04.line = ""
 	_dlg.call("_refresh_line_cell", d04)
-	_ok(_line_lab("D05").text == "3 条", "三条匹配该显示条数")
+	_ok(_line_lab("D05").text == "未分配", "多条匹配时线号列写「未分配」")
 	_ok(_line_lab("D05").tooltip_text.contains("L04"), "三条匹配的 tooltip 该列全")
-	_ok(_line_lab("D06").text == "无匹配", "无匹配该显式说出来")
+	_ok(_line_lab("D06").text == "未分配", "无匹配时线号列写「未分配」")
+	_ok(_line_lab("D06").tooltip_text.contains("无匹配"), "无匹配该在 tooltip 说清楚")
 	_ok(_line_lab("D06").get_theme_color("font_color") == UiStyle.ERR, "无匹配该是红色")
 
 	# 改截面 → 候选重算，旧绑定若不在候选里就清掉（留着只会在生成时报规格不一致）。
-	var row2 := _dlg.get("_spec_box").get_child(2) as HBoxContainer
-	var sec2 := row2.get_child(0) as OptionButton
-	var len2 := row2.get_child(1) as SpinBox
-	len2.value = 25.0
+	var h2 := _spec_head_for(d02)
+	(h2.get_child(3) as SpinBox).value = 25.0
 	await process_frame
+	var sec2 := h2.get_child(2) as OptionButton
 	sec2.selected = 0                                   # 小箱梁 25m
 	sec2.item_selected.emit(0)
 	await process_frame
 	_eq(d02.line, "", "改成小箱梁 25m 后 L03 不该还绑在 D02 上")
-	_ok(_line_lab("D02").text == "L01/L02", "改后该变多条黄色，实得「%s」" % _line_lab("D02").text)
-	sec2.selected = 1                                   # 单T梁
-	sec2.item_selected.emit(1)
-	await process_frame
-	len2.value = 30.0
+	_ok(_line_lab("D02").tooltip_text.contains("L01/L02"),
+		"改后该变多条黄色，tooltip 实得「%s」" % _line_lab("D02").tooltip_text)
+	_ok(_line_lab("D02").get_theme_color("font_color") == UiStyle.WARN, "改后该是黄色")
+	d02.section = "t"
+	d02.length_m = 30.0
+	_dlg.call("_rebuild")
 	await process_frame
 	_eq(d02.line, "L03", "改回单T 30m 该重新自动绑定 L03")
 
 	# 无匹配时：保留原绑定但标红（❌ 比悄悄清空/悄悄保留都清楚）。
-	var row6 := _dlg.get("_spec_box").get_child(6) as HBoxContainer
-	var len6 := row6.get_child(1) as SpinBox
-	len6.value = 30.0
+	d06.length_m = 30.0
+	_dlg.call("_rebuild")
 	await process_frame
 	_eq(d06.line, "L03", "单T 30m 该匹配 L03")
-	len6.value = 25.0
+	d06.length_m = 25.0
+	_dlg.call("_rebuild")
 	await process_frame
-	_ok(_line_lab("D06").text.ends_with("✗"), "不匹配的旧绑定该带叉，实得「%s」" % _line_lab("D06").text)
+	_ok(_line_lab("D06").text == "L03", "不匹配的旧绑定仍该显示线号")
+	_ok(_line_lab("D06").tooltip_text.contains("✗"),
+		"不匹配的 tooltip 该带叉，实得「%s」" % _line_lab("D06").tooltip_text)
 	_ok(_line_lab("D06").get_theme_color("font_color") == UiStyle.ERR, "不匹配该是红色")
 
 	# 保存：唯一匹配要落到 plan.types 和需求行上（下游按 type.line 建路线）。
@@ -248,6 +250,42 @@ func _test_line_producibility() -> void:
 		if r.beam_type == "D02":
 			row_line = r.line
 	_eq(row_line, "L03", "需求行该跟着 type.line 走")
+
+
+## 数量归属规格：两个产线同规格时，规格数量可改；产线只显示分配，不自动重分。
+func _test_spec_qty_owner() -> void:
+	if _dlg == null:
+		return
+	var layout := _line_layout()
+	var plan := DemandPlan.new()
+	_plan_type(plan, "A01", "box", 25.0, "", 10)
+	_plan_type(plan, "A02", "box", 25.0, "", 10)
+	_dlg.call("open_with", plan, layout)
+	for i in 3:
+		await process_frame
+	var ts: Array = _dlg.get("_types")
+	if ts.size() != 2:
+		_fails.append("规格数量用例：该载入 2 条")
+		return
+	var qk := str(_dlg.call("_spec_qty_key", ts[0] as BeamTypeDef))
+	var head := _spec_head_for(ts[0] as BeamTypeDef)
+	_ok(head != null, "规格数量用例：规格组头该在")
+	if head == null:
+		return
+	var qty := head.get_child(5) as SpinBox
+	_eq(int(qty.value), 20, "规格数量初始值应为两条线之和 20")
+	qty.value = 30
+	await process_frame
+	var map: Dictionary = _dlg.get("_spec_qty_map")
+	_eq(int(map.get(qk, 0)), 30, "规格数量应写 30")
+	_eq(int((ts[0] as BeamTypeDef).qty), 10, "多线时不能自动改第一条的分配")
+	_eq(int((ts[1] as BeamTypeDef).qty), 10, "多线时不能自动改第二条的分配")
+	_ok((_dlg.get("_flow_status") as Label).text.contains("待分配 10"),
+		"状态栏该提示待分配 10，实得「%s」" % (_dlg.get("_flow_status") as Label).text)
+	_dlg.call("_on_confirmed")
+	_dlg.hide()
+	await process_frame
+	_eq(int(_app.plan.spec_qty.get(qk, 0)), 30, "确认后项目计划该记住规格数量")
 
 
 ## 「从布局导入」：按线聚合规格生成梁型；同规格不重复、已有数量不动、没规格的线跳过。
@@ -308,6 +346,11 @@ func _add_line_plain(l: YardLayout, lid: String, x: float) -> void:
 
 func _line_lab(key: String) -> Label:
 	return (_dlg.get("_line_labels") as Dictionary).get(key) as Label
+
+
+func _spec_head_for(t: BeamTypeDef) -> HBoxContainer:
+	var gk := str(_dlg.call("_spec_group_key", t))
+	return (_dlg.get("_spec_headers") as Dictionary).get(gk) as HBoxContainer
 
 
 func _plan_type(plan: DemandPlan, key: String, sec: String, lm: float,

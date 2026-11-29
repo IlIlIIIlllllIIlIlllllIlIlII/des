@@ -31,6 +31,10 @@ var rows: Array[DemandRow] = []
 ## 梁型/生产阶段登记（`[[beam_types]]`）。每段一条：梁型 × 产线 × 时间窗。
 ## 旧项目没有这一段 → 空数组，生成器走旧的"按 beam_type 去重"路径。
 var types: Array = []          # Array[BeamTypeDef]
+## **规格级数量**：`{规格签名: 片数}`。需求归属规格，不归属某条产线；
+## 产线的 `qty` 只是**分配**（可多可少），规格数量是权威。
+## 键 = `"梁长|截面|边中"`（与 `CraftDialog` 同一口径）；空 = 老计划，按产线 qty 求和。
+var spec_qty: Dictionary = {}
 ## 数据来源（Excel 路径/sha256/对账摘要），只用于追溯与界面展示。
 var source: Dictionary = {}
 
@@ -82,6 +86,8 @@ func to_dict() -> Dictionary:
 		for t in types:
 			ts.append((t as BeamTypeDef).to_dict())
 		d["types"] = ts
+	if not spec_qty.is_empty():
+		d["spec_qty"] = spec_qty.duplicate(true)
 	if not source.is_empty():
 		d["source"] = source.duplicate(true)
 	return d
@@ -99,6 +105,10 @@ static func from_dict(d: Dictionary) -> DemandPlan:
 	for t in d.get("types", []):
 		if typeof(t) == TYPE_DICTIONARY:
 			p.types.append(BeamTypeDef.from_dict(t as Dictionary))
+	var sq: Variant = d.get("spec_qty", {})
+	if sq is Dictionary:
+		for k in (sq as Dictionary):
+			p.spec_qty[str(k)] = int((sq as Dictionary)[k])
 	if d.has("source") and typeof(d["source"]) == TYPE_DICTIONARY:
 		p.source = (d["source"] as Dictionary).duplicate(true)
 	return p

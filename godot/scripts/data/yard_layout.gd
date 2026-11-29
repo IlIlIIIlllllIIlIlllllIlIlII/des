@@ -45,6 +45,18 @@ var type_process_times: Dictionary = {}
 ## 全梁场共享班组：{trade: 班组数}。空 = 不建模人员（保持旧行为）。
 ## trade ∈ rebar / form / pour / tension / grout；0 或缺 = 该工种不建模。
 var crews: Dictionary = {}
+## 移动台座返回方式。
+##   ""               = 旧模型：空台座沿轨道自己走回去（默认，老布局逐字节不变）
+##   "gantry_parking" = 空台座统一由龙门吊搬进**停车区**（返回线当停车场，0h）
+## 停车区**不存台数**：只存返回线总长，运行时每台车按自己的 `length_m` 动态占位，
+## 见 `GeneratorUtil.parking_space_m()`。混规格（25/30/40m）不会算错。
+var pallet_return_mode: String = ""
+
+const PALLET_RETURN_MODES := ["", "gantry_parking"]
+
+
+func uses_gantry_parking() -> bool:
+	return pallet_return_mode == "gantry_parking"
 ## 载入老文件时攒下的告警（**给界面看的**，不只是控制台）：
 ## 目前只有一条 —— 旧口径的 `capacity > 1`。`push_warning` 只进 Godot 控制台，
 ## 而"一个站带 6 个容量被按 1 个处理"是**资源少了 6 倍**，必须让用户看见。
@@ -140,6 +152,8 @@ func to_dict() -> Dictionary:
 	# 空 = 不建模；不写空键，老文件输出保持原样。
 	if not crews.is_empty():
 		d["crews"] = crews.duplicate(true)
+	if pallet_return_mode != "":
+		d["pallet_return_mode"] = pallet_return_mode
 	if not process_times.is_empty():
 		d["process_times"] = process_times.duplicate(true)
 	if not type_process_times.is_empty():
@@ -252,6 +266,15 @@ static func from_dict(d: Dictionary) -> YardLayout:
 				"edges": (rd.get("edges", {}) as Dictionary).duplicate(true),
 			})
 	l.process_brief = str(d.get("process_brief", ""))
+	var prm := str(d.get("pallet_return_mode", ""))
+	if prm in PALLET_RETURN_MODES:
+		l.pallet_return_mode = prm
+	elif prm != "":
+		# **不静默落回旧模型**：用户选了自定义值（手改/未来版本）要能看见。
+		l.load_warnings.append(
+			"台座返回方式 pallet_return_mode=%s 认不出（只认 %s），本次按旧模型处理"
+			% [prm, str(PALLET_RETURN_MODES)])
+		push_warning(l.load_warnings[l.load_warnings.size() - 1])
 	var cr: Variant = d.get("crews", {})
 	if cr is Dictionary:
 		for key in (cr as Dictionary):

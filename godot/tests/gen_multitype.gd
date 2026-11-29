@@ -24,7 +24,14 @@ func _init() -> void:
 		printerr("需求里没有 types —— 这不是多梁型计划：" + args[1])
 		quit(3)
 		return
-	var res := ConfigFallback.build_and_save(layout, plan, args[2])
+	var craft: CraftPlan = null
+	if args.size() >= 4:
+		craft = CraftPlan.load_file(args[3])
+		if craft == null:
+			printerr("流程库读取失败：" + args[3])
+			quit(3)
+			return
+	var res := ConfigFallback.build_and_save(layout, plan, args[2], {}, craft)
 	for w in res["warnings"]:
 		print("  ⚠ " + str(w))
 	var errors := res["errors"] as PackedStringArray

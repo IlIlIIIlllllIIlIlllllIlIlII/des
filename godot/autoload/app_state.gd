@@ -42,6 +42,10 @@ var project_name: String = ""
 ## 没有项目时它是一份**空计划**（不是 null）—— 界面据此把那一栏灰掉并说清原因。
 var plan: DemandPlan = DemandPlan.new()
 
+## **当前项目的工艺流程库**（`<项目>/craft.json`）。空 = 旧行为（AI/兜底）。
+## 与 demand 一样属于项目，所有方案共用。
+var craft: CraftPlan = CraftPlan.new()
+
 
 func _ready() -> void:
 	# 输入动作集中注册（避免手工序列化 project.godot [input] 段出错）

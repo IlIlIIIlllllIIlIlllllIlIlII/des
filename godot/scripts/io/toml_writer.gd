@@ -366,6 +366,8 @@ static func _movers_lines(movers: Dictionary) -> Array:
 		L.append("track = %s" % repr_str(md.track))
 		L.append("start = %s" % repr_str(md.start))
 		L.append("speed = %s   # 米/秒" % repr_float(md.speed))
+		if md.length_m > 0.0:
+			L.append("length_m = %s   # 台车沿轨长度（停车区动态占位）" % repr_float(md.length_m))
 		L.append("")
 	return L
 
@@ -402,6 +404,8 @@ static func _move_body(move: Dictionary) -> String:
 		parts.append("bind = true")
 	if _flag(move.get("occupy", false)):
 		parts.append("occupy = true")
+	if _flag(move.get("empty_by_gantry", false)):
+		parts.append("empty_by_gantry = true")
 	return ", ".join(parts)
 
 
@@ -634,10 +638,11 @@ static func validate_route(routes: Array) -> PackedStringArray:
 			elif st.move.has("to") and str(to_spec).is_empty():
 				errs.append("步骤 %s：move 的 to 必须为非空位置名" % st.name)
 			for key in st.move:
-				if key not in ["mover", "to", "to_bound", "from", "from_bound", "bind", "occupy"]:
+				if key not in ["mover", "to", "to_bound", "from", "from_bound", "bind",
+						"occupy", "empty_by_gantry"]:
 					errs.append("步骤 %s：move 含未知键 %s" % [st.name, str(key)])
-			# 四个开关必须是真的 bool —— 写 'yes' 这类字符串后端会报错
-			for flag in ["bind", "occupy", "from_bound", "to_bound"]:
+			# 开关必须是真的 bool —— 写 'yes' 这类字符串后端会报错
+			for flag in ["bind", "occupy", "from_bound", "to_bound", "empty_by_gantry"]:
 				if st.move.has(flag) and not (st.move[flag] is bool):
 					errs.append("步骤 %s：move 的 %s 必须是 true/false" % [st.name, flag])
 			var frm_spec: Variant = st.move.get("from", "")

@@ -100,6 +100,8 @@ var layout: YardLayout = null
 ##（工作台在 `_ensure_session()` 里塞的）。生成 `demand.toml` 用它，
 ## **不再从 `layout` 里抠**（2026-09-21）。
 var plan: DemandPlan = DemandPlan.new()
+## 项目的工艺流程库（`craft.json`）。空 = 旧行为。
+var craft: CraftPlan = CraftPlan.new()
 var constraints := ""
 var client: ChatClient = null
 var cfg: Dictionary = {}           # {python_path, repo_root, project_root, project_name,
@@ -135,6 +137,10 @@ func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_:
 	plan = DemandPlan.new()
 	if p is DemandPlan:
 		plan = DemandPlan.from_dict((p as DemandPlan).to_dict())
+	var c: Variant = cfg.get("craft")
+	craft = CraftPlan.new()
+	if c is CraftPlan:
+		craft = CraftPlan.from_dict((c as CraftPlan).to_dict())
 	usage = {}
 	for k in USAGE_KEYS:
 		usage[k] = 0
@@ -278,7 +284,7 @@ func use_fallback() -> Dictionary:
 		return _refuse("没有布局，兜底也给不出链。")
 	if _busy():
 		return _refuse("正在忙（%s）—— 等这一步完了再来。" % stage)
-	var res := ConfigFallback.build(layout, plan, scenario_overrides)
+	var res := ConfigFallback.build(layout, plan, scenario_overrides, craft)
 	var errs := res["errors"] as PackedStringArray
 	if not errs.is_empty():
 		_set_failed("fallback", "兜底生成器自己的结构自检没过：\n" + "\n".join(errs))
@@ -581,6 +587,21 @@ func set_plan(p: DemandPlan) -> void:
 	_touch()
 
 
+## 换工艺流程库。工艺流程改了 → 生成物会变，已通过的试运行必须作废。
+func set_craft(c: CraftPlan) -> void:
+	if c == null:
+		return
+	var fresh := CraftPlan.from_dict(c.to_dict())
+	if JSON.stringify(fresh.to_dict()) == JSON.stringify(craft.to_dict()):
+		return
+	craft = fresh
+	_invalidate_trial()
+	if state == S_PASSED or state == S_SAVED:
+		state = S_READY
+	stage = "工艺流程改了 —— 试运行结果已作废，请重跑一次再落盘"
+	_touch()
+
+
 ## 当前这份布局的指纹。界面拿它判断"模式一那一边改过没有"。
 ##
 ## 口径与 `PLAN_ui.md` §7 第 10 条一致：`to_dict()` **主动丢弃派生量**
@@ -854,7 +875,7 @@ func _write_staging() -> Dictionary:
 		return {"ok": false, "kind": "assembly", "reason": str(asm["reason"])}
 	# 用户的方案选择在这里生效 —— staging 是试运行与落盘**共同**的输入，
 	# 所以两条路必然用的是同一套参数（各拼一份就会漂开）。
-	var built := ConfigFallback.build(layout, plan, scenario_overrides)
+	var built := ConfigFallback.build(layout, plan, scenario_overrides, craft)
 	var errs := built["errors"] as PackedStringArray
 	if not errs.is_empty():
 		return {"ok": false, "kind": "fallback", "reason": "程序那半自己的自检没过：\n" + "\n".join(errs)}

@@ -5,10 +5,15 @@ extends RefCounted
 var track: String = ""
 var start: String = ""        # 必须 ∈ track.positions
 var speed: float = 0.5        # 米/秒
+## 台车沿轨长度（米）。停车区按实际长度动态占位；龙门吊/老配置 = 0（不落键）。
+var length_m: float = 0.0
 
 
 func to_dict() -> Dictionary:
-	return {"track": track, "start": start, "speed": speed}
+	var d := {"track": track, "start": start, "speed": speed}
+	if length_m > 0.0:
+		d["length_m"] = length_m
+	return d
 
 
 static func from_dict(d: Dictionary) -> MoverDef:
@@ -16,4 +21,5 @@ static func from_dict(d: Dictionary) -> MoverDef:
 	m.track = str(d.get("track", ""))
 	m.start = str(d.get("start", ""))
 	m.speed = float(d.get("speed", 0.5))
+	m.length_m = float(d.get("length_m", 0.0))
 	return m

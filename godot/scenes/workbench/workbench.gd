@@ -91,12 +91,17 @@ var _edit_only: Array[Control] = []
 @onready var _palette_toggle: Button = %PaletteToggle
 @onready var _crew_toggle: Button = %CrewToggle
 @onready var _policy_toggle: Button = %PolicyToggle
+@onready var _return_toggle: Button = %ReturnToggle
 ## 资源模板按钮的容器（代码往这里塞；折叠就是把它藏起来）。
 @onready var _palette_items: Control = %PaletteItems
 ## 人员班组的正文（五个 SpinBox + 摘要），折叠时藏起来。
 @onready var _crew_body: Control = %CrewBody
 ## 调度策略正文（当前只读，FCFS 默认），折叠时藏起来。
 @onready var _policy_body: Control = %PolicyBody
+## 台座返回正文：开关 + 自动算出来的停车容量摘要。
+@onready var _return_body: Control = %ReturnBody
+@onready var _return_on: CheckButton = %ReturnOn
+@onready var _return_summary: Label = %ReturnSummary
 ## 五个工种 → 各自的 SpinBox。键与 `ConfigFallback.CREW_TRADES` 一致。
 @onready var _crew_spins: Dictionary = {
 	"rebar": %RebarSpin, "form": %FormSpin, "pour": %PourSpin,
@@ -551,6 +556,7 @@ func _ensure_session() -> GenerateSession:
 		# 制梁计划**属于项目**，不属于这个方案（2026-09-21）——
 		# 会话要拿它去生成 `demand.toml`（从前是 `ConfigFallback` 从 layout 里抠的）。
 		"plan": AppState.plan,
+		"craft": AppState.craft,
 		"layout_path": Paths.layout_file(root),
 		"max_tokens": KeyStore.effective_max_tokens(),
 		"effort": KeyStore.effort,
@@ -1005,7 +1011,13 @@ func _bind_ui() -> void:
 	_palette_toggle.toggled.connect(_on_palette_toggled)
 	_crew_toggle.toggled.connect(_on_crew_toggled)
 	_policy_toggle.toggled.connect(_on_policy_toggled)
+	_return_toggle.toggled.connect(_on_return_toggled)
+	_return_on.toggled.connect(_on_return_mode_toggled)
 	for l in _policy_body.get_children():
+		if l is Label:
+			(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+			(l as Label).add_theme_color_override("font_color", UiStyle.MUTED)
+	for l in _return_body.get_children():
 		if l is Label:
 			(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 			(l as Label).add_theme_color_override("font_color", UiStyle.MUTED)
@@ -1108,8 +1120,31 @@ func _open_craft_dialog() -> void:
 		# ⚠ 从场景实例化 —— 控件树在 CraftDialog.tscn 里。
 		_craft_dialog = CRAFT_SCENE.instantiate() as CraftDialog
 		_craft_dialog.saved.connect(_on_craft_saved)
+		_craft_dialog.return_mode_saved.connect(_on_return_mode_saved)
+		_craft_dialog.craft_saved.connect(_on_craft_flow_saved)
+		_craft_dialog.spec_qty_saved.connect(_on_spec_qty_saved)
 		add_child(_craft_dialog)
-	_craft_dialog.open_with(AppState.plan, _layout)
+	_craft_dialog.open_with(AppState.plan, _layout, AppState.craft)
+
+
+## 工艺配置里改了台座返回方式 —— 先落到布局；紧接着 `_on_craft_saved` 统一写盘。
+func _on_return_mode_saved(mode: String) -> void:
+	if _layout == null:
+		return
+	if _layout.pallet_return_mode != mode:
+		_layout.pallet_return_mode = mode
+		_refresh_return_summary()
+
+
+## 工艺配置里改了流程库 —— 先落到 AppState；紧接着 `_on_craft_saved` 统一写盘。
+func _on_craft_flow_saved(c: CraftPlan) -> void:
+	AppState.craft = c
+	if _gen != null:
+		_gen.set_craft(c)
+
+
+func _on_spec_qty_saved(q: Dictionary) -> void:
+	AppState.plan.spec_qty = q.duplicate(true)
 
 
 func _on_craft_saved(types: Array, times: Dictionary, type_times: Dictionary) -> void:
@@ -1982,6 +2017,7 @@ func _refresh_from_layout() -> void:
 	_ui_building = true
 	_refresh_scenario_label()
 	_refresh_crew_summary()
+	_refresh_return_summary()
 	# 网格刻度 + 轨道层一起刷（原来分两句，现在由画布统一管 —— 这两件事永远同进同退）
 	_canvas.set_layout(_layout)
 	_rebuild_rail_nodes()
@@ -3037,6 +3073,8 @@ func _open_project(project: String, scheme: String) -> void:
 	# 那份文件也许还能救，而用户看到的是"我的需求没了"。
 	if not _load_plan(project):
 		return
+	if not _load_craft(project):
+		return
 	AppState.project_dir = project
 	AppState.project_name = Paths.project_name(project)
 	_apply_scheme(scheme)
@@ -3049,6 +3087,7 @@ func _open_project(project: String, scheme: String) -> void:
 func _load_plan(project: String) -> bool:
 	if project == "" or not Paths.is_project(project):
 		AppState.plan = DemandPlan.new()
+		AppState.craft = CraftPlan.new()
 		return true
 	var p := DemandPlan.load_file(Paths.demand_file(project))
 	if p == null:
@@ -3057,6 +3096,24 @@ func _load_plan(project: String) -> bool:
 			+ "**没有打开这个项目** —— 打开会让自动保存拿一份空计划把它覆盖掉。")
 		return false
 	AppState.plan = p
+	return true
+
+
+## 读项目的工艺流程库。**文件不在 = 旧行为**；文件在但坏了 → 不打开项目，
+## 免得自动保存拿空库把它覆盖掉。
+func _load_craft(project: String) -> bool:
+	if project == "" or not Paths.is_project(project):
+		AppState.craft = CraftPlan.new()
+		return true
+	var c := CraftPlan.load_file(Paths.craft_file(project))
+	if c == null:
+		_show_toast("这个项目的工艺流程库读不出来（版本认不出，或者文件坏了）：\n%s\n"
+			% Paths.craft_file(project)
+			+ "**没有打开这个项目** —— 打开会让自动保存拿一个空库把它覆盖掉。")
+		return false
+	AppState.craft = c
+	if not c.load_warnings.is_empty():
+		_show_toast("craft.json 有 %d 条告警：%s" % [c.load_warnings.size(), str(c.load_warnings[0])])
 	return true
 
 
@@ -3221,6 +3278,15 @@ func _write_now() -> String:
 	var perr := AppState.plan.save_file(Paths.demand_file(AppState.project_dir))
 	if perr != OK:
 		return "制梁计划写盘失败（%d）" % perr
+	# 工艺：空库 = 旧行为，不落文件；用过又清空 → 把文件删掉，别留一份空库。
+	var cpath := Paths.craft_file(AppState.project_dir)
+	if AppState.craft.is_empty():
+		if FileAccess.file_exists(cpath):
+			DirAccess.remove_absolute(cpath)
+	else:
+		var cerr := AppState.craft.save_file(cpath)
+		if cerr != OK:
+			return "工艺流程写盘失败（%d）" % cerr
 	# 写成功 = 这一刻起"没有未保存改动"（指纹基线跟着往前走）
 	_saved_fingerprint = _fingerprint()
 	return ""
@@ -4974,6 +5040,78 @@ func _on_crew_toggled(on: bool) -> void:
 func _on_policy_toggled(on: bool) -> void:
 	_policy_body.visible = on
 	_policy_toggle.text = ("▾  " if on else "▸  ") + "调度策略 · 先到先得"
+
+
+## 左栏「台座返回」折叠头。
+func _on_return_toggled(on: bool) -> void:
+	_return_body.visible = on
+	_refresh_return_summary()
+
+
+## 开启 / 关闭「龙门吊 + 停车区」。
+## **容量不在这里填**：由返回线长度 ÷ 台车长度现算。没有返回线时不能开 ——
+## 否则台座会在运行时无限等一个不存在的停车位。
+func _on_return_mode_toggled(on: bool) -> void:
+	if _layout == null:
+		return
+	if on:
+		var prev := _layout.pallet_return_mode
+		_layout.pallet_return_mode = "gantry_parking"
+		var errs := ConfigFallback._parking_errors(_layout)
+		if not errs.is_empty():
+			_layout.pallet_return_mode = prev
+			_show_toast("不能启用台座停车区：%s" % str(errs[0]))
+			_return_on.set_pressed_no_signal(false)
+			_refresh_return_summary()
+			return
+	else:
+		_layout.pallet_return_mode = ""
+	_auto_err = _write_now()
+	_refresh_return_summary()
+	if _gen != null:
+		# 指纹变 → 已通过的试运行作废（与班组/需求行同一手）。
+		_gen.set_layout(YardLayout.snapshot(_layout))
+
+
+## 回填开关 + 摘要。布局换了（载入/新建/撤销）也走这里。
+func _refresh_return_summary() -> void:
+	if _return_summary == null:
+		return
+	if _layout == null:
+		return
+	var on := _layout.uses_gantry_parking()
+	_return_on.set_pressed_no_signal(on)
+	var space := GeneratorUtil.parking_space_m(_layout)
+	var arrow := "▾  " if _return_toggle.button_pressed else "▸  "
+	if not on:
+		_return_summary.text = "旧模型：空台座沿轨道自己回程"
+		_return_toggle.text = arrow + "台座返回 · 旧模型"
+		return
+	if space.is_empty():
+		_return_summary.text = "已启用，但布局里没有返回线 —— 生成配置会报错"
+		_return_toggle.text = arrow + "台座返回 · 龙门吊+停车区"
+		return
+	var parts: PackedStringArray = []
+	var total := 0.0
+	for z in space:
+		total += float(space[z])
+		parts.append("%s %.0f m" % [str(z) if str(z) != "" else "默认区", float(space[z])])
+	# 台车长度不是单一值：混规格时按各自实际长度动态占位，这里只给范围提示。
+	var lens := {}
+	for s in _layout.stations:
+		var sd := s as StationDef
+		if sd.type == "pallet":
+			lens[snappedf(GeneratorUtil.station_along_m(_layout, sd), 0.1)] = true
+	var ls: Array = lens.keys()
+	ls.sort()
+	var lt := "—"
+	if ls.size() > 1:
+		lt = "%.1f–%.1f m" % [float(ls[0]), float(ls[ls.size() - 1])]
+	elif ls.size() == 1:
+		lt = "%.1f m" % float(ls[0])
+	_return_summary.text = "返回线：%s（共 %.0f m）；台车长度 %s，按实际长度动态占位" \
+		% [" · ".join(parts), total, lt]
+	_return_toggle.text = arrow + "台座返回 · 龙门吊+停车区 · %.0f m" % total
 
 
 ## 人员班组**就地**改数：一个动作一个结果 → 立刻写 `_layout.crews` + 落盘 + 作废试运行。

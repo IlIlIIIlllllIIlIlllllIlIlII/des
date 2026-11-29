@@ -302,6 +302,44 @@ static func _crew_errors(layout: YardLayout) -> PackedStringArray:
 	return errs
 
 
+## 台座返回（龙门吊+停车区）的硬校验。
+## 停车空间是**动态的**（存返回线总长，每台车按自己的长度占），没有手填数可以兜底
+## —— 算不出就是配置缺东西，不能让台座在运行时无限等一个不存在的停车位。
+static func _parking_errors(layout: YardLayout) -> PackedStringArray:
+	var errs := PackedStringArray()
+	if not layout.uses_gantry_parking():
+		return errs
+	var space := GeneratorUtil.parking_space_m(layout)
+	if space.is_empty():
+		errs.append("已启用「龙门吊+停车区」，但布局里没有返回线（role=return）"
+			+ " —— 停车长度算不出来，请先画一条台车返回线，或改回旧模型。")
+		return errs
+	# 有台座的工区必须有返回线；单台比整条返回线还长也放不下，必须报。
+	var by_zone := {}   # zone -> [台车长度...]
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "pallet":
+			continue
+		var z := GeneratorUtil.station_zone(layout, sd)
+		if not by_zone.has(z):
+			by_zone[z] = []
+		(by_zone[z] as Array).append(GeneratorUtil.station_along_m(layout, sd))
+	for z in by_zone:
+		var zs := str(z)
+		var zlabel := zs if zs != "" else "（默认区）"
+		if not space.has(zs):
+			errs.append("工区 %s 有移动台座，但没有返回线：停车长度为 0。" % zlabel)
+			continue
+		if float(space[zs]) <= 1e-9:
+			errs.append("工区 %s 的返回线长度为 0。" % zlabel)
+			continue
+		for lm0 in by_zone[zs]:
+			if float(lm0) > float(space[zs]) + 1e-6:
+				errs.append("工区 %s 的返回线 %.1f m 短于一台台车 %.1f m：那台台座停不进去。"
+					% [zlabel, float(space[zs]), float(lm0)])
+	return errs
+
+
 ## 只留正数：0 = 该工种不建模（`to_dict()` 在空字典时干脆不写键）。
 static func normalize_crews(crews: Dictionary) -> Dictionary:
 	var out := {}
@@ -346,12 +384,13 @@ static func _with_crew(base: Array, ctx: Dictionary, trade: String) -> Array:
 ##        "errors": PackedStringArray }
 ## ⚠ **`plan` 是需求（制梁计划），2026-09-21 起从 `layout` 里分出来了** ——
 ## 它属于**项目**（工程），不属于某个方案的场地。见 `DemandPlan`。
-static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = {}) -> Dictionary:
+static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = {},
+		craft: CraftPlan = null) -> Dictionary:
 	var warnings: Array = []
 	# 布局不存推导结果 —— 谁要用谁现推（rails 为空时是 no-op，见 GeneratorUtil.ensure_derived）
 	GeneratorUtil.ensure_derived(layout)
 	var sc := _build_scenario(layout, plan, warnings)
-	var cfg := _build_runconfig(layout, plan, warnings)
+	var cfg := _build_runconfig(layout, plan, warnings, craft)
 	# 用户的方案选择**叠在布局推出来的那一版上面**（只叠那三个键）。
 	var ov_errors := apply_scenario_overrides(sc, overrides)
 	# 把 scenario 挂进 RunConfig：校验器里"池名与资源键冲突"那条要读 cfg.scenario.extra_resources，
@@ -374,8 +413,10 @@ static func build(layout: YardLayout, plan: DemandPlan, overrides: Dictionary = 
 	errors.append_array(GeneratorUtil.zone_errors(layout))
 	errors.append_array(_mold_errors(layout, plan))
 	errors.append_array(_crew_errors(layout))
+	errors.append_array(_parking_errors(layout))
 	errors.append_array(pt_errors)
 	errors.append_array(pt_conflicts)
+	errors.append_array(cfg.compile_errors)
 	return {
 		"scenario": scenario_toml,
 		"process": process_toml,
@@ -489,8 +530,9 @@ static func program_sections(layout: YardLayout) -> String:
 	return TomlWriter.write_program_sections(_build_runconfig(layout, null, warnings))
 
 
-static func build_and_save(layout: YardLayout, plan: DemandPlan, out_dir: String, overrides: Dictionary = {}) -> Dictionary:
-	var res := build(layout, plan, overrides)
+static func build_and_save(layout: YardLayout, plan: DemandPlan, out_dir: String,
+		overrides: Dictionary = {}, craft: CraftPlan = null) -> Dictionary:
+	var res := build(layout, plan, overrides, craft)
 	# 结构自检不过 → 一份都不写（宁可什么都不产出，也不落一份错的配置）
 	var errors := res["errors"] as PackedStringArray
 	if not errors.is_empty():
@@ -778,6 +820,20 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 			s.extra_resources[ck] = int(layout.crews.get(t, 0))
 			s.resource_labels[ck] = str(CREW_LABELS[t])
 			s.resource_labels_short[ck] = str(CREW_SHORT[t])
+	# 台座返回：龙门吊 + 停车区。容量由返回线长度 ÷ 台车长度现算（用户 2026-11-29 定：
+	# 台车之间紧贴，能塞几个就是几个）。停车区是**逻辑容量**，不占轨道。
+	if layout.uses_gantry_parking():
+		# 值 = 返回线**总长度（米）**，不是"能停几台"。混规格时没有唯一的台数答案：
+		# 运行时按每台车自己的 `length_m` 动态占这段空间（见后端停车区代理）。
+		var space := GeneratorUtil.parking_space_m(layout)
+		for z in space:
+			var meters := int(floor(float(space[z])))
+			if meters <= 0:
+				continue
+			var key := GeneratorUtil.parking_resource_key(str(z))
+			s.extra_resources[key] = meters
+			s.resource_labels[key] = GeneratorUtil.parking_label(str(z)) + "（米）"
+			s.resource_labels_short[key] = "停车区"
 	return s
 
 
@@ -819,7 +875,8 @@ static func _default_label_short(rk: String) -> String:
 # process / tracks / movers
 # ---------------------------------------------------------------------------
 
-static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Array) -> RunConfig:
+static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Array,
+		craft: CraftPlan = null) -> RunConfig:
 	var cfg := RunConfig.new()
 	var ov := layout.scenario_overrides()
 	var has_jigs: bool = _has_type(layout, "jigs")
@@ -873,6 +930,20 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 			lctx["cures"] = _specs_for_type(ctx.get("cures", []), ctx.get("cure_specs", {}), t)
 			lctx["beds"] = _specs_for_type(ctx.get("beds", []), ctx.get("bed_specs", {}), t)
 			lctx["truck"] = _specs_for_type(ctx.get("truck", []), ctx.get("truck_specs", {}), t)
+			# 分配了可视化流程 → 流程编译器；没分配才走原来的兜底链。
+			var flow: CraftFlow = craft.flow_for_type(t.key) if craft != null else null
+			if flow != null:
+				var cres := CraftFlowCompiler.compile(flow, layout, lctx, has_jigs, has_rebar)
+				for w in (cres["warnings"] as PackedStringArray):
+					warnings.append(str(w))
+				var ce := cres["errors"] as PackedStringArray
+				if not ce.is_empty():
+					for e in ce:
+						cfg.compile_errors.append("梁型 %s 的流程「%s」：%s"
+							% [t.key, flow.name, str(e)])
+				else:
+					cfg.routes[t.key] = cres["steps"]
+				continue
 			if t.kind == "external_mold_quick":
 				# 声明了梁长/截面的线：模板槽位按**线**建（form_L01），避免两条同规格的
 				# 线共用同一个 form_<mold> 容量；只标种类的老线仍走 form_<mold>。
@@ -908,6 +979,7 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 		md.track = str(mm.get("track", "gantry_ring"))
 		md.start = str(mm.get("start", _first_node(layout)))
 		md.speed = float(mm.get("speed_mps", 0.5))
+		md.length_m = float(mm.get("length_m", 0.0))
 		cfg.movers[str(mm.get("id", "gantry1"))] = md
 	# 移动体池（前端产出，后端解析）
 	for pool_name in layout.mover_pools:
@@ -1057,7 +1129,10 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 					"top": jigs_top = ids
 					"bottom": jigs_bottom = ids
 					_: jigs = ids
+		# 台座池：新模型 + 本线规格一致 → 同工区同规格共享池；否则按线。
 		var pp := "pallet_" + lid
+		if has_len_spec and not spec_mixed:
+			pp = GeneratorUtil.pallet_pool_key(layout, lid, zone, line_len, line_sec)
 		var gp := "gantry_" + zone
 		line_molds.sort()
 		# 胎架资源：声明规格的线用规格共享池；老布局没声明规格 → 保持按线切。
@@ -1906,6 +1981,8 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var truck_id := str(truck_ids[0]) if not truck_ids.is_empty() else ""
 	var has_storage := not storage_ids.is_empty()
 	var has_truck := not truck_ids.is_empty()
+	# 简化模型：空台座不再沿轨道回程，统一由龙门吊搬回停车区（0h）。
+	var gantry_park := layout.uses_gantry_parking()
 	if form_id == "" or cure_id == "":
 		warnings.append("产线 %s 缺模板/养护位：台座流水线不完整" % line_id)
 	if pool_name == "":
@@ -1960,7 +2037,11 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	#      2# 线的台座 → 回放里"从 1# 跳到 2#"）
 	var bound_done := false
 	if pool_name != "" and not form_ids.is_empty():
-		steps.append(_line_pool_move_step("pallet_to_form", [], form_ids, true, true, pool_name))
+		var board := _line_pool_move_step("pallet_to_form", [], form_ids, true, true, pool_name)
+		if gantry_park:
+			# 空台座从停车区到模板位：龙门吊 0h 搬运，不走轨道、不占轨道段。
+			board.move["empty_by_gantry"] = true
+		steps.append(board)
 		bound_done = true
 
 	# 3) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
@@ -2033,7 +2114,9 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	steps.append(ps)
 
 	# 7) 头换向：空台车从返程线末端回到正线首端（紧随卸梁，别被 wait_install 拖后）
-	if head_mode == "xfer_car":
+	#    新模型里空台座由龙门吊 0h 搬到下一片梁的模板位（在 `pallet_to_form` 上），
+	#    不再占横移台车，也不再沿轨道空驶。
+	if head_mode == "xfer_car" and not gantry_park:
 		steps.append(_xfer_step("xfer_head", "xfer_car_head", head_p))
 	# 龙门吊模式的头端空车回程：后端 move 步只能移动"载着梁的 mover"，
 	# 表达不了"吊运空台车换线" → 暂按空台车沿环空驶近似（见 TODO.md）。
