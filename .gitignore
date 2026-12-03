@@ -8,6 +8,8 @@ projects/
 /*.gif
 /*.txt
 /*.json
+# 用户的 Excel 统计/源数据，不入库
+*.xlsx
 
 # Python
 __pycache__/
