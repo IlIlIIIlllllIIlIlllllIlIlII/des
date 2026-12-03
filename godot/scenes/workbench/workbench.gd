@@ -170,10 +170,15 @@ var _auto_err := ""
 ## 抽屜只是视图；"闭环回退"（模式三 → 模式二继续微调）要求会话**跨模式活着** ——
 ## 挂在面板上的话，一切模式就跟着面板一起被丢掉了。
 var _gen: GenerateSession = null
+## 「运行」按钮是否在等这一次试运行的结果（成功/失败时提示一次）。
+var _run_watch := false
 ## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
 var _mode_btns: Dictionary = {}
 
 signal mode_changed(mode: int)
+## 布局数据（站点/轨道/规格/班组/返回方式）变了 —— 给工艺配置窗口做实时刷新。
+## 发得比较勤（拖动收尾、改参数、落盘都会走），接收方自己去抖。
+signal layout_changed(layout: YardLayout)
 
 ## 上次存盘/载入时的布局指纹（`JSON.stringify(layout.to_dict())`）。
 ##
@@ -535,15 +540,17 @@ func _latest_run_trace() -> String:
 
 
 ## 建会话。**懒建一次，之后跨模式活着**。
-## 拿不到客户端时返回 null —— 界面据此显示"为什么不能发"（原因由 `KeyStore` 给）。
+## 没有 Key 也建会话：`GenerateSession` 支持 `client == null`，
+## 「按工艺生成」（`use_fallback`）和「试运行」不需要 AI。
+## 只有发送/修改/修复会在 `can_start()` 里因没有客户端而灰掉。
 func _ensure_session() -> GenerateSession:
 	if _gen != null:
 		return _gen
-	if _layout == null or KeyStore.unconfigured_reason() != "":
+	if _layout == null:
 		return null
-	var client := ChatClient.create(KeyStore.provider, KeyStore.profile())
-	if client == null:
-		return null
+	var client: ChatClient = null
+	if KeyStore.unconfigured_reason() == "":
+		client = ChatClient.create(KeyStore.provider, KeyStore.profile())
 	if not Paths.is_scheme(AppState.scheme_root):
 		# **兜底断言，不是常规路径。** 能进模式二就必然已经有项目：空场地进不了模式二
 		#（`can_enter_mode()` 那道闸），而项目是在拖下第一个资源时建的 ——
@@ -812,6 +819,10 @@ const LINE_GAP_PX := 1.0
 
 
 func _overlap_allowed(a: String, b: String) -> bool:
+	# 龙门吊是**移动体**，在龙门吊轨上方运行，不是地面占地资源。
+	# 它和台座/模板等的“框相交”只是显示框的几何关系，不该算资源重叠。
+	if a == "mover" or b == "mover":
+		return true
 	for p in OVERLAP_ALLOWED:
 		if (p[0] == a and p[1] == b) or (p[0] == b and p[1] == a):
 			return true
@@ -887,6 +898,7 @@ func _rebuild_tracks() -> void:
 	_canvas.set_layout(_layout)   # 轨道/网格/文字三层一起拿最新布局
 	_rebuild_station_nodes()
 	_rebuild_rail_nodes()
+	layout_changed.emit(_layout)
 
 
 # ---------------------------------------------------------------------------
@@ -1129,6 +1141,7 @@ func _open_craft_dialog() -> void:
 		_craft_dialog.return_mode_saved.connect(_on_return_mode_saved)
 		_craft_dialog.craft_saved.connect(_on_craft_flow_saved)
 		_craft_dialog.spec_qty_saved.connect(_on_spec_qty_saved)
+		_craft_dialog.run_requested.connect(_on_craft_run_requested)
 		add_child(_craft_dialog)
 	_craft_dialog.open_with(AppState.plan, _layout, AppState.craft)
 
@@ -1153,56 +1166,90 @@ func _on_spec_qty_saved(q: Dictionary) -> void:
 	AppState.plan.spec_qty = q.duplicate(true)
 
 
+## 工艺配置里的「运行」：保存已经走完（`saved` 同步触发过），这里直接：
+##   ① 进模式二让用户看到试运行状态；② 用当前布局+工艺生成工序链；③ 试运行。
+## 全程不需要 AI/Key（`_ensure_session` 无客户端也建会话）。
+func _on_craft_run_requested() -> void:
+	if _layout == null or not Paths.is_scheme(AppState.scheme_root):
+		_show_toast("还没有项目/方案 —— 先放一个资源建项目")
+		return
+	if _gen != null and _gen_busy():
+		_show_toast("试运行还在跑，等它结束再运行")
+		return
+	var s := _ensure_session()
+	if s == null:
+		_show_toast("拿不到会话，无法运行")
+		return
+	# **不切模式二**：AI 面板是旧的对话界面，跑可视化工艺不需要它。
+	# 会话本身拿最新布局/计划快照，试运行在后台跑，结果用 toast/错误框提示。
+	s.set_layout(YardLayout.snapshot(_layout))
+	s.set_plan(AppState.plan)
+	if not s.changed.is_connected(_on_run_state_changed):
+		s.changed.connect(_on_run_state_changed)
+	_run_watch = true
+	# ⚠ 不能先 `use_fallback()` 再立刻 `trial_run()`：兜底生成后要先异步出
+	# 「工序清单」，那一步期间试运行会被判忙拒绝。`use_fallback_and_trial()`
+	# 会在清单回来之后自动接着跑。
+	var r := s.use_fallback_and_trial()
+	if not bool(r.get("ok", false)):
+		_run_watch = false
+		_show_toast("运行没开始：%s" % str(r.get("reason", "")))
+		return
+	_show_toast("已按当前工艺生成，正在试运行…（跑通后点「施工回放」）")
+
+
+## 后台试运行的状态变化：成功/失败各提示一次。**不自动切模式**。
+func _on_run_state_changed() -> void:
+	if not _run_watch or _gen == null:
+		return
+	if _gen.state == GenerateSession.S_PASSED:
+		_run_watch = false
+		_show_toast("试运行跑通：完工 %.2f 小时；点「施工回放」查看" \
+			% float(_gen.trial.get("makespan", 0.0)))
+		_apply_mode_buttons()
+	elif _gen.state == GenerateSession.S_FAILED \
+			or _gen.state == GenerateSession.S_NO_LAYOUT:
+		_run_watch = false
+		_show_run_error()
+
+
+func _show_run_error() -> void:
+	var msg := str(_gen.stage)
+	var err := _gen.error_text.strip_edges()
+	if err != "":
+		msg += "\n\n" + err.substr(0, 1600)
+		if err.length() > 1600:
+			msg += "\n…（完整原文见控制台/运行目录）"
+	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
+	add_child(d)
+	d.confirmed.connect(d.queue_free)
+	d.canceled.connect(d.queue_free)
+	d.ask("试运行没跑通", msg, "知道了", "关闭")
+
+
 func _on_craft_saved(types: Array, times: Dictionary, type_times: Dictionary) -> void:
 	var plan := AppState.plan
-	var old_keys := {}
-	for t0 in plan.types:
-		old_keys[str((t0 as BeamTypeDef).key)] = true
 	var new_keys := {}
 	for t0 in types:
 		new_keys[str((t0 as BeamTypeDef).key)] = true
-	# 被删掉的类型 → 连它的需求行一起删；没动过的行原样保留（含逐片/交期）。
-	var keep: Array[DemandRow] = []
-	for r0 in plan.rows:
-		var r := r0 as DemandRow
-		if old_keys.has(r.beam_type) and not new_keys.has(r.beam_type):
-			continue
-		keep.append(r)
-	plan.rows = keep
+	# **梁型是唯一权威：需求行每次按梁型全量重建。**
+	# 不做"保留没动过的行"那种对比 —— 旧项目里那些不属于任何梁型的行
+	# （典型是旧 B32）会永远留下来，生成时变成"需求有 B32、工序链没有"。
+	# 逐片需求将来若要支持，另开一个明确的高级模式；常规保存就是覆盖写入。
 	plan.types = types
-	# 每型对齐到它的需求行：无行 → 建一条汇总行；单汇总行 → 用 type.qty；多行/逐片 → 汇总回 type。
+	var new_rows: Array[DemandRow] = []
 	for t0 in types:
 		var t := t0 as BeamTypeDef
-		var rows: Array = []
-		for r0 in plan.rows:
-			var r := r0 as DemandRow
-			if r.beam_type == t.key:
-				rows.append(r)
-		# 行上的展示字段跟着类型走（不参与调度，只用于界面/追溯）。
-		for r in rows:
-			(r as DemandRow).type_label = t.label
-			(r as DemandRow).line = t.line
-			(r as DemandRow).zone = t.zone
-		if rows.is_empty():
-			var dr := DemandRow.new()
-			dr.beam_type = t.key
-			dr.qty = maxi(1, int(t.qty))
-			dr.release_time = t.release_time_h
-			dr.due_h = t.due_h
-			dr.line = t.line
-			dr.zone = t.zone
-			dr.type_label = t.label
-			plan.rows.append(dr)
-		elif rows.size() == 1 and (rows[0] as DemandRow).beam_id == "":
-			(rows[0] as DemandRow).qty = maxi(1, int(t.qty))
-		else:
-			var sum := 0
-			for r in rows:
-				sum += int((r as DemandRow).qty)
-			t.qty = sum
-			t.qty_raw = float(sum)
-			if t.rate_per_month > 0.0:
-				t.months = float(sum) / t.rate_per_month
+		var dr := DemandRow.new()
+		dr.beam_type = t.key
+		dr.qty = maxi(1, int(t.qty))
+		dr.release_time = t.release_time_h
+		dr.due_h = t.due_h
+		dr.line = t.line
+		dr.zone = t.zone
+		dr.type_label = t.label
+		new_rows.append(dr)
+	plan.rows = new_rows
 	_layout.process_times = times.duplicate(true)
 	# 只保留现存梁型的工艺覆盖，避免删行后留下孤儿。
 	var kept_tt := {}
@@ -2080,6 +2127,7 @@ func _refresh_from_layout() -> void:
 	# 不挂在这里的话：新建/载入之后按钮还是老样子 —— 该亮的灰着、该灰的亮着。
 	_apply_mode_buttons()
 	_ui_building = false
+	layout_changed.emit(_layout)
 
 
 func _rebuild_rail_nodes() -> void:
@@ -4777,7 +4825,8 @@ func _mark_station_dirty(sd: StationDef) -> void:
 		var n := c as StationNode
 		if n.def == sd and is_instance_valid(n):
 			n.queue_redraw()
-			return
+			break
+	layout_changed.emit(_layout)
 
 
 ## 按 StationDef 同步画布节点位置并重绘（不重建节点，避免丢失选中/输入焦点）

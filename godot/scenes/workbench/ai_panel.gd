@@ -32,6 +32,7 @@ var _session: GenerateSession = null
 @onready var _trial: Label = %TrialLabel
 @onready var _input: TextEdit = %InputEdit
 @onready var _b_send: Button = %SendBtn
+@onready var _b_fallback: Button = %FallbackBtn
 @onready var _b_trial: Button = %TrialBtn
 @onready var _b_repair: Button = %RepairBtn
 @onready var _b_save: Button = %SaveBtn
@@ -102,6 +103,7 @@ func _ready() -> void:
 	# **不造界面**，只接线和上色。结构在 `AiPanel.tscn`。
 	_input.text_changed.connect(_refresh)
 	_b_send.pressed.connect(_on_send)
+	_b_fallback.pressed.connect(_on_fallback)
 	_b_trial.pressed.connect(_on_trial)
 	_b_repair.pressed.connect(_on_repair)
 	_b_save.pressed.connect(_on_save)
@@ -189,6 +191,15 @@ func _on_send() -> void:
 		r = _session.revise(t)
 	if bool(r.get("ok", false)):
 		_input.text = ""
+	_refresh()
+
+
+## 不用 AI：按当前布局 + 工艺配置直接生成工序链（`use_fallback`）。
+## 生成后「试运行」就可点；无 Key 也能把可视化工艺跑成 trace。
+func _on_fallback() -> void:
+	if _session == null:
+		return
+	_session.use_fallback()
 	_refresh()
 
 

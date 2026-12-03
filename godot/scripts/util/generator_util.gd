@@ -116,17 +116,47 @@ static func pallet_length_m(layout: YardLayout, zone: String = "") -> float:
 ## 每个工区返回线的**总长度（米）**：{zone: 米}。
 ## 停车区是动态的：每台车按自己的 `length_m` 占这段空间，
 ## 不再预先除出一个"能停几台"的固定数（混规格时那个数没有唯一答案）。
+##
+## ⚠ 返回线的属性面板**没有工区字段**（只有前进产线有）。单工区布局里
+## 用户画的返回线 zone 多半是空的；这里把它归到**唯一那个工区**，
+## 否则会出现"明明画了返回线，却说 Z1 没有返回线"。
 static func parking_space_m(layout: YardLayout) -> Dictionary:
 	var out := {}
 	if layout == null:
 		return out
+	var sole := _sole_layout_zone(layout)
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("kind", "")) != "pallet" or str(rd.get("role", "")) != "return":
 			continue
 		var z := str(rd.get("zone", ""))
+		if z == "" and sole != "":
+			z = sole
 		out[z] = float(out.get(z, 0.0)) + _rail_len_m(layout, rd)
 	return out
+
+
+## 整个布局**只有一个非空工区**时返回它；多工区/无工区返回空串。
+static func _sole_layout_zone(layout: YardLayout) -> String:
+	var zones := {}
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet" \
+				or str(rd.get("role", "")) != "forward":
+			continue
+		var z := str(rd.get("zone", ""))
+		if z != "":
+			zones[z] = true
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "pallet":
+			continue
+		var z := station_zone(layout, sd)
+		if z != "":
+			zones[z] = true
+	if zones.size() == 1:
+		return str(zones.keys()[0])
+	return ""
 
 
 

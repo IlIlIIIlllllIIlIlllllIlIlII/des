@@ -39,6 +39,7 @@ func _check(editor: Node) -> void:
 	await _test_jig_does_not_snap_to_rail(editor)
 	await _test_jig_drag_follows_mouse(editor)
 	await _test_free_jig_grab_under_cursor(editor)
+	await _test_mover_overlap_allowed(editor)
 
 
 ## 单击（按下不动）不能挪动资源。
@@ -185,6 +186,17 @@ func _test_free_jig_grab_under_cursor(editor: Node) -> void:
 	_expect(grabbed.distance_to(mouse) < 12.0,
 		"抓取点该跟随鼠标（%s），实际 %s（偏差 %.1f）"
 			% [str(mouse), str(grabbed), grabbed.distance_to(mouse)])
+
+
+## 龙门吊是移动体，运行在龙门吊轨上方，不与地面资源算重叠。
+func _test_mover_overlap_allowed(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "mover_overlap_t"
+	_add(l, "g1", "mover", "龙门吊", Vector2(300.0, 300.0))
+	_add(l, "p1", "pallet", "移动台座", Vector2(300.0, 300.0))
+	await _use(editor, l)
+	_expect((editor.call("_overlap_pairs") as Array).is_empty(),
+		"龙门吊与台座框相交不该算资源重叠：%s" % str(editor.call("_overlap_pairs")))
 
 
 ## 用户手调的布局必须零冲突（否则规则会误伤既有布局）

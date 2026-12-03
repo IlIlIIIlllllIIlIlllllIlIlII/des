@@ -40,6 +40,12 @@ text = "发送"
 layout_mode = 2
 theme_override_constants/separation = 6
 
+[node name="FallbackBtn" type="Button" parent="Root/OpsRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "按工艺生成"
+tooltip_text = "不用 AI：用当前布局 + 工艺配置直接生成工序链，然后再点「试运行」"
+
 [node name="TrialBtn" type="Button" parent="Root/OpsRow"]
 unique_name_in_owner = true
 layout_mode = 2

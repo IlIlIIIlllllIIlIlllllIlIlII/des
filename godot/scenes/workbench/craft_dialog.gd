@@ -18,6 +18,8 @@ signal return_mode_saved(mode: String)
 signal craft_saved(craft: CraftPlan)
 ## 规格级数量（需求归属规格）。先于 saved 发出。
 signal spec_qty_saved(qty: Dictionary)
+## 「运行」：所有配置已按 saved 那一手提交，工作台接着生成工序链并试运行。
+signal run_requested
 
 const DEFAULT_CTX := "__default__"
 const SECTIONS := [["box", "小箱梁"], ["t", "单T梁"], ["double_t", "双T梁"], ["", "未设置"]]
@@ -49,6 +51,7 @@ const SEP := 4
 @onready var _return_mode_chk: CheckBox = %ReturnModeCheck
 @onready var _return_info: Label = %ReturnInfo
 @onready var _import_btn: Button = %ImportBtn
+@onready var _run_btn: Button = %RunBtn
 @onready var _import_note: Label = %ImportNote
 @onready var _add_spec: Button = %AddSpecBtn
 @onready var _total: Label = %TotalLabel
@@ -101,12 +104,27 @@ var _spec_qty_map: Dictionary = {}
 var _ctx := ""
 var _step := ""
 var _syncing := false
+## 布局实时刷新：工作台发 `layout_changed`，这里去抖后重取快照。
+var _layout_timer: Timer = null
+var _pending_layout: YardLayout = null
 
 
 func _ready() -> void:
+	# 非模态：用户可以把窗口挪开，继续编辑主窗口里的布局。
+	exclusive = false
+	transient = true
+	_layout_timer = Timer.new()
+	_layout_timer.one_shot = true
+	_layout_timer.wait_time = 0.15
+	_layout_timer.timeout.connect(_apply_pending_layout)
+	add_child(_layout_timer)
+	var wb := get_parent()
+	if wb != null and wb.has_signal("layout_changed"):
+		wb.connect("layout_changed", Callable(self, "_on_layout_changed"))
 	confirmed.connect(_on_confirmed)
 	_add_spec.pressed.connect(_on_add_spec)
 	_import_btn.pressed.connect(_on_import_from_layout)
+	_run_btn.pressed.connect(_on_run_pressed)
 	_show_triple.toggled.connect(func(_on: bool) -> void: _refresh_cells())
 	_return_mode_chk.toggled.connect(_on_return_mode_toggled)
 	_low.value_changed.connect(_on_editor_spin.bind(0))
@@ -149,11 +167,16 @@ func _ready() -> void:
 func _apply_ui_scale() -> void:
 	var base_w := float(ProjectSettings.get_setting("display/window/size/viewport_width", 1600))
 	var base_h := float(ProjectSettings.get_setting("display/window/size/viewport_height", 900))
+	# ⚠ 首次打开项目时主窗口可能还没拿到真实尺寸（headless/切换场景瞬间会读到 0 或几十像素）。
+	# 拿那个算 k 会把对话框缩成 682×429，看起来就是"第一次打开尺寸不对"。
+	var win := Vector2(get_tree().root.size)
+	var ds := DisplayServer.window_get_size()
+	if ds.x > 0 and ds.y > 0:
+		win = Vector2(ds)
 	var k := 1.0
-	if get_tree().root != null and base_w > 0.0 and base_h > 0.0:
+	if win.x >= 640.0 and win.y >= 360.0 and base_w > 0.0 and base_h > 0.0:
 		# 主窗口用 aspect=expand：按较小的那一维缩放；**缩小时 k 也要小于 1**。
-		k = minf(float(get_tree().root.size.x) / base_w,
-			float(get_tree().root.size.y) / base_h)
+		k = minf(win.x / base_w, win.y / base_h)
 	k = clampf(k, 0.55, 2.5)
 	# 别把窗口顶到屏幕外（usable 已排除任务栏，只再留标题栏）。
 	var usable := DisplayServer.screen_get_usable_rect(
@@ -195,28 +218,15 @@ func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) ->
 	_spec_qty_map = {}
 	if plan != null:
 		_spec_qty_map = plan.spec_qty.duplicate(true)
+	_pending_layout = null
+	if _layout_timer != null:
+		_layout_timer.stop()
 	if layout != null:
 		_return_mode = layout.pallet_return_mode
 		_default_times = layout.process_times.duplicate(true)
 		_type_times = layout.type_process_times.duplicate(true)
-		# 可产性 / 导入都走生成器那套上下文。用快照 —— `line_contexts()` 会跑
-		# `ensure_derived()` 并回写站位置；取消对话框时不能悄悄动过用户布局。
-		var snap := YardLayout.snapshot(layout)
-		_layout_snap = snap
-		_line_ctxs = ConfigFallback.line_contexts(snap)
-		for r0 in snap.rails:
-			var rd := r0 as Dictionary
-			if str(rd.get("kind", "")) != "pallet" \
-					or str(rd.get("role", "")) != "forward":
-				continue
-			var lid := str(rd.get("line_id", ""))
-			if lid == "":
-				continue
-			_line_infos[lid] = {
-				"spec": ConfigFallback.line_spec(snap, rd),
-				"zone": str(rd.get("zone", "")),
-				"kind": str(rd.get("line_kind", "flexible_ring")),
-			}
+		_set_layout_context(layout)
+	_migrate_legacy_type_keys()
 	_normalize_cure_devices()
 	_eff_default = _compute_eff_default()
 	_ctx = ""
@@ -230,14 +240,77 @@ func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) ->
 	popup_centered()
 
 
+## 只更新"布局上下文"：快照 + 可产线 + 导入信息。
+## **不碰** `_craft` / `_types` / `_default_times` —— 对话框里的本地编辑要保住。
+func _set_layout_context(layout: YardLayout) -> void:
+	_line_ctxs = {}
+	_line_infos = {}
+	if layout == null:
+		_layout_snap = null
+		return
+	# 可产性 / 导入都走生成器那套上下文。用快照 —— `line_contexts()` 会跑
+	# `ensure_derived()` 并回写站位置；取消对话框时不能悄悄动过用户布局。
+	var snap := YardLayout.snapshot(layout)
+	_layout_snap = snap
+	_line_ctxs = ConfigFallback.line_contexts(snap)
+	for r0 in snap.rails:
+		var rd := r0 as Dictionary
+		if str(rd.get("kind", "")) != "pallet" \
+				or str(rd.get("role", "")) != "forward":
+			continue
+		var lid := str(rd.get("line_id", ""))
+		if lid == "":
+			continue
+		_line_infos[lid] = {
+			"spec": ConfigFallback.line_spec(snap, rd),
+			"zone": str(rd.get("zone", "")),
+			"kind": str(rd.get("line_kind", "flexible_ring")),
+		}
+
+
+func _on_layout_changed(layout: YardLayout) -> void:
+	if not visible or _layout_timer == null:
+		return
+	_pending_layout = layout
+	_layout_timer.start()   # 重新计时：连续拖动只刷新最后一次
+
+
+func _apply_pending_layout() -> void:
+	if _pending_layout == null or not visible:
+		return
+	var layout := _pending_layout
+	_pending_layout = null
+	_set_layout_context(layout)
+	_normalize_cure_devices()
+	var scroll := find_child("SpecScroll", true, false) as ScrollContainer
+	var sy := scroll.scroll_vertical if scroll != null else 0
+	_rebuild()
+	if scroll != null:
+		scroll.scroll_vertical = sy
+	_return_mode_chk.disabled = _layout_snap == null
+	_refresh_return_info()
+	_refresh_flow_status()
+
+
 func _on_confirmed() -> void:
-	# 先发返回方式/流程：工作台收到后改 `_layout` / `AppState.craft`，
-	# 紧接着的 `saved` 会统一落盘。
+	_commit()
+
+
+## 保存（原来的"确定"）：先发返回方式/流程，工作台收到后改 `_layout` / `AppState.craft`，
+## 紧接着的 `saved` 会统一落盘。
+func _commit() -> void:
 	return_mode_saved.emit(_return_mode)
 	craft_saved.emit(CraftPlan.from_dict(_craft.to_dict()))
 	spec_qty_saved.emit(_spec_qty_map.duplicate(true))
 	saved.emit(_types.duplicate(), _default_times.duplicate(true),
 		_type_times.duplicate(true))
+
+
+## 「运行」= 保存 + 让工作台按当前布局/工艺生成并试运行。
+func _on_run_pressed() -> void:
+	_commit()
+	run_requested.emit()
+	hide()
 
 
 # ------------------------------------------------------------------ 台座返回
@@ -1968,6 +2041,11 @@ func _on_import_from_layout() -> void:
 		t.kind = str(info.get("kind", "flexible_ring"))
 		t.route_template = t.kind
 		t.due_h = -1.0
+		# 先绑可产线，这个 key 才能带上产线号
+		_bind_line(t)
+		var rk := _readable_type_key(t)
+		if rk != "":
+			t.key = rk
 		t.label = _label_for(t)
 		_types.append(t)
 		existing[sig] = true
@@ -2066,11 +2144,115 @@ func _label_for(t: BeamTypeDef) -> String:
 
 func _relabel(t: BeamTypeDef) -> void:
 	t.label = _label_for(t)
-	if t.key == "":
-		t.key = _next_key()
 	# 截面/梁长/边中一改，可产性和自动绑定的产线都可能变。
 	_bind_line(t)
+	_retag_if_readable(t)
 	_refresh_line_cell(t)
+
+
+## 梁型 key 用「产线 + 规格」生成，例如 `L01_30m_box`、`L02_30m_t_mid`。
+## 规格/产线变了就跟着改名（key 是 route 名；不留 `C01` 这种流水号）。
+## 老项目里的 `C01..` 在打开时也走同一套迁移（见 `_migrate_legacy_type_keys`）。
+func _retag_if_readable(t: BeamTypeDef) -> void:
+	# **只给还没有可读 key 的梁型改一次**（空 / 旧流水号 C01）。
+	# 已经生成好的 `L01_30m_box` 是一个稳定 id：改规格不再改名，
+	# 否则需求行/流程分配/历史目录里的路线名都会跟着漂。
+	if str(t.key) != "" and not _is_legacy_auto_key(str(t.key)):
+		return
+	var old := str(t.key)
+	var nk := _readable_type_key(t)
+	if nk == "" or nk == old:
+		return
+	_rename_type_key(t, old, nk)
+
+
+func _readable_type_key(t: BeamTypeDef) -> String:
+	# 规格没填完整就先不生成 —— 否则用户先点截面会得到一个半截 key，
+	# 再填梁长时它已经不是 `C` 流水号，就不会再更新了。
+	if t.length_m <= 0.0 or t.section.strip_edges() == "":
+		return ""
+	var parts: Array = []
+	var line := _key_part(t.line)
+	if line != "":
+		parts.append(line)
+	parts.append(_num(t.length_m).replace(".", "_") + "m")
+	parts.append(_key_part(t.section))
+	var mold := _key_part(t.mold)
+	if mold != "":
+		parts.append(mold)
+	var base := "_".join(parts)
+	var key := base
+	var n := 2
+	while true:
+		var clash := false
+		for t0 in _types:
+			var other := t0 as BeamTypeDef
+			if other == t:
+				continue
+			if str(other.key) == key:
+				clash = true
+				break
+		if not clash:
+			return key
+		key = "%s_%d" % [base, n]
+		n += 1
+	return key
+
+
+func _key_part(s: String) -> String:
+	var out := ""
+	for i in s.strip_edges().length():
+		var ch := s.strip_edges()[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") \
+				or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-":
+			out += ch
+		else:
+			out += "_"
+	return out.strip_edges().trim_suffix("_").trim_prefix("_")
+
+
+func _is_legacy_auto_key(k: String) -> bool:
+	if k.length() < 2 or k[0] != "C":
+		return false
+	for i in range(1, k.length()):
+		var ch := k[i]
+		if ch < "0" or ch > "9":
+			return false
+	return true
+
+
+## key 改名必须把所有**按 type key 索引**的本地状态一起搬走，
+## 否则已分配的流程/需求行/用时覆盖会在保存时对不上。
+func _rename_type_key(t: BeamTypeDef, old: String, new_key: String) -> void:
+	if old == new_key:
+		return
+	t.key = new_key
+	if old != "" and _craft.assignments.has(old):
+		var fid := str(_craft.assignments[old])
+		_craft.assignments.erase(old)
+		_craft.assignments[new_key] = fid
+	for r0 in _rows:
+		var r := r0 as DemandRow
+		if r.beam_type == old:
+			r.beam_type = new_key
+	for d in [_type_times, _flow_expanded, _line_labels, _line_qty_labels,
+			_matches, _cells]:
+		var di := d as Dictionary
+		if old != "" and di.has(old):
+			di[new_key] = di[old]
+			di.erase(old)
+	if _ctx == old:
+		_ctx = new_key
+	if _step == old:
+		_step = new_key
+
+
+## 打开项目时把老流水号 key（`C01..`）迁成可读 key；用户手改的 key 不动。
+func _migrate_legacy_type_keys() -> void:
+	for t0 in _types:
+		var t := t0 as BeamTypeDef
+		if _is_legacy_auto_key(str(t.key)):
+			_retag_if_readable(t)
 
 
 func _type_label(key: String) -> String:

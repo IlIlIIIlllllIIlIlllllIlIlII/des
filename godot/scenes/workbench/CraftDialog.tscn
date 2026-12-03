@@ -74,6 +74,12 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "＋ 添加规格"
 
+[node name="RunBtn" type="Button" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "运行"
+tooltip_text = "保存当前工艺，按布局生成工序链并试运行；跑通后进入「施工回放」"
+
 [node name="ImportNote" type="Label" parent="Body/Toolbar"]
 unique_name_in_owner = true
 layout_mode = 2

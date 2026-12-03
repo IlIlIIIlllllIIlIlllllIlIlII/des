@@ -12,6 +12,7 @@ func _initialize() -> void:
 	_test_scenario_and_route()
 	_test_same_spec_pallets_share_pool()
 	_test_missing_return_rail_is_error()
+	_test_unzoned_return_serves_single_zone()
 
 	if _fails.is_empty():
 		printerr("PALLET RETURN OK")
@@ -104,6 +105,23 @@ func _test_missing_return_rail_is_error() -> void:
 			(r as Dictionary)["role"] = "forward"
 	var errs := ConfigFallback._parking_errors(l)
 	_ok(errs.size() > 0, "没有返回线时启用停车区必须报硬错")
+
+
+## 返回线属性面板没有工区字段：单工区布局里它 zone 为空时，
+## 必须归到唯一那个工区，否则会误报「工区 Z1 没有返回线」。
+func _test_unzoned_return_serves_single_zone() -> void:
+	var l := _layout_with_return(30.0)
+	for r in l.rails:
+		if str((r as Dictionary).get("role", "")) == "return":
+			(r as Dictionary)["zone"] = ""
+	var space := GeneratorUtil.parking_space_m(l)
+	_ok(is_equal_approx(float(space.get("Z1", -1.0)), 30.0),
+		"单工区时，空 zone 的返回线该算进 Z1，实际 %s" % str(space))
+	var errs := ConfigFallback._parking_errors(l)
+	_ok(errs.is_empty(), "单工区 + 空 zone 返回线不该报错，实得 %s" % str(errs))
+	var sc := ConfigFallback.scenario_params(l)
+	_ok(int(sc.extra_resources.get("parking_Z1", 0)) == 30,
+		"停车区资源仍该是 parking_Z1=30，实际 %s" % str(sc.extra_resources))
 
 
 # ---------------------------------------------------------------------------

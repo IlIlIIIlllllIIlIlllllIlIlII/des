@@ -116,6 +116,9 @@ var cfg: Dictionary = {}           # {python_path, repo_root, project_root, proj
 var _job = null                    # ChatJob 或 RunJob
 var _job_kind := ""                # "chat" | "digest" | "parse" | "trial"
 var _pending := ""                 # "revise" | "repair" | "start"
+## 兜底生成后，等异步的"工序清单"（digest）结束就自动接着试运行。
+## 不设这个标记的话，调用方刚 use_fallback() 就会撞上 S_DIGESTING，试运行被拒。
+var _trial_after_chain := false
 
 
 func _init(layout_: YardLayout, constraints_: String, client_: ChatClient, cfg_: Dictionary) -> void:
@@ -694,6 +697,36 @@ func chain_label() -> String:
 			return "（还没有工序链）"
 
 
+## 兜底生成 + 试运行一次做完。「运行」按钮走这里：
+## `use_fallback()` 会异步去出工序清单，清单回来后才允许试运行。
+func use_fallback_and_trial() -> Dictionary:
+	if _busy():
+		return _no("正在忙（%s）—— 等这一步完了再运行。" % stage)
+	_trial_after_chain = true
+	var r := use_fallback()
+	if not bool(r.get("ok", false)):
+		_trial_after_chain = false
+		return r
+	if state == S_FAILED or state == S_NO_LAYOUT:
+		_trial_after_chain = false
+		return _no(error_text)
+	if not _busy():
+		# 没有 digest（链为空之类）→ 直接试运行
+		var tr := trial_run()
+		if not bool(tr.get("ok", false)):
+			_trial_after_chain = false
+		return tr
+	return _ok()
+
+
+func _maybe_trial_after_chain() -> void:
+	if not _trial_after_chain:
+		return
+	_trial_after_chain = false
+	if state == S_READY:
+		trial_run()
+
+
 ## 链就位之后的固定动作：写 staging（试运行与落盘的输入）→ 让后端解析器出清单。
 ## **清单由后端算**：前端没有 TOML reader，自己扫一遍就是第二份会漂开的读取器。
 func _after_chain() -> void:
@@ -720,11 +753,13 @@ func _on_digest(res: Dictionary) -> void:
 			error_text = str(r["errors"])
 			state = S_FAILED
 			stage = "后端解析没过"
+			_trial_after_chain = false
 			return
 		# 环境/工具问题：**链没问题，不判失败**（判了就是白丢一份可用的配置）
 		_warn_add("no_digest", str(r["errors"]))
 		state = S_READY
 		stage = "%s：链就绪（清单没出来，打 `:show` 看原文）" % chain_label()
+		_maybe_trial_after_chain()
 		return
 	chain_routes = r["routes"] as Array
 	chain_parallel = r["parallel"] as Array
@@ -743,6 +778,7 @@ func _on_digest(res: Dictionary) -> void:
 		var unused := ChainUsage.unused_keys(must, chain_routes, chain_parallel)
 		if not unused.is_empty():
 			_warn_add("unused_keys", ChainUsage.warning_text(unused))
+	_maybe_trial_after_chain()
 
 
 func _model_label() -> String:
