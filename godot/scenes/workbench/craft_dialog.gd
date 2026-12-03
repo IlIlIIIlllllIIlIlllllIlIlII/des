@@ -22,18 +22,27 @@ signal spec_qty_saved(qty: Dictionary)
 const DEFAULT_CTX := "__default__"
 const SECTIONS := [["box", "小箱梁"], ["t", "单T梁"], ["double_t", "双T梁"], ["", "未设置"]]
 const MOLDS := [["", "不区分"], ["edge", "边梁"], ["mid", "中梁"]]
-const W_SPEC := 260.0
-const W_LINE := 100.0
-const W_FLOW := 280.0
-const W_SECTION := 90.0
+const W_SPEC := 300.0
+const W_LINE := 110.0
+const W_FLOW := 320.0
+const W_SECTION := 100.0
 ## SpinBox 的固有最小宽度 ≈ 91px（LineEdit + 上下钮）。列宽必须 ≥ 这个数，
 ## 否则数字框会顶宽标题列，后面的列**整排错位**（2026-11-29 实测 78/70 时错 14px）。
-const W_LENGTH := 92.0
-const W_MOLD := 90.0
-const W_QTY := 92.0
-const W_ALLOC := 80.0
-const W_PROC := 60.0
-const W_DEL := 28.0
+const W_LENGTH := 104.0
+const W_MOLD := 100.0
+const W_QTY := 104.0
+const W_ALLOC := 90.0
+const W_PROC := 68.0
+const W_DEL := 32.0
+## 这个对话框自己的字号（比全局大一号，窗口也更大）。
+const FONT_SMALL := 13
+const FONT_BODY := 14
+## 设计尺寸（逻辑像素）。打开时按主窗口的 UI 缩放一起放大，
+## 否则主窗口全屏后字变大、这个原生对话框还是 14px 固定大小。
+const DESIGN_W := 1400
+const DESIGN_H := 860
+const DESIGN_MIN_W := 1240
+const DESIGN_MIN_H := 780
 const SEP := 4
 
 @onready var _show_triple: CheckBox = %ShowTriple
@@ -106,6 +115,15 @@ func _ready() -> void:
 	_vary.toggled.connect(_on_vary_toggled)
 	_reset.pressed.connect(_on_reset)
 	_build_header()
+	# .tscn 里的静态控件默认吃主题字号；这里统一放大一档（动态控件各自有覆盖）。
+	for c in find_children("*", "Control", true, false):
+		var ctl := c as Control
+		if ctl is Label or ctl is Button or ctl is LineEdit or ctl is SpinBox \
+				or ctl is OptionButton:
+			ctl.add_theme_font_size_override("font_size", FONT_BODY)
+	for b in [get_ok_button(), get_cancel_button()]:
+		if b is Button:
+			(b as Button).add_theme_font_size_override("font_size", FONT_BODY)
 	# 旧“工序用时格子”表头/编辑器退场：工艺表本身就是层级树，工序在产线里展开。
 	_table_head.visible = false
 	_show_triple.visible = false
@@ -115,17 +133,45 @@ func _ready() -> void:
 	_editor_row.visible = false
 	_editor_enabled(false)
 	for l in [_cell_label, _total, _import_note, _return_info, _flow_status]:
-		(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		(l as Label).add_theme_font_size_override("font_size", FONT_SMALL)
 	_cell_label.add_theme_color_override("font_color", UiStyle.MUTED)
 	_import_note.add_theme_color_override("font_color", UiStyle.MUTED)
 	_return_info.add_theme_color_override("font_color", UiStyle.MUTED)
 	_flow_status.add_theme_color_override("font_color", UiStyle.MUTED)
 	var ft := %FlowTitle as Label
-	ft.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	ft.add_theme_font_size_override("font_size", FONT_SMALL)
 	ft.add_theme_color_override("font_color", UiStyle.MUTED)
 
 
+## 主窗口用 `canvas_items` 拉伸，全屏/拉大窗口时整套 UI 会等比放大；
+## 原生子窗口不会自动继承这份缩放 —— 这里按主窗口高度算一个系数，
+## 让对话框的**窗口尺寸和字体一起放大**，看起来和主界面同一档。
+func _apply_ui_scale() -> void:
+	var base_w := float(ProjectSettings.get_setting("display/window/size/viewport_width", 1600))
+	var base_h := float(ProjectSettings.get_setting("display/window/size/viewport_height", 900))
+	var k := 1.0
+	if get_tree().root != null and base_w > 0.0 and base_h > 0.0:
+		# 主窗口用 aspect=expand：按较小的那一维缩放；**缩小时 k 也要小于 1**。
+		k = minf(float(get_tree().root.size.x) / base_w,
+			float(get_tree().root.size.y) / base_h)
+	k = clampf(k, 0.55, 2.5)
+	# 别把窗口顶到屏幕外（usable 已排除任务栏，只再留标题栏）。
+	var usable := DisplayServer.screen_get_usable_rect(
+		DisplayServer.window_get_current_screen()).size
+	if usable.x > 0 and usable.y > 0:
+		k = minf(k, (float(usable.x) - 40.0) / float(DESIGN_W))
+		k = minf(k, (float(usable.y) - 60.0) / float(DESIGN_H))
+	k = clampf(k, 0.5, 2.5)
+	content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	content_scale_factor = k
+	# ⚠ 先缩 min_size 再设 size：反过来的话，旧的最小尺寸会把 size 夹住，
+	# 主窗口缩小后对话框会"怎么重开都是大尺寸"。
+	min_size = Vector2i(roundi(DESIGN_MIN_W * k), roundi(DESIGN_MIN_H * k))
+	size = Vector2i(roundi(DESIGN_W * k), roundi(DESIGN_H * k))
+
+
 func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) -> void:
+	_apply_ui_scale()
 	_types.clear()
 	_rows.clear()
 	if plan != null:
@@ -357,14 +403,14 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 	var nm := LineEdit.new()
 	nm.text = flow.name
 	nm.custom_minimum_size = Vector2(240, 0)
-	nm.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	nm.add_theme_font_size_override("font_size", FONT_BODY)
 	nm.text_changed.connect(func(txt: String) -> void:
 		flow.name = txt.strip_edges()
 		_refresh_flow_status())
 	head.add_child(nm)
 	var fid := Label.new()
 	fid.text = flow.id
-	fid.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	fid.add_theme_font_size_override("font_size", FONT_SMALL)
 	fid.add_theme_color_override("font_color", UiStyle.MUTED)
 	head.add_child(fid)
 	var cp2 := Button.new()
@@ -396,12 +442,12 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 6)
-	for pair in [["#", 34.0], ["工序", 124.0], ["最快", 58.0], ["常规", 58.0],
-			["最慢", 58.0], ["设备", 250.0], ["人力", 170.0], ["", 86.0]]:
+	for pair in [["#", 34.0], ["工序", 150.0], ["最快", 66.0], ["常规", 66.0],
+			["最慢", 66.0], ["设备", 300.0], ["人力", 200.0], ["", 96.0]]:
 		var l := Label.new()
 		l.text = str(pair[0])
 		l.custom_minimum_size = Vector2(float(pair[1]), 0)
-		l.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		l.add_theme_font_size_override("font_size", FONT_SMALL)
 		l.add_theme_color_override("font_color", UiStyle.MUTED)
 		hdr.add_child(l)
 	panel.add_child(hdr)
@@ -434,7 +480,7 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 	var no := Label.new()
 	no.text = num_text
 	no.custom_minimum_size = Vector2(34, 0)
-	no.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	no.add_theme_font_size_override("font_size", FONT_SMALL)
 	row.add_child(no)
 
 	var nm := LineEdit.new()
@@ -444,8 +490,8 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 	if shown != step.name:
 		step.name = shown
 	nm.text = shown
-	nm.custom_minimum_size = Vector2(124, 0)
-	nm.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	nm.custom_minimum_size = Vector2(150, 0)
+	nm.add_theme_font_size_override("font_size", FONT_BODY)
 	nm.placeholder_text = "工序名"
 	nm.text_changed.connect(func(txt: String) -> void:
 		step.name = txt
@@ -457,8 +503,8 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 		sp.min_value = 0.0
 		sp.max_value = 10000.0
 		sp.step = 0.5
-		sp.custom_minimum_size = Vector2(58, 0)
-		sp.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+		sp.custom_minimum_size = Vector2(66, 0)
+		sp.add_theme_font_size_override("font_size", FONT_BODY)
 		sp.set_value_no_signal(float(step.duration[k]))
 		sp.value_changed.connect(func(v: float) -> void:
 			step.duration[k] = float(v)
@@ -467,7 +513,7 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 
 	var devs := HBoxContainer.new()
 	devs.add_theme_constant_override("separation", 2)
-	devs.custom_minimum_size = Vector2(250, 0)
+	devs.custom_minimum_size = Vector2(300, 0)
 	devs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	# ⚠ 不能用 `_append_to.bind(arr)`：`bind` 把参数**追加在调用参数之后**，
 	# 回调实际会变成 `_append_to(v, arr)` —— 运行时第一参是 String、函数却要 Array。
@@ -478,7 +524,7 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 
 	var crews := HBoxContainer.new()
 	crews.add_theme_constant_override("separation", 2)
-	crews.custom_minimum_size = Vector2(170, 0)
+	crews.custom_minimum_size = Vector2(200, 0)
 	_tag_editor(crews, step.crews, _crew_options(t),
 		func(v: String) -> void: _append_to(step.crews, v),
 		func(v: String) -> void: _remove_from(step.crews, v))
@@ -517,14 +563,14 @@ func _tag_editor(box: HBoxContainer, values: Array[String], options: Array,
 		var b := Button.new()
 		# 标签给人看中文；数据里仍然是资源键（键要跟布局/生成器对齐）。
 		b.text = _resource_label(str(v)) + " ×"
-		b.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		b.add_theme_font_size_override("font_size", FONT_SMALL)
 		b.tooltip_text = "点掉移除（%s）" % str(v)
 		b.pressed.connect(func() -> void: on_remove.call(str(v)))
 		box.add_child(b)
 	var add := Button.new()
 	add.text = "＋"
 	add.tooltip_text = "添加资源"
-	add.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	add.add_theme_font_size_override("font_size", FONT_SMALL)
 	add.pressed.connect(func() -> void: _choose_option(add, options, on_add))
 	box.add_child(add)
 
@@ -1176,7 +1222,7 @@ func _muted(text: String) -> Label:
 	var l := Label.new()
 	l.text = text
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	l.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	l.add_theme_font_size_override("font_size", FONT_SMALL)
 	l.add_theme_color_override("font_color", UiStyle.MUTED)
 	return l
 
@@ -1203,7 +1249,7 @@ func _build_header() -> void:
 		l.tooltip_text = str(e["label"])
 		l.custom_minimum_size = Vector2(W_PROC, 0)
 		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		l.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		l.add_theme_font_size_override("font_size", FONT_SMALL)
 		_table_head.add_child(l)
 	var del := Label.new()
 	del.custom_minimum_size = Vector2(W_DEL, 0)
@@ -1246,7 +1292,7 @@ func _hierarchy_header() -> HBoxContainer:
 		var l := Label.new()
 		l.text = str(pair[0])
 		l.custom_minimum_size = Vector2(float(pair[1]), 0)
-		l.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		l.add_theme_font_size_override("font_size", FONT_SMALL)
 		l.add_theme_color_override("font_color", UiStyle.MUTED)
 		row.add_child(l)
 	return row
@@ -1265,7 +1311,7 @@ func _build_spec_group(g: Dictionary) -> void:
 	tog.alignment = HORIZONTAL_ALIGNMENT_LEFT
 	tog.custom_minimum_size = Vector2(W_SPEC, 0)
 	tog.clip_text = true
-	tog.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	tog.add_theme_font_size_override("font_size", FONT_BODY)
 	tog.text = ("▾  " if open else "▸  ") + str(g["label"])
 	tog.tooltip_text = "%s（%d 条产线；数量看本行）" % [str(g["label"]), types.size()]
 	tog.toggled.connect(func(on: bool) -> void:
@@ -1408,7 +1454,7 @@ func _build_line_row(t: BeamTypeDef, multi_line: bool = false) -> void:
 	var line := Label.new()
 	line.custom_minimum_size = Vector2(W_LINE, 0)
 	line.clip_text = true
-	line.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	line.add_theme_font_size_override("font_size", FONT_BODY)
 	_line_labels[t.key] = line
 	row.add_child(line)
 	_refresh_line_cell(t)
@@ -1430,7 +1476,7 @@ func _build_line_row(t: BeamTypeDef, multi_line: bool = false) -> void:
 	else:
 		alloc.text = ""
 	alloc.tooltip_text = "这条产线已分配的数量（只读）；以规格数量为准"
-	alloc.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	alloc.add_theme_font_size_override("font_size", FONT_SMALL)
 	alloc.add_theme_color_override("font_color", UiStyle.MUTED)
 	row.add_child(alloc)
 	_line_qty_labels[t.key] = alloc
@@ -1447,7 +1493,7 @@ func _build_line_row(t: BeamTypeDef, multi_line: bool = false) -> void:
 		fl.add_theme_color_override("font_color", UiStyle.WARN)
 	elif f == null:
 		fl.add_theme_color_override("font_color", UiStyle.MUTED)
-	fl.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
+	fl.add_theme_font_size_override("font_size", FONT_BODY)
 	row.add_child(fl)
 	var rm := Button.new()
 	rm.text = "✕"
@@ -1553,7 +1599,7 @@ func _spec_row(t: BeamTypeDef) -> HBoxContainer:
 	var alloc := Label.new()
 	alloc.custom_minimum_size = Vector2(W_ALLOC, 0)
 	alloc.clip_text = true
-	alloc.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	alloc.add_theme_font_size_override("font_size", FONT_SMALL)
 	_line_labels[t.key] = alloc
 	row.add_child(alloc)
 	_refresh_line_cell(t)
@@ -1588,7 +1634,7 @@ func _cell_button(ctx: String, step: String) -> Button:
 	b.flat = true
 	b.custom_minimum_size = Vector2(W_PROC, 0)
 	b.focus_mode = Control.FOCUS_NONE
-	b.add_theme_font_size_override("font_size", 10)
+	b.add_theme_font_size_override("font_size", 12)
 	b.pressed.connect(_on_cell_pressed.bind(ctx, step))
 	return b
 
