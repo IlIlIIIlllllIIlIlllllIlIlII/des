@@ -36,6 +36,15 @@ func _initialize() -> void:
 		"窗口宽高应始终按设计比例 1400:860 等比缩放，size=%s min=%s factor=%s wb_scale=%s ratio=%.4f"
 			% [str(_dlg.size), str(_dlg.min_size), str(_dlg.content_scale_factor),
 				str(_wb.get("_ui_scale")), ratio])
+	# 台座回程：工艺配置和左栏都必须能选到「线上循环 + 返回缓冲」。
+	var dopt := _dlg.get("_return_mode_chk") as OptionButton
+	_ok(dopt != null and dopt.item_count == 3,
+		"工艺配置的台座返回下拉应有 3 种模式（旧/停车区/线上循环），实得 %d"
+			% (dopt.item_count if dopt != null else -1))
+	var wopt := _wb.get("_return_on") as OptionButton
+	_ok(wopt != null and wopt.item_count == 3,
+		"左栏台座返回下拉应有 3 种模式，实得 %d"
+			% (wopt.item_count if wopt != null else -1))
 
 	# 本地流程库里的东西，刷新布局时不能丢
 	var f := CraftFlow.new()

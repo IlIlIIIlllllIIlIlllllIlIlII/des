@@ -24,6 +24,8 @@ signal run_requested
 const DEFAULT_CTX := "__default__"
 const SECTIONS := [["box", "小箱梁"], ["t", "单T梁"], ["double_t", "双T梁"], ["", "未设置"]]
 const MOLDS := [["", "不区分"], ["edge", "边梁"], ["mid", "中梁"]]
+## 台座回程方式下拉的顺序（索引 ↔ `layout.pallet_return_mode`）。
+const RETURN_MODES := ["", "gantry_parking", "line_buffer"]
 const W_SPEC := 300.0
 const W_LINE := 110.0
 const W_FLOW := 320.0
@@ -54,7 +56,7 @@ const SCREEN_FILL := 0.72
 const SEP := 4
 
 @onready var _show_triple: CheckBox = %ShowTriple
-@onready var _return_mode_chk: CheckBox = %ReturnModeCheck
+@onready var _return_mode_chk: OptionButton = %ReturnModeCheck
 @onready var _return_info: Label = %ReturnInfo
 @onready var _import_btn: Button = %ImportBtn
 @onready var _run_btn: Button = %RunBtn
@@ -132,7 +134,11 @@ func _ready() -> void:
 	_import_btn.pressed.connect(_on_import_from_layout)
 	_run_btn.pressed.connect(_on_run_pressed)
 	_show_triple.toggled.connect(func(_on: bool) -> void: _refresh_cells())
-	_return_mode_chk.toggled.connect(_on_return_mode_toggled)
+	_return_mode_chk.clear()
+	_return_mode_chk.add_item("旧模型（空台座沿轨道回程）")
+	_return_mode_chk.add_item("龙门吊 + 停车区（旧）")
+	_return_mode_chk.add_item("线上循环 + 返回缓冲（新）")
+	_return_mode_chk.item_selected.connect(_on_return_mode_selected)
 	_low.value_changed.connect(_on_editor_spin.bind(0))
 	_mode.value_changed.connect(_on_editor_spin.bind(1))
 	_high.value_changed.connect(_on_editor_spin.bind(2))
@@ -250,7 +256,7 @@ func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) ->
 	_show_triple.set_pressed_no_signal(false)
 	_rebuild()
 	_editor_enabled(false)
-	_return_mode_chk.set_pressed_no_signal(_return_mode == "gantry_parking")
+	_return_mode_chk.select(_return_mode_index(_return_mode))
 	_return_mode_chk.disabled = _layout_snap == null
 	_refresh_return_info()
 	_popup_at_screen_center()
@@ -342,24 +348,43 @@ func _on_run_pressed() -> void:
 
 # ------------------------------------------------------------------ 台座返回
 
-func _on_return_mode_toggled(on: bool) -> void:
-	var want := "gantry_parking" if on else ""
+func _on_return_mode_selected(idx: int) -> void:
+	if idx < 0 or idx >= RETURN_MODES.size():
+		return
+	var want: String = str(RETURN_MODES[idx])
+	if want == _return_mode:
+		return
 	if want != "" and _layout_snap != null:
 		# 用快照试一下：没有返回线 / 台车比返回线还长 → 不能开，也不改布局。
 		var probe := YardLayout.snapshot(_layout_snap)
 		probe.pallet_return_mode = want
 		var errs := ConfigFallback._parking_errors(probe)
 		if not errs.is_empty():
-			_return_mode_chk.set_pressed_no_signal(false)
+			_return_mode_chk.select(_return_mode_index(_return_mode))
 			_return_info.text = "不能启用：" + str(errs[0])
 			return
 	_return_mode = want
 	_refresh_return_info()
 
 
+func _return_mode_index(mode_name: String) -> int:
+	var i := RETURN_MODES.find(mode_name)
+	return 0 if i < 0 else i
+
+
 func _refresh_return_info() -> void:
 	if _layout_snap == null:
 		_return_info.text = "未载入布局"
+		return
+	if _return_mode == "line_buffer":
+		var space_lb := GeneratorUtil.parking_space_m(_layout_snap)
+		if space_lb.is_empty():
+			_return_info.text = "线上循环：没有返回线，缓冲长度算不出来"
+			return
+		var total_lb := 0.0
+		for z in space_lb:
+			total_lb += float(space_lb[z])
+		_return_info.text = "线上循环：起始位接梁 → 末端进返回缓冲（按米 FIFO）；返回线共 %.0f m" % total_lb
 		return
 	if _return_mode != "gantry_parking":
 		_return_info.text = "旧模型：空台座沿轨道自己回程"

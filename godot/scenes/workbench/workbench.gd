@@ -103,8 +103,9 @@ var _edit_only: Array[Control] = []
 @onready var _policy_body: Control = %PolicyBody
 ## 台座返回正文：开关 + 自动算出来的停车容量摘要。
 @onready var _return_body: Control = %ReturnBody
-@onready var _return_on: CheckButton = %ReturnOn
+@onready var _return_on: OptionButton = %ReturnOn
 @onready var _return_summary: Label = %ReturnSummary
+@onready var _return_hint: Label = %ReturnHint
 ## 五个工种 → 各自的 SpinBox。键与 `ConfigFallback.CREW_TRADES` 一致。
 @onready var _crew_spins: Dictionary = {
 	"rebar": %RebarSpin, "form": %FormSpin, "pour": %PourSpin,
@@ -175,6 +176,8 @@ var _run_watch := false
 ## 主界面 UI 缩放（canvas_items stretch 的等效系数）。工艺配置原生窗口读它，
 ## 让窗口尺寸/字号和主界面同一档；`_process` 每帧同步。
 var _ui_scale := 1.0
+## 台座回程方式下拉的顺序（索引 ↔ `layout.pallet_return_mode`）。
+const RETURN_MODES := ["", "gantry_parking", "line_buffer"]
 ## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
 var _mode_btns: Dictionary = {}
 
@@ -1033,7 +1036,11 @@ func _bind_ui() -> void:
 	_crew_toggle.toggled.connect(_on_crew_toggled)
 	_policy_toggle.toggled.connect(_on_policy_toggled)
 	_return_toggle.toggled.connect(_on_return_toggled)
-	_return_on.toggled.connect(_on_return_mode_toggled)
+	_return_on.clear()
+	_return_on.add_item("旧模型（空台座沿轨道回程）")
+	_return_on.add_item("龙门吊 + 停车区（旧）")
+	_return_on.add_item("线上循环 + 返回缓冲（新）")
+	_return_on.item_selected.connect(_on_return_mode_selected)
 	for l in _policy_body.get_children():
 		if l is Label:
 			(l as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
@@ -1249,11 +1256,14 @@ func _run_error_copy_text() -> String:
 		lines.append("错误类型：" + str(_gen.error_kind))
 	lines.append("项目：" + AppState.project_dir)
 	lines.append("方案：" + AppState.scheme_root)
+	var err_text := str(_gen.error_text).strip_edges()
 	var reason := str(_gen.trial.get("reason", "")).strip_edges()
-	if reason != "":
+	# 试运行失败时 `_on_trial()` 把同一个原因同时写进 `trial.reason` 和
+	# `error_text`；两边都拼就会整段 traceback 出现两遍。
+	if reason != "" and reason != err_text:
 		lines.append("试运行原因：" + reason)
 	lines.append("")
-	lines.append(str(_gen.error_text).strip_edges())
+	lines.append(err_text)
 	return "\n".join(lines).strip_edges()
 
 
@@ -5249,24 +5259,24 @@ func _on_return_toggled(on: bool) -> void:
 	_refresh_return_summary()
 
 
-## 开启 / 关闭「龙门吊 + 停车区」。
-## **容量不在这里填**：由返回线长度 ÷ 台车长度现算。没有返回线时不能开 ——
+## 切换台座回程方式：旧模型 / 龙门吊+停车区 / 线上循环+返回缓冲。
+## **容量不在这里填**：由返回线长度现算。没有返回线时不能开 ——
 ## 否则台座会在运行时无限等一个不存在的停车位。
-func _on_return_mode_toggled(on: bool) -> void:
-	if _layout == null:
+func _on_return_mode_selected(idx: int) -> void:
+	if _layout == null or idx < 0 or idx >= RETURN_MODES.size():
 		return
-	if on:
-		var prev := _layout.pallet_return_mode
-		_layout.pallet_return_mode = "gantry_parking"
+	var want: String = str(RETURN_MODES[idx])
+	var prev := _layout.pallet_return_mode
+	if want == prev:
+		return
+	_layout.pallet_return_mode = want
+	if want != "":
 		var errs := ConfigFallback._parking_errors(_layout)
 		if not errs.is_empty():
 			_layout.pallet_return_mode = prev
-			_show_toast("不能启用台座停车区：%s" % str(errs[0]))
-			_return_on.set_pressed_no_signal(false)
+			_show_toast("不能启用台座返回：%s" % str(errs[0]))
 			_refresh_return_summary()
 			return
-	else:
-		_layout.pallet_return_mode = ""
 	_auto_err = _write_now()
 	_refresh_return_summary()
 	if _gen != null:
@@ -5274,29 +5284,43 @@ func _on_return_mode_toggled(on: bool) -> void:
 		_gen.set_layout(YardLayout.snapshot(_layout))
 
 
-## 回填开关 + 摘要。布局换了（载入/新建/撤销）也走这里。
+func _return_mode_index(mode: String) -> int:
+	var i := RETURN_MODES.find(mode)
+	return 0 if i < 0 else i
+
+
+## 回填下拉 + 摘要。布局换了（载入/新建/撤销）也走这里。
 func _refresh_return_summary() -> void:
 	if _return_summary == null:
 		return
 	if _layout == null:
 		return
-	var on := _layout.uses_gantry_parking()
-	_return_on.set_pressed_no_signal(on)
+	var mode := _layout.pallet_return_mode
+	_return_on.select(_return_mode_index(mode))
 	var space := GeneratorUtil.parking_space_m(_layout)
 	var arrow := "▾  " if _return_toggle.button_pressed else "▸  "
-	if not on:
+	if mode == "":
 		_return_summary.text = "旧模型：空台座沿轨道自己回程"
 		_return_toggle.text = arrow + "台座返回 · 旧模型"
-		return
-	if space.is_empty():
-		_return_summary.text = "已启用，但布局里没有返回线 —— 生成配置会报错"
-		_return_toggle.text = arrow + "台座返回 · 龙门吊+停车区"
+		if _return_hint != null:
+			_return_hint.text = "旧模型：空台座沿轨道自己回程。"
 		return
 	var parts: PackedStringArray = []
 	var total := 0.0
 	for z in space:
 		total += float(space[z])
 		parts.append("%s %.0f m" % [str(z) if str(z) != "" else "默认区", float(space[z])])
+	if space.is_empty():
+		_return_summary.text = "已启用，但布局里没有返回线 —— 生成配置会报错"
+		_return_toggle.text = arrow + "台座返回 · " \
+			+ ("线上循环" if mode == "line_buffer" else "龙门吊+停车区")
+		return
+	if mode == "line_buffer":
+		_return_summary.text = "线上循环：起始位接梁 → 末端进返回缓冲（按米 FIFO）；返回线共 %.0f m" % total
+		_return_toggle.text = arrow + "台座返回 · 线上循环 · %.0f m" % total
+		if _return_hint != null:
+			_return_hint.text = "台座平时留在产线上：只有起始位能接新梁；卸梁后单向到末端、进返回缓冲（按米 FIFO），再由龙门吊 0h 送到下一条梁的起始位。缓冲只约束缓冲中的台座，不要求容纳全部车队。"
+		return
 	# 台车长度不是单一值：混规格时按各自实际长度动态占位，这里只给范围提示。
 	var lens := {}
 	for s in _layout.stations:
@@ -5313,6 +5337,8 @@ func _refresh_return_summary() -> void:
 	_return_summary.text = "返回线：%s（共 %.0f m）；台车长度 %s，按实际长度动态占位" \
 		% [" · ".join(parts), total, lt]
 	_return_toggle.text = arrow + "台座返回 · 龙门吊+停车区 · %.0f m" % total
+	if _return_hint != null:
+		_return_hint.text = "停车位 = 返回线长度 ÷ 台车长度（台车之间紧贴），自动算，不手填。开启后空台座不再沿轨空驶：由龙门吊 0h 搬回停车区。"
 
 
 ## 人员班组**就地**改数：一个动作一个结果 → 立刻写 `_layout.crews` + 落盘 + 作废试运行。

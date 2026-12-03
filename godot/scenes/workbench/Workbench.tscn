@@ -235,11 +235,10 @@ visible = false
 layout_mode = 2
 theme_override_constants/separation = 2
 
-[node name="ReturnOn" type="CheckButton" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
+[node name="ReturnOn" type="OptionButton" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(140, 0)
 layout_mode = 2
-text = "龙门吊 + 停车区（空台座 0h 搬回）"
 
 [node name="ReturnSummary" type="Label" parent="Root/CanvasStage/LeftPanel/Scroll/PaletteBox/ReturnBody"]
 unique_name_in_owner = true

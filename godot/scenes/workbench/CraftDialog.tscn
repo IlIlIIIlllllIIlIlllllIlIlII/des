@@ -36,11 +36,10 @@ custom_minimum_size = Vector2(72, 0)
 layout_mode = 2
 text = "台座返回"
 
-[node name="ReturnModeCheck" type="CheckBox" parent="Body/ReturnRow"]
+[node name="ReturnModeCheck" type="OptionButton" parent="Body/ReturnRow"]
 unique_name_in_owner = true
 layout_mode = 2
-text = "龙门吊 + 停车区（空台座 0h）"
-tooltip_text = "开启后空台座不再沿轨道空驶：由龙门吊 0h 搬回停车区。停车长度 = 返回线总长，台车按各自实际长度动态占位。"
+tooltip_text = "台座回程方式：旧模型（沿轨道自走）/ 龙门吊+停车区（旧简化）/ 线上循环+返回缓冲（新，只在起始位接梁、末端进缓冲）"
 
 [node name="ReturnInfo" type="Label" parent="Body/ReturnRow"]
 unique_name_in_owner = true
