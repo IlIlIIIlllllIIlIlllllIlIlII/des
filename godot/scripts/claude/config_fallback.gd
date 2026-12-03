@@ -680,6 +680,12 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	if ov.has("tension_jacks"): s.tension_jacks = int(ov["tension_jacks"])
 	if ov.has("grout_machines"): s.grout_machines = int(ov["grout_machines"])
 	if ov.has("gantry_cranes"): s.gantry_cranes = int(ov["gantry_cranes"])
+	# 多线模型：布局里没有 rebar 站、用户也没有显式覆盖 → 不保留内置默认 2。
+	# 生成链用的是 jig/crew_rebar，`rebar_station` 从未被申请；留着只会在报表/回放里
+	# 变成一个用户根本没配过的“钢筋加工区”孤儿资源。
+	# 老单线模型仍保留默认值：B32/T24 内置路线确实会 acquire `rebar_station`。
+	if line_count > 0 and not ov.has("rebar_stations"):
+		s.rebar_stations = 0
 	# 自定义资源 + 中文名
 	for k in ov:
 		var ks := str(k)

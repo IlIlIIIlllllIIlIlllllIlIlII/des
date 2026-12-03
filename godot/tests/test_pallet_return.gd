@@ -14,6 +14,7 @@ func _initialize() -> void:
 	_test_missing_return_rail_is_error()
 	_test_unzoned_return_serves_single_zone()
 	_test_line_buffer_generation()
+	_test_no_implicit_rebar()
 
 	if _fails.is_empty():
 		printerr("PALLET RETURN OK")
@@ -128,6 +129,16 @@ func _test_line_buffer_generation() -> void:
 	_ok(bool(board.get("empty_by_gantry", false)),
 		"line_buffer 的 pallet_to_form 也要带 empty_by_gantry")
 	_ok(stored, "line_buffer 的 place_storage 必须 release_bound，否则车队用完就停")
+
+
+## 多线布局没有 rebar 站、也没有显式覆盖 → 不该把 `ScenarioParams` 的内置默认 2
+## 写进 scenario。否则 trace/报表里会多一个从没被申请过的“钢筋加工区”。
+func _test_no_implicit_rebar() -> void:
+	var l := _layout_two_lines_same_spec()
+	GeneratorUtil.ensure_derived(l)
+	var sc := ConfigFallback.scenario_params(l)
+	_ok(sc.rebar_stations == 0,
+		"没有 rebar 站时不该注入 rebar_stations，实得 %d" % sc.rebar_stations)
 
 
 func _test_missing_return_rail_is_error() -> void:

@@ -469,12 +469,57 @@ func _res_keys_for_type(sd: StationDef) -> Array:
 		"storage": return [sd.id, "storage"]
 		"rebar": return ["rebar_station", "rebar_crew"]
 		"jigs":
-			match str(sd.params.get("part", "")):
-				"top": return ["top_jig"]
-				"bottom": return ["bottom_jig"]
-				_: return ["jig"]
+			return _jig_resource_keys(sd)
 		"bed": return ["bed"]          # 真正的「制梁台座」布局（台车模型下 bed 由移动台座体现）
 	return []
+
+
+## 胎架资源键：与生成器同一口径 ——
+##   · 声明了规格 → `ConfigFallback.jig_spec_key()` 的 (梁长, 截面, 部位) 共享键；
+##   · 老布局 → 按线 `top_jig_<line>` / `bottom_jig_<line>` / `jig_<line>`；
+##   · 再不行 → 全局 `jig`。
+## 选**trace 里真实存在**的那个候选；否则胎架会以“孤儿资源”落进底部设备带。
+func _jig_resource_keys(sd: StationDef) -> Array:
+	var cands := _jig_key_candidates(sd, _line_id_for_station(sd))
+	if _doc != null:
+		for k in cands:
+			if _doc.resources.has(str(k)):
+				return [str(k)]
+	return [str(cands[0])] if not cands.is_empty() else ["jig"]
+
+
+## 候选键按优先级排列（纯函数，测试直接调）。
+static func _jig_key_candidates(sd: StationDef, line_id: String) -> Array:
+	var part := str(sd.params.get("part", "")).strip_edges()
+	var lm := float(sd.params.get("length_m", 0.0))
+	var sec := str(sd.params.get("section", "")).strip_edges()
+	var cands: Array = []
+	if lm > 0.0 and sec != "":
+		cands.append(str(ConfigFallback.jig_spec_key(lm, sec, part)))
+	if line_id != "":
+		if part == "top":
+			cands.append("top_jig_" + line_id)
+		elif part == "bottom":
+			cands.append("bottom_jig_" + line_id)
+		else:
+			cands.append("jig_" + line_id)
+	cands.append("jig")
+	var out: Array = []
+	for k in cands:
+		if not out.has(k):
+			out.append(k)
+	return out
+
+
+## 站点挂在哪条前进线上（自由站没有 rail → 空）。
+func _line_id_for_station(sd: StationDef) -> String:
+	if _layout == null or sd.rail == "":
+		return ""
+	for r0 in _layout.rails:
+		var rd := r0 as Dictionary
+		if str(rd.get("id", "")) == sd.rail:
+			return str(rd.get("line_id", ""))
+	return ""
 
 
 ## trace 里有、布局里找不到的节点（会退化到别处画，提示一下）
