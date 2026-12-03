@@ -202,11 +202,10 @@ func _test_create_spec_line_and_jigs_rule() -> void:
 	await process_frame
 	var jig: StationDef = layout.stations[layout.stations.size() - 1]
 	_ok(jig.type == "jigs", "最后一个站该是刚拖下的胎架，实得 %s" % jig.type)
-	_ok(jig.rail == str(rail.get("id", "")),
-		"胎架拖到前进轨上仍该吸附成挂轨站，实得 rail=「%s」" % jig.rail)
+	_ok(jig.rail == "", "胎架是自由资源，拖到线上也不挂轨，实得 rail=「%s」" % jig.rail)
 	_ok(float(jig.params.get("length_m", 0.0)) == 24.0
 		and str(jig.params.get("section", "")) == "box",
-		"拖到产线上的胎架该自动继承本线规格，实得 %s" % str(jig.params))
+		"落在产线旁的胎架仍该继承本线规格，实得 %s" % str(jig.params))
 	GeneratorUtil.ensure_derived(layout)
 	var res2 := ConfigFallback.build(layout, plan)
 	_ok((res2["errors"] as PackedStringArray).is_empty(),
@@ -240,13 +239,19 @@ func _test_line_rail_edit() -> void:
 	var form := _station_of(sts, "form")
 	var pallet := _station_of(sts, "pallet")
 	var cure := _station_of(sts, "cure")
-	var jig := _station_of(sts, "jigs")
-	_ok(form != null and pallet != null and jig != null and cure != null, "本线四类资源该都在")
+	var jig: StationDef = null
+	for s0 in layout.stations:
+		if (s0 as StationDef).type == "jigs":
+			jig = s0 as StationDef
+			break
+	_ok(form != null and pallet != null and cure != null and jig != null,
+		"本线模板/台座/养护棚 + 自由胎架都该在")
 	if form == null or pallet == null or jig == null or cure == null:
 		return
 	_eq(str(form.params.get("section", "")), "t", "模板截面同步")
 	_eq(str(pallet.params.get("section", "")), "t", "台座截面同步")
-	_eq(str(jig.params.get("section", "")), "t", "胎架截面同步")
+	# 胎架自由：不随轨道面板改截面，要自己设。
+	_eq(str(jig.params.get("section", "")), "box", "自由胎架不该跟产线改截面")
 	_ok(not cure.params.has("section"), "养护棚不该有截面（它不区分箱/T）")
 
 	# 改边中（走面板控件）→ 只模板
@@ -274,10 +279,17 @@ func _test_line_rail_edit() -> void:
 	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 	var rail_len_m := a.distance_to(b) * layout.scale_m_per_px
-	var want_m := 4.0 * 30.0 + 3.0 * (_gap_px() * layout.scale_m_per_px)
+	# 胎架已经不挂轨，本线只剩 模板/台座/养护棚 三个框。
+	var want_m := 3.0 * 30.0 + 2.0 * (_gap_px() * layout.scale_m_per_px)
 	_ok(absf(rail_len_m - want_m) <= 0.2,
-		"线长该是四个 30m 框 + 3 个 1px 间隙：实得 %.2fm 想要 %.2fm" % [rail_len_m, want_m])
+		"线长该是三个 30m 框 + 2 个 1px 间隙：实得 %.2fm 想要 %.2fm" % [rail_len_m, want_m])
+	# 自由胎架不在线上；挪开它再验"本线无重叠"（它不该被产线重排挟持）。
+	jig.pos_px = Vector2(-2000.0, -2000.0)
 	_eq(str(_wb.call("_first_line_overlap", rail)), "", "重排后本线不该有不允许的重叠")
+
+	# 胎架自由 → 线规格改成 30m/t 后要自己把胎架规格也改过来，生成才干净
+	jig.params["length_m"] = 30.0
+	jig.params["section"] = "t"
 
 	# 更新计划里的型再到 30m/t/edge，生成该干净
 	var plan := _two_type_plan()

@@ -11,6 +11,7 @@ extends RefCounted
 
 var id: String = ""
 var type: String = ""
+## 自由站的 `pos_px` = **左侧边中心**（方便按左边缘对齐）；挂轨站仍是轨道上的中心点。
 var pos_px: Vector2 = Vector2.ZERO
 var label: String = ""
 var params: Dictionary = {}        # 附加数值参数（equipment: form_sets/concrete_placers/...；mover: speed_mps）
@@ -21,6 +22,18 @@ var plan_d_m: float = 1.0          # 平面尺寸：深（米）
 ## 工区（Z1/Z2/Z3）。依附轨道的站**不用填**：从轨道继承；只有自由站
 ## （存梁位/装车台等不挂轨的）才需要显式写。两条都有且冲突时生成前硬报错。
 var zone: String = ""
+
+## 画布上的最小显示尺寸（世界像素）：1×1 的资源也要放得下名字与尺寸标注。
+const MIN_DRAW_W_PX := 96.0
+const MIN_DRAW_D_PX := 68.0
+
+
+## 画布显示尺寸（世界像素）。`plan_w_m/plan_d_m` × 12 px/米，带最小保底。
+## **编辑器画框、重叠判定、回放包围盒都用这一份**，否则会出现"看着没叠、判定说叠了"。
+func draw_size_px(scale_m_per_px: float) -> Vector2:
+	var px_per_m := 1.0 / maxf(scale_m_per_px, 1e-3)
+	return Vector2(maxf(plan_w_m * px_per_m, MIN_DRAW_W_PX),
+		maxf(plan_d_m * px_per_m, MIN_DRAW_D_PX))
 
 
 func pos_m(scale_m_per_px: float) -> Vector2:

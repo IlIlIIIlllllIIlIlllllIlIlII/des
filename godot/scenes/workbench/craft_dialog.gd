@@ -171,6 +171,7 @@ func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) ->
 				"zone": str(rd.get("zone", "")),
 				"kind": str(rd.get("line_kind", "flexible_ring")),
 			}
+	_normalize_cure_devices()
 	_eff_default = _compute_eff_default()
 	_ctx = ""
 	_step = ""
@@ -319,6 +320,11 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 	var panel := VBoxContainer.new()
 	panel.add_theme_constant_override("separation", 4)
 	outer.add_child(panel)
+	var miss := _missing_jig_note(t)
+	if miss != "":
+		var w := _muted(miss)
+		w.add_theme_color_override("font_color", UiStyle.WARN)
+		panel.add_child(w)
 	var flow := _craft.flow_for_type(t.key)
 	if flow == null:
 		panel.add_child(_muted("这条产线还没有流程。可以创建标准流程，或从已有流程复制。"))
@@ -333,9 +339,16 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 		var cp := Button.new()
 		cp.text = "从已有流程复制"
 		cp.disabled = _craft.flows.is_empty()
-		cp.pressed.connect(_choose_template_for.bind(t))
+		cp.pressed.connect(_choose_template_for.bind(t, cp))
 		h.add_child(cp)
+		var link := Button.new()
+		link.text = "关联已有流程"
+		link.tooltip_text = "直接使用一条已有流程，不复制；多条线共用时改流程会一起影响"
+		link.disabled = _craft.flows.is_empty()
+		link.pressed.connect(_assign_existing_flow.bind(t, link))
+		h.add_child(link)
 		panel.add_child(h)
+		panel.add_child(_muted("这里改的是对话框里的副本；点右下角「保存」才写盘，取消则丢弃。"))
 		return outer
 
 	# 流程名 + 复制
@@ -359,6 +372,12 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 	cp2.tooltip_text = "深拷贝当前流程并绑定到这条线；原流程不变"
 	cp2.pressed.connect(_copy_flow_for.bind(t, flow))
 	head.add_child(cp2)
+	var link2 := Button.new()
+	link2.text = "关联已有流程"
+	link2.tooltip_text = "改绑到另一条已有流程，不复制；多条线共用时改流程会一起影响"
+	link2.disabled = _craft.flows.is_empty()
+	link2.pressed.connect(_assign_existing_flow.bind(t, link2))
+	head.add_child(link2)
 	var assign := str(_craft.assignments.get(t.key, ""))
 	if assign != "":
 		var off := Button.new()
@@ -368,6 +387,12 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 			_rebuild_flows())
 		head.add_child(off)
 	panel.add_child(head)
+	var users := _flow_users(flow.id)
+	if users > 1:
+		var share := _muted("这个流程被 %d 条产线共用；改工序、用时或资源会同步到所有共用线。"
+			% users)
+		share.add_theme_color_override("font_color", UiStyle.ACCENT)
+		panel.add_child(share)
 
 	var hdr := HBoxContainer.new()
 	hdr.add_theme_constant_override("separation", 6)
@@ -397,7 +422,8 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 	bar.add_child(val)
 	panel.add_child(bar)
 	panel.add_child(_muted("自动补：空台座移到模板位、模板位→养护棚、卸存梁、等架梁、装车"
-		+ "（灰色自动步不在这里编辑）"))
+		+ "（灰色自动步不在这里编辑）。改动只在这个对话框里，点右下角「保存」才写盘；"
+		+ "取消则全部丢弃。"))
 	return outer
 
 
@@ -412,7 +438,12 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 	row.add_child(no)
 
 	var nm := LineEdit.new()
-	nm.text = step.name
+	# 老流程把内部 key（`rebar_bind` 等）直接存成了名字；打开时换成中文。
+	# 写在 `text_changed` 连接**之前**，否则这一步会被当成用户编辑再存一遍。
+	var shown := _step_label(step.name)
+	if shown != step.name:
+		step.name = shown
+	nm.text = shown
 	nm.custom_minimum_size = Vector2(124, 0)
 	nm.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	nm.placeholder_text = "工序名"
@@ -438,15 +469,19 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 	devs.add_theme_constant_override("separation", 2)
 	devs.custom_minimum_size = Vector2(250, 0)
 	devs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	# ⚠ 不能用 `_append_to.bind(arr)`：`bind` 把参数**追加在调用参数之后**，
+	# 回调实际会变成 `_append_to(v, arr)` —— 运行时第一参是 String、函数却要 Array。
 	_tag_editor(devs, step.devices, _device_options(t),
-		_append_to.bind(step.devices), _remove_from.bind(step.devices))
+		func(v: String) -> void: _append_to(step.devices, v),
+		func(v: String) -> void: _remove_from(step.devices, v))
 	row.add_child(devs)
 
 	var crews := HBoxContainer.new()
 	crews.add_theme_constant_override("separation", 2)
 	crews.custom_minimum_size = Vector2(170, 0)
-	_tag_editor(crews, step.crews, _crew_options(),
-		_append_to.bind(step.crews), _remove_from.bind(step.crews))
+	_tag_editor(crews, step.crews, _crew_options(t),
+		func(v: String) -> void: _append_to(step.crews, v),
+		func(v: String) -> void: _remove_from(step.crews, v))
 	row.add_child(crews)
 
 	var par := Button.new()
@@ -480,9 +515,10 @@ func _tag_editor(box: HBoxContainer, values: Array[String], options: Array,
 		c.queue_free()
 	for v in values:
 		var b := Button.new()
-		b.text = str(v) + " ×"
+		# 标签给人看中文；数据里仍然是资源键（键要跟布局/生成器对齐）。
+		b.text = _resource_label(str(v)) + " ×"
 		b.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-		b.tooltip_text = "点掉移除"
+		b.tooltip_text = "点掉移除（%s）" % str(v)
 		b.pressed.connect(func() -> void: on_remove.call(str(v)))
 		box.add_child(b)
 	var add := Button.new()
@@ -499,7 +535,7 @@ func _choose_option(anchor: Button, options: Array, cb: Callable) -> void:
 		return
 	var pm := PopupMenu.new()
 	for i in options.size():
-		pm.add_item(str(options[i]), i)
+		pm.add_item(_resource_label(str(options[i])), i)
 	pm.id_pressed.connect(func(id: int) -> void:
 		cb.call(str(options[id]))
 		pm.queue_free())
@@ -527,11 +563,16 @@ func _device_options(t: BeamTypeDef) -> Array:
 		var s := str(v)
 		if s != "" and not out.has(s):
 			out.append(s)
-	for k in ["forms", "cures"]:
-		for v in (ctx.get(k, []) as Array):
-			add.call(v)
-	for k in ["jig_keys", "jigs", "jigs_top", "jigs_bottom"]:
-		for v in (ctx.get(k, []) as Array):
+	for v in (ctx.get("forms", []) as Array):
+		add.call(v)
+	# 养护棚是**槽位池**：流程只表达"要进养护"，具体进哪一座由引擎挑空闲的。
+	# 列出每个 cure 站会让人以为要指定棚号（线上有 2 座就出现 2 个选项）。
+	if not (ctx.get("cures", []) as Array).is_empty():
+		add.call("curing_shed")
+	# 胎架只列**真实存在的规格池**。`line_contexts` 在缺胎架时会兜一个池名
+	# （`jig_30_box`，容量 0）供报错点名 —— 那个不能进选择器，否则看起来像能选。
+	if not ConfigFallback.line_missing_jigs(ctx):
+		for v in (ctx.get("jig_keys", []) as Array):
 			add.call(v)
 	add.call("concrete_placer")
 	add.call("tension_jack")
@@ -539,12 +580,37 @@ func _device_options(t: BeamTypeDef) -> Array:
 	return out
 
 
-func _crew_options() -> Array:
+## 缺胎架时给面板看的提示；有胎架（或老布局）返回空串。
+func _missing_jig_note(t: BeamTypeDef) -> String:
+	var ctx: Dictionary = _line_ctxs.get(t.line, {})
+	if not ConfigFallback.line_missing_jigs(ctx):
+		return ""
+	var lm := float(ctx.get("line_length_m", 0.0))
+	var sec := str(ctx.get("line_section", ""))
+	var parts: Array = []
+	if lm > 0.0:
+		parts.append("%s m" % _num(lm))
+	if sec != "":
+		parts.append(str(ConfigFallback.SECTION_LABELS.get(sec, sec)))
+	var what := " ".join(parts) if not parts.is_empty() else "本线规格"
+	return "⚠ 缺 %s 胎架：布局里没有与本线模板同梁长/同截面的胎架，补上后才能生成配置" % what
+
+
+## 只列**这条线实际建模了**的班组：
+##   · 配了全梁场共享班组 → `crew_<trade>`（只列有正数的工种）；
+##   · 老布局没配 → 只有本线的 `rebar_crew_<line>`。
+## 别把 5 个工种全列出来 —— 没建模的键放进去只会在生成时变成 0 容量。
+func _crew_options(t: BeamTypeDef) -> Array:
+	var ctx: Dictionary = _line_ctxs.get(t.line, {})
 	var out: Array = []
+	var crew_keys: Dictionary = ctx.get("crew_keys", {})
 	for trade in ConfigFallback.CREW_TRADES:
-		var k := "crew_" + str(trade)
-		if not out.has(k):
+		var k := str(crew_keys.get(trade, ""))
+		if k != "" and not out.has(k):
 			out.append(k)
+	var legacy := str(ctx.get("crew_key", ""))
+	if legacy != "" and not out.has(legacy):
+		out.append(legacy)
 	return out
 
 
@@ -641,28 +707,61 @@ func _standard_flow(t: BeamTypeDef) -> CraftFlow:
 	if forms.is_empty() or cures.is_empty():
 		return null
 	var f := CraftFlow.new()
-	f.id = _unique_flow_id("flow_" + str(t.key).to_lower())
-	f.name = (t.label if t.label != "" else t.key) + "标准流程"
+	# 默认 id / 名字都用中文：id 只做键用（存 JSON、assignment），不给人当展示名，
+	# 但用户要求它也别是一串英文 —— 从规格标签生成，去掉空格和斜杠。
+	var disp := t.label.strip_edges()
+	if disp == "":
+		disp = _spec_group_label(t)
+	f.id = _unique_flow_id(_flow_id_base(disp))
+	f.name = disp + "标准流程"
 	var form := str(forms[0])
-	var cure := str(cures[0])
-	var jig_keys: Array = ctx.get("jig_keys", [])
-	var jig := str(jig_keys[0]) if not jig_keys.is_empty() else ""
+	var jig := ""
+	if not ConfigFallback.line_missing_jigs(ctx):
+		var jig_keys: Array = ctx.get("jig_keys", [])
+		jig = str(jig_keys[0]) if not jig_keys.is_empty() else ""
 	var crew_keys: Dictionary = ctx.get("crew_keys", {})
 	_std_row(f, "rebar_bind", jig, str(ctx.get("crew_key", "")))
 	_std_row(f, "formwork", form, str(crew_keys.get("form", "")))
 	_std_row(f, "pour", [form, "concrete_placer"], str(crew_keys.get("pour", "")))
 	_std_row(f, "wait_initial", form, "")
 	_std_row(f, "strip", form, str(crew_keys.get("form", "")))
-	_std_row(f, "cure", cure, "")
+	_std_row(f, "cure", "curing_shed", "")
 	_std_row(f, "tension", "tension_jack", str(crew_keys.get("tension", "")))
 	_std_row(f, "grout", "grout_machine", str(crew_keys.get("grout", "")))
 	return f
 
 
+## 老的流程按站写 cure id（c01a/c01b…）；养护棚其实是个池，**哪座由引擎挑**。
+## 打开时统一成 `curing_shed` 标记，并去掉同一步里的重复项 —— 否则两个棚就是两个标签。
+func _normalize_cure_devices() -> void:
+	if _layout_snap == null:
+		return
+	var cure_ids := {}
+	for s0 in _layout_snap.stations:
+		var sd := s0 as StationDef
+		if sd.type == "cure" or sd.type == "curing":
+			cure_ids[sd.id] = true
+	for f0 in _craft.flows:
+		for s0 in (f0 as CraftFlow).steps:
+			var s := s0 as CraftStep
+			var out: Array[String] = []
+			var saw_cure := false
+			for d0 in s.devices:
+				var d := str(d0)
+				if cure_ids.has(d) or d == "curing_shed":
+					if saw_cure:
+						continue
+					saw_cure = true
+					out.append("curing_shed")
+				else:
+					out.append(d)
+			s.devices.assign(out)
+
+
 func _std_row(f: CraftFlow, key: String, devices: Variant, crew: String) -> void:
 	var s := CraftStep.new()
 	s.id = _new_step_id(f)
-	s.name = key
+	s.name = _step_label(key)
 	s.duration = ConfigFallback.process_default(key).duplicate()
 	if devices is Array:
 		for d in (devices as Array):
@@ -684,27 +783,108 @@ func _unique_flow_id(base: String) -> String:
 	return fid
 
 
+## 默认流程 id：中文可读，不留空白/斜杠（它会被写进 JSON 和 assignment 键值）。
+func _flow_id_base(disp: String) -> String:
+	var s := disp.strip_edges() \
+		.replace(" ", "").replace("　", "") \
+		.replace("/", "_").replace("\\", "_")
+	return "流程_" + (s if s != "" else "标准")
+
+
+## 资源键 → 面板上的中文名。**键只在数据和生成器里用**，不直接给人看。
+func _resource_label(key: String) -> String:
+	var k := key.strip_edges()
+	if k.begins_with("crew_"):
+		var trade := k.trim_prefix("crew_")
+		if ConfigFallback.CREW_LABELS.has(trade):
+			return str(ConfigFallback.CREW_LABELS[trade])
+	# 老布局按线建班组：`rebar_crew_L01`。
+	if k.begins_with("rebar_crew"):
+		var line := k.trim_prefix("rebar_crew").trim_prefix("_")
+		return ("%s 钢筋班组" % line) if line != "" else "钢筋班组"
+	match k:
+		"concrete_placer": return "混凝土浇筑设备"
+		"tension_jack": return "张拉设备"
+		"grout_machine": return "压浆设备"
+		"bed": return "移动台座"
+		"curing_shed": return "养护棚"
+	# 布局里真实的站：用它自己的中文名。
+	if _layout_snap != null:
+		for s0 in _layout_snap.stations:
+			var sd := s0 as StationDef
+			if sd.id == k and sd.label.strip_edges() != "":
+				return sd.label.strip_edges()
+	# 按规格全场共享的胎架没有独立站，key 是合成的（`jig_25_box` 等）。
+	var jig := _jig_label_from_key(k)
+	if jig != "":
+		return jig
+	return k
+
+
+func _jig_label_from_key(k: String) -> String:
+	var part := ""
+	var rest := ""
+	if k.begins_with("top_jig_"):
+		part = "顶板"
+		rest = k.trim_prefix("top_jig_")
+	elif k.begins_with("bottom_jig_"):
+		part = "底板"
+		rest = k.trim_prefix("bottom_jig_")
+	elif k.begins_with("jig_"):
+		rest = k.trim_prefix("jig_")
+	else:
+		return ""
+	if rest == "":
+		return part + "胎架" if part != "" else "胎架"
+	# `double_t` 必须先试：它自己带下划线。
+	for sec in ["double_t", "box", "t"]:
+		var suffix := "_" + str(sec)
+		if rest.ends_with(suffix):
+			var lm := rest.trim_suffix(suffix).replace("_", ".")
+			var short := str(ConfigFallback.SECTION_SHORT.get(sec, sec))
+			return ("%sm%s %s胎架" % [lm, short, part]).strip_edges()
+	# 老布局按线建的胎架：`jig_L01`。
+	return rest + " " + part + "胎架"
+
+
 func _copy_flow_for(t: BeamTypeDef, src: CraftFlow) -> void:
-	var cp := _craft.copy_flow(src.id, src.name + "-副本")
+	var cp := _copy_and_adapt(t, src)
 	if cp == null:
-		_flow_status.text = "复制失败：流程 id 冲突"
 		return
 	_craft.assign(t.key, cp.id)
 	_flow_expanded[t.key] = true
 	_rebuild_flows()
 
 
-func _choose_template_for(t: BeamTypeDef) -> void:
+## 复制 + **按目标梁型重映射资源**：模板/养护棚换成本线、胎架按 (梁长, 截面, 部位)
+## 换成目标规格、班组换成目标线/全局池。目标线缺对应资源 → 整份复制失败，不落一个坏流程。
+func _copy_and_adapt(t: BeamTypeDef, src: CraftFlow) -> CraftFlow:
+	var cp := _craft.copy_flow(src.id, _adapted_flow_name(src, t),
+		_unique_flow_id(str(src.id) + "-副本"))
+	if cp == null:
+		_flow_status.text = "复制失败：流程 id 冲突"
+		return null
+	var errs := _remap_flow_for_type(cp, t)
+	if errs.is_empty():
+		errs.append_array(_flow_assignment_errors(t, cp))
+	if not errs.is_empty():
+		_craft.remove_flow(cp.id)
+		_flow_status.text = "复制失败：这条流程适配不了当前梁型\n- %s" % str(errs[0])
+		return null
+	return cp
+
+
+func _choose_template_for(t: BeamTypeDef, anchor: Button) -> void:
 	if _craft.flows.is_empty():
+		_flow_status.text = "还没有可复制的流程：先创建一条标准流程"
 		return
 	var pm := PopupMenu.new()
 	for i in _craft.flows.size():
 		var f := _craft.flows[i] as CraftFlow
 		pm.add_item("%s（%s）" % [f.name, f.id], i)
-	# 这里没有锚点按钮；菜单直接出现在鼠标处。
 	pm.id_pressed.connect(func(id: int) -> void:
 		var src := _craft.flows[id] as CraftFlow
-		var cp := _craft.copy_flow(src.id, src.name + "-副本")
+		var cp := _copy_and_adapt(t, src)
 		if cp != null:
 			_craft.assign(t.key, cp.id)
 			_flow_expanded[t.key] = true
@@ -712,20 +892,240 @@ func _choose_template_for(t: BeamTypeDef) -> void:
 		_rebuild_flows())
 	pm.popup_hide.connect(pm.queue_free)
 	add_child(pm)
+	# **必须显式定位到按钮下面**：不给位置时 PopupMenu 可能开在 (0,0) 或被对话框挡住，
+	# 看起来就是"点了没反应"。
+	pm.position = Vector2i(anchor.get_screen_position()) + Vector2i(0, int(anchor.size.y))
 	pm.popup()
+
+
+## 直接关联一条已有流程（共享，不复制）。与「从已有流程复制」分开：
+## 同规格多条线共用一套流程时用这个；改流程会同时影响所有关联线。
+func _assign_existing_flow(t: BeamTypeDef, anchor: Button) -> void:
+	if _craft.flows.is_empty():
+		_flow_status.text = "还没有可关联的流程：先创建一条标准流程"
+		return
+	var cur := str(_craft.assignments.get(t.key, ""))
+	var pm := PopupMenu.new()
+	for i in _craft.flows.size():
+		var f := _craft.flows[i] as CraftFlow
+		var txt := "%s（%s）" % [f.name, f.id]
+		var users := _flow_users(f.id)
+		if users > 1:
+			txt += " · %d 条线共用" % users
+		if f.id == cur:
+			txt += " · 当前"
+		pm.add_item(txt, i)
+	pm.id_pressed.connect(func(id: int) -> void:
+		var f := _craft.flows[id] as CraftFlow
+		var errs := _flow_assignment_errors(t, f)
+		if not errs.is_empty():
+			_flow_status.text = "不能直接关联：这条流程的资源不适配当前梁型。\n- %s\n" \
+				% str(errs[0]) \
+				+ "（要按当前梁型重映射资源，请用「从已有流程复制」）"
+			pm.queue_free()
+			return
+		_craft.assign(t.key, f.id)
+		_flow_expanded[t.key] = true
+		pm.queue_free()
+		_rebuild_flows())
+	pm.popup_hide.connect(pm.queue_free)
+	add_child(pm)
+	# 同 `_choose_option`：显式定位，否则菜单可能看不见（像没反应）。
+	pm.position = Vector2i(anchor.get_screen_position()) + Vector2i(0, int(anchor.size.y))
+	pm.popup()
+
+
+## 关联/共享前的兼容性检查：拿目标线的上下文实际编译一遍。
+## 不同梁型直接共享流程时，胎架规格/模板站/班组往往对不上 —— 必须拒绝，
+## 否则 25m 梁会拿着 30m 胎架跑（编译能生成、但物理上不成立）。
+## 复制后的默认名按**目标梁型**改：`30m箱梁标准流程` → `25mT梁标准流程`。
+## 找得到源流程的归属梁型 → 替换名字前缀；找不到 → 保留"标准流程"后缀，
+## 或退化成「目标梁型 + 原名」。
+func _adapted_flow_name(src: CraftFlow, t: BeamTypeDef) -> String:
+	var target := t.label.strip_edges()
+	if target == "":
+		target = _spec_group_label(t)
+	var src_label := _flow_owner_label(src.id)
+	if src_label != "" and src.name.begins_with(src_label):
+		return target + src.name.substr(src_label.length())
+	if src.name.ends_with("标准流程"):
+		return target + "标准流程"
+	return target + "-" + src.name
+
+
+func _flow_owner_label(flow_id: String) -> String:
+	for t0 in _types:
+		var t := t0 as BeamTypeDef
+		if str(_craft.assignments.get(t.key, "")) == flow_id:
+			var lab := t.label.strip_edges()
+			return lab if lab != "" else _type_label(t.key)
+	return ""
+
+
+func _flow_assignment_errors(t: BeamTypeDef, f: CraftFlow) -> PackedStringArray:
+	var ctx: Dictionary = _line_ctxs.get(t.line, {})
+	if ctx.is_empty():
+		var e0 := PackedStringArray(["当前梁型没有可用产线"])
+		return e0
+	var miss := _missing_jig_note(t)
+	if miss != "":
+		var e1 := PackedStringArray([miss])
+		return e1
+	var caps := {}
+	if _layout_snap != null:
+		caps = ConfigFallback.scenario_params(_layout_snap).build_resource_capacities()
+	var res := CraftFlowCompiler.compile(f, _layout_snap, ctx, true, true, caps)
+	return res["errors"] as PackedStringArray
+
+
+## 复制后按目标梁型重映射资源。**只改副本**：
+##   · 模板位 → 目标线同种类的模板站（没有就报错）；
+##   · 养护棚 → 目标线的养护池标记 `curing_shed`（没棚就报错）；
+##   · 胎架 → 目标 (梁长, 截面, 部位) 的池键（没有就报错）；
+##   · 班组 → 目标线的共享班组/每线钢筋班组（没有就报错）；
+##   · 浇筑/张拉/压浆等设备是全场资源，原样保留。
+func _remap_flow_for_type(f: CraftFlow, t: BeamTypeDef) -> PackedStringArray:
+	var errs := PackedStringArray()
+	var ctx: Dictionary = _line_ctxs.get(t.line, {})
+	if ctx.is_empty():
+		errs.append("当前梁型没有可用产线")
+		return errs
+	for i in f.steps.size():
+		var s := f.steps[i] as CraftStep
+		s.devices.assign(_remap_keys(s.devices, t, ctx, errs, i, s.name))
+		s.crews.assign(_remap_keys(s.crews, t, ctx, errs, i, s.name))
+	return errs
+
+
+func _remap_keys(keys: Array[String], t: BeamTypeDef, ctx: Dictionary,
+		errs: PackedStringArray, idx: int, step_name: String) -> Array[String]:
+	var out: Array[String] = []
+	for k0 in keys:
+		var k := str(k0)
+		var nk := _remap_one(k, t, ctx, errs, idx, step_name)
+		if nk != "" and not out.has(nk):
+			out.append(nk)
+	return out
+
+
+func _remap_one(k: String, t: BeamTypeDef, ctx: Dictionary,
+		errs: PackedStringArray, idx: int, step_name: String) -> String:
+	var where := "第 %d 行（%s）" % [idx + 1, step_name]
+	var sd := _station_def(k)
+	var is_cure := k == "curing_shed" \
+		or (sd != null and (sd.type == "cure" or sd.type == "curing"))
+	if is_cure:
+		if (ctx.get("cures", []) as Array).is_empty():
+			errs.append("%s：目标线没有养护棚" % where)
+			return ""
+		return "curing_shed"
+	var is_form := sd != null and sd.type == "form"
+	if is_form:
+		var forms: Array = ctx.get("forms", [])
+		if forms.is_empty():
+			errs.append("%s：目标线没有模板位" % where)
+			return ""
+		var mold := str(sd.params.get("mold", ""))
+		var fbm: Dictionary = ctx.get("forms_by_mold", {})
+		if mold != "" and fbm.has(mold) and not (fbm[mold] as Array).is_empty():
+			return str((fbm[mold] as Array)[0])
+		return str(forms[0])
+	var is_jig := sd != null and sd.type == "jigs"
+	var part := ""
+	if k.begins_with("top_jig_"):
+		part = "top"
+		is_jig = true
+	elif k.begins_with("bottom_jig_"):
+		part = "bottom"
+		is_jig = true
+	elif k.begins_with("jig_"):
+		is_jig = true
+	elif sd != null and sd.type == "jigs":
+		part = str(sd.params.get("part", ""))
+	if is_jig:
+		var want := _target_jig_key(t, ctx, part)
+		var jk: Array = ctx.get("jig_keys", [])
+		if ConfigFallback.line_missing_jigs(ctx) or want == "" or not jk.has(want):
+			errs.append("%s：目标线没有%s胎架（流里是 %s，按目标规格应为 %s）"
+				% [where, _part_cn(part), k, want])
+			return ""
+		return want
+	if k.begins_with("crew_") or k.begins_with("rebar_crew"):
+		var shared: Dictionary = ctx.get("crew_keys", {})
+		var target_crew := str(ctx.get("crew_key", ""))
+		if (shared.values() as Array).has(k):
+			return k
+		if k.begins_with("crew_"):
+			var trade := k.trim_prefix("crew_")
+			if trade == "rebar" and target_crew != "":
+				return target_crew
+			errs.append("%s：目标线没有这个班组（%s）" % [where, k])
+			return ""
+		if target_crew != "":
+			return target_crew
+		if shared.has("rebar"):
+			return str(shared["rebar"])
+		errs.append("%s：目标线没有钢筋班组" % where)
+		return ""
+	return k
+
+
+func _station_def(id: String) -> StationDef:
+	if _layout_snap == null:
+		return null
+	for s0 in _layout_snap.stations:
+		var sd := s0 as StationDef
+		if sd.id == id:
+			return sd
+	return null
+
+
+func _target_jig_key(t: BeamTypeDef, ctx: Dictionary, part: String) -> String:
+	if bool(ctx.get("line_has_length_spec", false)) \
+			and float(ctx.get("line_length_m", 0.0)) > 0.0 \
+			and str(ctx.get("line_section", "")) != "":
+		return ConfigFallback.jig_spec_key(
+			float(ctx["line_length_m"]), str(ctx["line_section"]), part)
+	if part == "top":
+		return "top_jig_" + t.line
+	if part == "bottom":
+		return "bottom_jig_" + t.line
+	return "jig_" + t.line
+
+
+func _part_cn(part: String) -> String:
+	match part:
+		"top": return "顶板"
+		"bottom": return "底板"
+	return "通用"
+
+
+func _flow_users(flow_id: String) -> int:
+	var n := 0
+	for k in _craft.assignments:
+		if str(_craft.assignments[k]) == flow_id:
+			n += 1
+	return n
 
 
 func _validate_flows() -> void:
 	var errs := PackedStringArray()
+	var caps := {}
+	if _layout_snap != null:
+		caps = ConfigFallback.scenario_params(_layout_snap).build_resource_capacities()
 	for t0 in _types:
 		var t := t0 as BeamTypeDef
 		var f := _craft.flow_for_type(t.key)
 		if f == null:
 			continue
+		var miss := _missing_jig_note(t)
+		if miss != "":
+			errs.append("%s：%s" % [_type_label(t.key), miss])
+			continue
 		var res := CraftFlowCompiler.compile(f, _layout_snap, _line_ctxs.get(t.line, {}),
-			true, true)
+			true, true, caps)
 		for e in (res["errors"] as PackedStringArray):
-			errs.append("%s：%s" % [t.key, str(e)])
+			errs.append("%s：%s" % [_type_label(t.key), str(e)])
 	if errs.is_empty():
 		_flow_status.text = "校验通过：已分配的流程可以生成配置"
 	else:
@@ -761,6 +1161,12 @@ func _refresh_flow_status() -> void:
 	if pending > 0:
 		txt += " · 规格数量 %d 片，产线已分配 %d 片，待分配 %d 片" \
 			% [spec_total, spec_total - pending, pending]
+	var missing := 0
+	for t0 in _types:
+		if _missing_jig_note(t0 as BeamTypeDef) != "":
+			missing += 1
+	if missing > 0:
+		txt += " · 缺胎架 %d 条（展开产线看提示）" % missing
 	if not errs.is_empty():
 		txt += " · 错误 %d 条：%s" % [errs.size(), str(errs[0])]
 	_flow_status.text = txt
@@ -1034,7 +1440,12 @@ func _build_line_row(t: BeamTypeDef, multi_line: bool = false) -> void:
 	fl.custom_minimum_size = Vector2(W_FLOW, 0)
 	fl.text = ("流程：" + f.name) if f != null else "未配置流程"
 	fl.tooltip_text = "展开这条线即可编辑工序；绿色=已分配"
-	if f == null:
+	var miss := _missing_jig_note(t)
+	if miss != "":
+		fl.text += "（缺胎架）"
+		fl.tooltip_text = miss
+		fl.add_theme_color_override("font_color", UiStyle.WARN)
+	elif f == null:
 		fl.add_theme_color_override("font_color", UiStyle.MUTED)
 	fl.add_theme_font_size_override("font_size", UiStyle.FONT_BODY)
 	row.add_child(fl)

@@ -146,10 +146,13 @@ func _chain_vertices_on_rail(rd: Dictionary, graph: Array) -> void:
 		_add_edge(int((on[k - 1] as Dictionary)["i"]), int((on[k] as Dictionary)["i"]), graph)
 
 
-## 挂轨站点：pos = 轨道起点 + 方向 × (offset / 米每像素)
+## 站点在回放空间里的**中心点**。
+## 挂轨站：轨道起点 + 方向 × (offset / 米每像素)；
+## 自由站：数据里存的是「左侧边中心」锚点，回放/轨道拓扑仍用框中心。
 static func station_pos(sd: StationDef, layout: YardLayout) -> Vector2:
 	if sd.rail == "":
-		return sd.pos_px
+		return sd.pos_px + Vector2(
+			sd.draw_size_px(layout.scale_m_per_px).x * 0.5, 0.0)
 	for r in layout.rails:
 		var rd := r as Dictionary
 		if str(rd.get("id", "")) != sd.rail:

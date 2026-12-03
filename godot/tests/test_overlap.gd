@@ -35,6 +35,10 @@ func _check(editor: Node) -> void:
 	await _test_drag_revert(editor)
 	await _test_plan_size_revert(editor)
 	await _test_click_does_not_move(editor)
+	await _test_rail_drag_keeps_grab(editor)
+	await _test_jig_does_not_snap_to_rail(editor)
+	await _test_jig_drag_follows_mouse(editor)
+	await _test_free_jig_grab_under_cursor(editor)
 
 
 ## 单击（按下不动）不能挪动资源。
@@ -57,6 +61,132 @@ func _test_click_does_not_move(editor: Node) -> void:
 		"单击不移动资源（%s → %s）" % [str(before), str(sd.pos_px)])
 
 
+## 挂轨资源拖动：必须保留"抓在框的哪个点"，不能把站心直接拽到鼠标处。
+## 30m 胎架框宽 360px，抓右半边拖一下，旧逻辑会瞬移半根梁。
+func _test_rail_drag_keeps_grab(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "rail_drag_t"
+	l.rails.append({
+		"id": "r1", "kind": "pallet", "role": "forward", "line_id": "L01",
+		"line_kind": "flexible_ring", "ends": [[0.0, 0.0], [1200.0, 0.0]],
+	})
+	var sd := StationDef.new()
+	sd.id = "jig1"
+	sd.type = "jigs"
+	sd.label = "30m胎架"
+	sd.rail = "r1"
+	sd.offset_m = 50.0
+	sd.plan_w_m = 30.0
+	sd.plan_d_m = 6.0
+	l.stations.append(sd)
+	await _use(editor, l)
+	var node := _find_node(editor, sd)
+	_expect(node != null, "找到 jig1 的节点")
+	if node == null:
+		return
+	var center := sd.pos_px
+	var press := center + Vector2(180.0, 0.0)     # 抓在框右半边
+	var mouse := press + Vector2(53.0, 0.0)       # 往右拖 53px（故意不在网格上）
+	editor.set("_drag_node", node)
+	editor.set("_drag_center_off", center - press)
+	editor.set("_drag_off", center - press)
+	editor.set("_mouse_world", mouse)
+	editor.call("_drag_station_on_rail", node)
+	_expect(absf(sd.pos_px.x - 653.0) < 1.0,
+		"挂轨胎架拖动该跟鼠标 53px（站心 600 → 653），实际 %.1f" % sd.pos_px.x)
+
+
+## 胎架已经是自由站时，拖动不能因为靠近轨道就整根吸上去（会像巨大偏移）。
+## 注意：**新建**时拖到轨上仍可吸附（产线向导要这个能力）。
+func _test_jig_does_not_snap_to_rail(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "jig_free_t"
+	l.rails.append({
+		"id": "r1", "kind": "pallet", "role": "forward", "line_id": "L01",
+		"line_kind": "flexible_ring", "ends": [[0.0, 0.0], [1200.0, 0.0]],
+	})
+	var sd := StationDef.new()
+	sd.id = "jig1"
+	sd.type = "jigs"
+	sd.label = "30m胎架"
+	sd.pos_px = Vector2(600.0, 10.0)   # 离轨 10px：旧拖动逻辑会吸上去
+	sd.plan_w_m = 30.0
+	sd.plan_d_m = 6.0
+	l.stations.append(sd)
+	await _use(editor, l)
+	var node := _find_node(editor, sd)
+	_expect(node != null, "找到 jig1 的节点")
+	if node == null:
+		return
+	editor.set("_drag_node", node)
+	editor.set("_drag_off", Vector2.ZERO)
+	editor.set("_drag_center_off", Vector2.ZERO)
+	editor.set("_mouse_world", sd.pos_px + Vector2(10.0, 0.0))
+	editor.call("_drag_free_station", node)
+	_expect(sd.rail == "", "拖动已有胎架不应自动吸附到轨道，实得 rail=%s" % sd.rail)
+	_expect(node.position == sd.pos_px, "拖完节点位置与数据一致")
+
+
+## 自由胎架拖动不吸网格：低缩放下网格一格 120~240px，吸一下就是"不跟鼠标"。
+func _test_jig_drag_follows_mouse(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "jig_mouse_t"
+	var sd := StationDef.new()
+	sd.id = "jig1"
+	sd.type = "jigs"
+	sd.label = "30m胎架"
+	sd.pos_px = Vector2(157.0, 143.0)   # 故意不在网格上
+	sd.plan_w_m = 30.0
+	sd.plan_d_m = 6.0
+	l.stations.append(sd)
+	await _use(editor, l)
+	var node := _find_node(editor, sd)
+	_expect(node != null, "找到自由胎架节点")
+	if node == null:
+		return
+	editor.set("_drag_node", node)
+	editor.set("_drag_off", Vector2.ZERO)
+	editor.set("_drag_center_off", Vector2.ZERO)
+	var mouse := Vector2(194.0, 166.0)
+	editor.set("_mouse_world", mouse)
+	editor.call("_drag_free_station", node)
+	_expect(sd.pos_px.distance_to(mouse) < 0.5,
+		"自由胎架该跟鼠标到 %s，实际 %s" % [str(mouse), str(sd.pos_px)])
+
+
+## 抓在框的右半边拖动：抓取点必须仍在鼠标下。
+## 旧公式 `_mouse_world - _drag_off` 会把偏移翻倍，点下去没感觉、一动就离鼠标很远。
+func _test_free_jig_grab_under_cursor(editor: Node) -> void:
+	var l := YardLayout.new()
+	l.name = "jig_grab_t"
+	var sd := StationDef.new()
+	sd.id = "jig1"
+	sd.type = "jigs"
+	sd.label = "30m胎架"
+	sd.pos_px = Vector2(100.0, 300.0)
+	sd.plan_w_m = 30.0
+	sd.plan_d_m = 6.0
+	l.stations.append(sd)
+	await _use(editor, l)
+	var node := _find_node(editor, sd)
+	_expect(node != null, "找到自由胎架节点")
+	if node == null:
+		return
+	var rect := StationNode.geom_rect(sd, sd.pos_px, l.scale_m_per_px)
+	var press := rect.position + Vector2(rect.size.x * 0.85, rect.size.y * 0.5)
+	editor.call("_begin_pick", press)
+	_expect(editor.get("_drag_node") == node, "按下应抓住胎架")
+	var mouse := press + Vector2(17.0, 11.0)
+	editor.set("_mouse_world", mouse)
+	editor.call("_drag_free_station", node)
+	var nr := StationNode.geom_rect(sd, sd.pos_px, l.scale_m_per_px)
+	var grabbed := nr.position + (press - rect.position)
+	# 磁吸最多偏 10 屏幕 px；远小于旧公式的整段偏移。
+	_expect(grabbed.distance_to(mouse) < 12.0,
+		"抓取点该跟随鼠标（%s），实际 %s（偏差 %.1f）"
+			% [str(mouse), str(grabbed), grabbed.distance_to(mouse)])
+
+
 ## 用户手调的布局必须零冲突（否则规则会误伤既有布局）
 func _test_user_layout_clean(editor: Node) -> void:
 	var l := LayoutIO.load(USER_LAYOUT)
@@ -74,8 +204,11 @@ func _test_user_layout_clean(editor: Node) -> void:
 	var mn := Vector2(INF, INF)
 	var mx := Vector2(-INF, -INF)
 	for s in l.stations:
-		mn = mn.min((s as StationDef).pos_px)
-		mx = mx.max((s as StationDef).pos_px)
+		# 自由站锚点在左中，包围盒用整个框（与 fit_view 同一几何口径）。
+		var rr := StationNode.geom_rect(s as StationDef, (s as StationDef).pos_px,
+			l.scale_m_per_px)
+		mn = mn.min(rr.position)
+		mx = mx.max(rr.end)
 	for r in l.rails:
 		for e in ((r as Dictionary).get("ends", []) as Array):
 			mn = mn.min(Vector2(float((e as Array)[0]), float((e as Array)[1])))

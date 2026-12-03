@@ -33,6 +33,7 @@ func _initialize() -> void:
 	_test_plan_roundtrip_and_copy()
 	_test_standard_flow_matches_fallback(l, ctx)
 	_test_generation_uses_assigned_flow(l, ctx)
+	_test_strict_resources(l, ctx)
 
 	if _fails.is_empty():
 		printerr("CRAFT FLOW OK")
@@ -117,6 +118,31 @@ func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void
 	_ok(errs.is_empty(), "流程接入 build() 后结构自检报错：%s" % str(errs))
 	_ok(str(res["process"]).contains("[[routes.X30_L01]]"),
 		"build() 的 process.toml 缺 X30_L01 路线")
+
+
+## 严格校验的边界：
+##   · `concrete_placer` / `tension_jack` / `grout_machine` 是**内置设备资源**
+##     （布局里不画站，但 scenario 一定建模）→ 不能误报；
+##   · 写错/别规格的资源键 → 必须报，不能等运行时才卡住。
+func _test_strict_resources(l: YardLayout, ctx: Dictionary) -> void:
+	var ok_flow := _standard_flow(ctx)       # pour 用 concrete_placer
+	var ok_res := CraftFlowCompiler.compile(ok_flow, l, ctx, true, true)
+	_ok((ok_res["errors"] as PackedStringArray).is_empty(),
+		"内置设备资源（concrete_placer 等）不该被严格校验误报：%s"
+		% str(ok_res["errors"]))
+
+	var bad := _standard_flow(ctx)
+	(bad.steps[0] as CraftStep).devices = ["no_such_resource"]
+	var bad_res := CraftFlowCompiler.compile(bad, l, ctx, true, true)
+	var bad_errs := bad_res["errors"] as PackedStringArray
+	_ok(not bad_errs.is_empty() and "\n".join(bad_errs).contains("no_such_resource"),
+		"不存在的资源键该报错，实得 %s" % str(bad_errs))
+
+	var wrong_jig := _standard_flow(ctx)
+	(wrong_jig.steps[0] as CraftStep).devices = ["jig_30_t"]
+	var wj_res := CraftFlowCompiler.compile(wrong_jig, l, ctx, true, true)
+	_ok(not (wj_res["errors"] as PackedStringArray).is_empty(),
+		"别规格的胎架池该报错")
 
 
 func _standard_flow(ctx: Dictionary) -> CraftFlow:

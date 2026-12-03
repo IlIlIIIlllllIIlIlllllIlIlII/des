@@ -21,6 +21,7 @@ func _initialize() -> void:
 	_test_empty_is_legacy(l, plan)
 	_test_global_crews(l, plan)
 	_test_zero_trade(l, plan)
+	_test_equipment_capacity(plan)
 	_test_errors(l)
 	_test_output_has_no_stale_keys(l, plan)
 	if _fails.is_empty():
@@ -98,6 +99,27 @@ func _test_zero_trade(l: YardLayout, plan: DemandPlan) -> void:
 	_ok(_keys(sc.extra_resources, "rebar_crew_").is_empty(),
 		"只要有正数工种，就不再建每线班组 —— rebar=0 也不能退回旧行为")
 	_ok(ConfigFallback._crew_errors(l).is_empty(), "0 是合法值，不该报错")
+
+
+## 设备站 = 全场设备容量。不画时按线数（12 线 → 各 12 套）；画了就用属性里的数，
+## 少于线数时多线会在 `concrete_placer` / `tension_jack` / `grout_machine` 上排队。
+func _test_equipment_capacity(plan: DemandPlan) -> void:
+	var l := _load()
+	var eq := StationDef.new()
+	eq.id = "equip"
+	eq.type = "equipment"
+	eq.params = {"form_sets": 3, "concrete_placers": 2,
+		"tension_jacks": 1, "grout_machines": 1}
+	l.stations.append(eq)
+	var sc := ConfigFallback._build_scenario(l, plan, [])
+	_ok(int(sc.concrete_placers) == 2, "设备站该覆盖浇筑工位为 2，实得 %d" % int(sc.concrete_placers))
+	_ok(int(sc.tension_jacks) == 1, "设备站该覆盖张拉设备为 1，实得 %d" % int(sc.tension_jacks))
+	_ok(int(sc.grout_machines) == 1, "设备站该覆盖压浆设备为 1，实得 %d" % int(sc.grout_machines))
+	# 模板在台车线是**按位 occupy**（每座模板站各 1），不走扁平 `form_sets`；
+	# 这里只验三台可以共用的移动设备。
+	var caps := sc.build_resource_capacities()
+	_ok(int(caps.get("concrete_placer", -1)) == 2, "工序资源键 concrete_placer 该是 2")
+	_ok(int(caps.get("tension_jack", -1)) == 1, "工序资源键 tension_jack 该是 1")
 
 
 func _test_errors(l: YardLayout) -> void:

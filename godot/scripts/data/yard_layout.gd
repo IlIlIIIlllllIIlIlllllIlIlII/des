@@ -4,6 +4,9 @@ extends RefCounted
 ## v2：环形单轨(ring) → 多轨道 tracks[]；movers 带 kind（gantry/pallet）；支持 mover_pools。
 
 const SCHEMA_VERSION := 2
+## 自由站的锚点约定。老文件没这个键 = `center`（框以坐标为中心）；
+## 读到后把自由站坐标左移半个框宽，视觉位置不变。新文件写 `left`。
+const FREE_ANCHOR := "left"
 
 ## **唯一的比例尺**：12 px/米。资源、轨道、网格、站点框全用这一换算。
 ## 曾经它是 layout.json 里的一个字段（每个布局各存一份，编辑器顶部还能改），
@@ -144,6 +147,7 @@ func to_dict() -> Dictionary:
 		st.append((s as StationDef).to_dict())
 	var d := {
 		"version": SCHEMA_VERSION,
+		"anchor": FREE_ANCHOR,
 		"name": name,
 		"stations": st,
 		"rails": rails.duplicate(true),
@@ -210,6 +214,13 @@ static func from_dict(d: Dictionary) -> YardLayout:
 							+ "本次已按 1 个处理；要保留原数量请把它拆成 %d 个站并重存。" % cap)
 						l.load_warnings.append(msg)
 						push_warning(msg)
+	# 自由站锚点：新约定是「左侧边中心」。老文件（无 `anchor` 键）存的是中心点 ——
+	# 把坐标左移半个框宽，视觉位置不变。写回时带上 `anchor: left`，不会二次平移。
+	if str(d.get("anchor", "center")) != FREE_ANCHOR:
+		for s0 in l.stations:
+			var sd0 := s0 as StationDef
+			if sd0.rail == "":
+				sd0.pos_px.x -= sd0.draw_size_px(l.scale_m_per_px).x * 0.5
 	var mv: Variant = d.get("movers", [])
 	if mv is Array:
 		for m in (mv as Array):

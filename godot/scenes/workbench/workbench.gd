@@ -54,6 +54,9 @@ const TEMPLATES := [
 	{"type": "truck", "label": "装车台"},
 	{"type": "mover", "label": "龙门吊"},
 	{"type": "pallet", "label": "移动台座"},
+	# 不是实体工位，是**设备容量**：浇筑/张拉/压浆按全场套数建模。
+	# 不画它 = 每线各 1 套的默认；画了 = 改用属性里的全场数量，多线会抢同一台。
+	{"type": "equipment", "label": "设备（浇筑/张拉/压浆）"},
 ]
 
 var _layout: YardLayout = null
@@ -219,6 +222,9 @@ var _marqueeing := false
 var _marquee_rect: Node2D = null
 var _drag_node: StationNode = null
 var _drag_off := Vector2.ZERO
+## 抓取点相对**框中心**的偏移。挂轨站按中心拖动，必须沿用它；
+## 否则抓 30m 胎架右半边时，第一步就会把站心拽到鼠标处（看起来瞬移半根梁）。
+var _drag_center_off := Vector2.ZERO
 ## 左键按下时的鼠标位置（屏幕坐标）。用来区分"单击选中"与"拖动"：
 ## 不设阈值的话，按下那一刻就进了拖动逻辑，单击选中会把资源/轨道吸附到网格上瞬移一段。
 var _drag_press := Vector2.ZERO
@@ -1617,6 +1623,28 @@ func _promote_to_line(rd: Dictionary) -> void:
 	_show_toast("已设为生产线 %s；返回线/横移轨需要自己补" % lid)
 
 
+## 离落点最近的产线轨（阈值内）。胎架不挂轨，但落在产线旁边时要继承规格。
+func _nearest_build_rail(pos: Vector2) -> Dictionary:
+	var best := {}
+	var best_d := 48.0
+	for r in _layout.rails:
+		var rd := r as Dictionary
+		if not _is_build_rail(rd) or str(rd.get("role", "")) == "xfer":
+			continue
+		var ends: Array = rd.get("ends", [])
+		if ends.size() != 2:
+			continue
+		var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+		var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+		var ab := b - a
+		var t := clampf((pos - a).dot(ab) / maxf(ab.length_squared(), 1e-6), 0.0, 1.0)
+		var d := pos.distance_to(a + ab * t)
+		if d < best_d:
+			best_d = d
+			best = rd
+	return best
+
+
 ## 拖到台车轨上的新资源**自动继承本轨规格**（缺什么再拖时不会拖出一个异类）。
 ## 本线规格不一致时不猜——留给用户先统一。
 func _inherit_line_spec(sd: StationDef, rd: Dictionary) -> void:
@@ -1817,6 +1845,26 @@ func _snap_point(p: Vector2) -> Vector2:
 	return Vector2(roundf(p.x / g) * g, roundf(p.y / g) * g)
 
 
+## **磁吸**：只有离网格线 ≤ 10 屏幕像素才吸，其它时候完全跟手。
+## 拖动时用它替代硬吸附 —— 低缩放下一格可能是 120~240px，硬吸一下资源会离开鼠标一截。
+func _snap_point_magnetic(p: Vector2) -> Vector2:
+	var g := 50.0
+	if _grid_layer != null:
+		g = maxf(float(_grid_layer.call("minor_px")), 1.0)
+	var zoom := 1.0
+	if _camera != null:
+		zoom = maxf(absf(_camera.zoom.x), 1e-3)
+	var tol := 10.0 / zoom
+	var out := p
+	var nx := roundf(p.x / g) * g
+	if absf(p.x - nx) <= tol:
+		out.x = nx
+	var ny := roundf(p.y / g) * g
+	if absf(p.y - ny) <= tol:
+		out.y = ny
+	return out
+
+
 func _snap_rail_ys(rd: Dictionary) -> void:
 	var ends: Array = rd.get("ends", []) as Array
 	if ends.size() != 2:
@@ -1977,6 +2025,11 @@ func _on_template_gui_input(event: InputEvent, t: Dictionary) -> void:
 			if _ghost != null:
 				_ghost.visible = true
 				_ghost.position = _mouse_world
+				_ghost.anchor_left = true
+				var plan := _default_plan(str(t.get("type", "")))
+				if _layout != null:
+					_ghost.extents = StationNode.geom_size_wh(
+						plan.x, plan.y, _layout.scale_m_per_px) * 0.5
 				_ghost.queue_redraw()
 		else:
 			# 松开：在画布上则放点，否则取消
@@ -2114,6 +2167,11 @@ func _place_template(t: Dictionary, world_pos: Vector2) -> void:
 	# 拖到产线轨上的资源自动继承本线规格 —— 这样"缺什么再拖"不会拖出一个异类。
 	if sd.rail != "":
 		_inherit_line_spec(sd, _find_rail(sd.rail))
+	elif sd.type == "jigs":
+		# 胎架是自由资源，不挂轨；但落在产线旁边时仍继承该线规格，省得手填。
+		var near := _nearest_build_rail(sd.pos_px)
+		if not near.is_empty():
+			_inherit_line_spec(sd, near)
 	# 预置了规格（梁长/截面）的模板：放置时就按规格套尺寸；重叠交给下面那道检查。
 	_apply_auto_size(sd, false)
 	var hit := _find_overlap(sd, sd.pos_px)
@@ -2149,14 +2207,16 @@ func _commit_placement(sd: StationDef) -> void:
 ## **胎架必须能挂前进轨**：`ConfigFallback.line_contexts()` 只收 `sd.rail == 前进轨`
 ## 的胎架；不挂轨的胎架会被静默忽略，而"模板声明了规格就要有同规格胎架"的硬规则
 ## 又会报"没有胎架站"—— 两边对不上时用户只会看到一条修不好的错。
+## 能**吸附到轨道**的资源类型。**胎架不在其中** —— 它是自由资源，
+## 拖到线上也不挂轨；靠近产线时只继承规格（梁长/截面），`rail` 仍为空。
 func _rail_capable(type: String) -> bool:
-	return type in ["form", "jigs", "cure", "pallet", "mover"]
+	return type in ["form", "cure", "pallet", "mover"]
 
 
 func _rail_allows(type: String, kind: String) -> bool:
 	if kind == "gantry":
 		return type == "mover"
-	return type in ["form", "jigs", "cure", "pallet"]
+	return type in ["form", "cure", "pallet"]
 
 
 ## 布置点判定：可挂轨资源靠轨吸附；其余自动推离轨道。
@@ -2293,10 +2353,29 @@ func _unique_id(base: String) -> String:
 	return candidate
 
 
-## 自由（未挂轨）资源拖动：靠近可挂轨道→吸附成挂轨；否则推出轨道（不得停在轨上）。
+## 老布局里可能把胎架挂过轨；胎架现在是自由资源，拖动时把它摘下来，
+## 锚点从「轨道中心」改成「框左中」，视觉位置保持不变。
+func _detach_jig_for_drag(node: StationNode) -> void:
+	var sd := node.def
+	if sd == null or sd.rail == "":
+		return
+	var w := StationNode.geom_size(sd, _layout.scale_m_per_px).x
+	sd.pos_px.x -= w * 0.5
+	sd.rail = ""
+	sd.offset_m = 0.0
+	node.position = sd.pos_px
+	_drag_off = _drag_center_off - Vector2(w * 0.5, 0.0)
+	_drag_origin = [sd.pos_px, 0.0] as Array
+
+
+## 自由（未挂轨）资源拖动：磁吸网格 / 靠近可挂轨道→吸附成挂轨；否则推出轨道。
 func _drag_free_station(node: StationNode) -> void:
 	var sd := node.def
-	var raw := _snap_point(_mouse_world - _drag_off)  # 自由拖动吸附网格顶点
+	# `_drag_off` = 按下时的锚点 − 按下点。新锚点 = 鼠标 + 这个偏移，
+	# 抓在框的哪个位置，拖的时候就还按那个位置跟手。
+	# ⚠ 这里曾经写成 `- _drag_off`：抓偏一点（尤其 30m 胎架的右半边）就会多出一整段偏移，
+	# 表现为"点下去没问题，一动就离鼠标很远"。
+	var raw := _snap_point_magnetic(_mouse_world + _drag_off)
 	var snap := _snap_or_push(sd, raw)
 	if str(snap["rail"]) != "" and sd.rail == "":
 		sd.rail = str(snap["rail"])
@@ -2322,8 +2401,11 @@ func _drag_station_on_rail(node: StationNode) -> void:
 	var p0 := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 	var p1 := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 	var dir := (p1 - p0).normalized()
-	var raw_m := (_mouse_world - p0).dot(dir) * _layout.scale_m_per_px
-	var snapped_m := _snap_offset_on_rail(p0, p1 - p0, raw_m)
+	# 保留抓取点相对框中心的偏移：抓到哪，拖的时候框就跟着那个点走。
+	var target := _mouse_world + _drag_center_off
+	var raw_m := (target - p0).dot(dir) * _layout.scale_m_per_px
+	# 胎架不吸网格（同上：低缩放下网格步长太大）；其它挂轨资源保持原有吸附。
+	var snapped_m := raw_m if sd.type == "jigs" else _snap_offset_on_rail(p0, p1 - p0, raw_m)
 	_set_offset_on_rail(sd, snapped_m)
 	node.position = sd.pos_px
 	_mark_overlap(node)
@@ -2738,7 +2820,10 @@ func _process(_delta: float) -> void:
 		elif _g_drag and dragging:
 			_apply_group_drag(_mouse_world - _g_anchor)   # 整组按同一个增量平移
 		elif _drag_node != null and _drag_node.def != null and dragging:
-			# 单个：保持原行为（自由站吸附网格顶点 / 挂轨站沿轨滑动）
+			# 胎架是自由资源：老布局里挂过轨的，拖动时先摘下来。
+			if _drag_node.def.type == "jigs" and _drag_node.def.rail != "":
+				_detach_jig_for_drag(_drag_node)
+			# 单个：自由站拖成自由 / 真挂轨资源沿轨滑动
 			if _drag_node.def.rail != "" and not _sel_rails.has(_find_rail(_drag_node.def.rail)):
 				_drag_station_on_rail(_drag_node)
 			else:
@@ -2747,18 +2832,27 @@ func _process(_delta: float) -> void:
 		if not _template_drag.is_empty() and _ghost != null:
 			var gpos := _mouse_world
 			var ttype := str(_template_drag.get("type", ""))
+			var snapped := false
+			var plan := _default_plan(ttype)
+			if _layout != null:
+				_ghost.extents = StationNode.geom_size_wh(
+					plan.x, plan.y, _layout.scale_m_per_px) * 0.5
 			if _rail_capable(ttype):
 				# 幽灵预览只按模板默认尺寸算吸附；真正放置时还会按规格自动尺寸再夹一次。
 				var tmp := StationDef.new()
 				tmp.type = ttype
-				var plan := _default_plan(ttype)
 				tmp.plan_w_m = plan.x
 				tmp.plan_d_m = plan.y
 				var sp := _snap_or_push(tmp, _mouse_world)
 				if str(sp["rail"]) != "":
 					gpos = sp["pos"] as Vector2
+					snapped = true
 					_ghost_snap_active = true
 					_ghost_snap_pos = gpos
+				else:
+					_ghost_snap_active = false
+			# 自由落点用左中锚点；吸到轨道上的仍以轨道点为中心。
+			_ghost.anchor_left = not snapped
 			_ghost.position = gpos
 			_ghost.queue_redraw()
 		if _panning:
@@ -2905,6 +2999,10 @@ func _begin_pick(world_pos: Vector2, additive := false) -> void:
 			_set_selection([node.def], [])
 		_drag_node = node
 		_drag_off = node.position - world_pos
+		var center := node.position
+		if node.def.rail == "":
+			center = StationNode.center_pos(node.def, node.position, _layout.scale_m_per_px)
+		_drag_center_off = center - world_pos
 		if _is_group_drag():
 			_begin_group_drag(world_pos)
 		else:
@@ -3885,6 +3983,14 @@ func _rebuild_inspector() -> void:
 			sp.value_changed.connect(_on_equip_changed.bind(sd, keys[i]))
 			_inspector_box.add_child(_label(names[i]))
 			_inspector_box.add_child(sp)
+		var eh := Label.new()
+		eh.text = "这里是**全场设备总数**，不是每线一套。不画设备站时按每线各 1 套自动建模；" \
+			+ "画了就用这里的数量 —— 线数比设备多时，浇筑/张拉/压浆会在工序上排队抢设备。"
+		eh.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_inspector_min_width(eh)
+		eh.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		eh.add_theme_color_override("font_color", UiStyle.MUTED)
+		_inspector_box.add_child(eh)
 
 	# 模板位决定"这一套能产什么梁"（MVP）：梁长 / 截面 / 边中能力。
 	# **只认这里的显式设置**，不从模板 id、label 或 Excel 文字反推。
@@ -5220,10 +5326,15 @@ class GhostRect:
 	extends Node2D
 	var extents := Vector2(48, 29)
 	var color := Color(1, 1, 1, 0.30)
+	## 自由资源落到画布上时锚点是**左中**（框向右展开）；吸附到轨道的是中心。
+	## 幽灵框必须跟着这个约定，否则松手会跳半个框。
+	var anchor_left := false
 
 	func _draw() -> void:
-		draw_rect(Rect2(-extents, extents * 2.0), color, true)
-		draw_rect(Rect2(-extents, extents * 2.0), Color(1, 1, 1, 0.8), false, 2.0, false)
+		var r := Rect2(Vector2(0.0, -extents.y), extents * 2.0) if anchor_left \
+			else Rect2(-extents, extents * 2.0)
+		draw_rect(r, color, true)
+		draw_rect(r, Color(1, 1, 1, 0.8), false, 2.0, false)
 
 
 class MarqueeRect:

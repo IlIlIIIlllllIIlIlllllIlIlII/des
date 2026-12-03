@@ -16,7 +16,7 @@ const FIXED_BED_KIND := "external_mold_quick"
 
 
 static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
-		_has_jigs: bool, _has_rebar: bool) -> Dictionary:
+		_has_jigs: bool, _has_rebar: bool, caps: Dictionary = {}) -> Dictionary:
 	var errors := PackedStringArray()
 	var warnings := PackedStringArray()
 	var steps: Array = []
@@ -29,6 +29,16 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	for e in flow.errors():
 		errors.append(str(e))
 	if not errors.is_empty():
+		return {"steps": steps, "errors": errors, "warnings": warnings}
+	# **严格校验**：工序里写的每个资源键，都必须是这条线实际建模了的资源。
+	# 不校验的话，写错/选了别条线的胎架也能生成配置，后端到运行时才莫名其妙地等。
+	# `caps` 由调用方一次算好传进来（逐型重算 scenario 太浪费）。
+	var use_caps := caps
+	if use_caps.is_empty():
+		use_caps = ConfigFallback.scenario_params(layout).build_resource_capacities()
+	var res_errs := _resource_errors(flow, ctx, use_caps)
+	if not res_errs.is_empty():
+		errors.append_array(res_errs)
 		return {"steps": steps, "errors": errors, "warnings": warnings}
 
 	var rows: Array = flow.steps
@@ -290,13 +300,72 @@ static func _kind(key: String, ctx: Dictionary) -> String:
 	return "other"
 
 
+## `curing_shed` 是**池标记**：流程只表达"要进养护"，哪座棚由引擎挑空闲的
+## （`pallet_to_cure` 的 `to` 已是本线全部 cure 站）。它不 acquire 具体站，
+## 所以和 `cure` 站一样按槽位跳过。
 static func _is_slot_key(key: String, ctx: Dictionary) -> bool:
 	var k := _kind(key, ctx)
-	return k == "form" or k == "cure"
+	return k == "form" or k == "cure" or k == "cure_pool"
 
 
 static func _has_kind(row: CraftStep, kind: String, ctx: Dictionary) -> bool:
 	for d in row.devices:
-		if _kind(str(d), ctx) == kind:
+		var k := _kind(str(d), ctx)
+		if k == kind or (kind == "cure" and k == "cure_pool"):
 			return true
 	return false
+
+
+## 工序资源键 → 报错（空 = 全都有建模）。
+##
+## 三类合法键：
+##   · 槽位标记：本线的 form / cure 站、`curing_shed`（不 acquire，只表示"进这个槽"）；
+##   · 本线资源：本线的胎架池、班组、内置设备（混凝土/张拉/压浆等）；
+##   · 其它：必须在 `scenario.build_resource_capacities()` 里且容量 > 0。
+##
+## ⚠ 胎架**只认本线的池键**：别的规格的胎架池即使在全场容量里存在，
+## 挂到这条线的工序上也是错的（会拿 T 梁胎架给箱梁线用）。
+static func _resource_errors(flow: CraftFlow, ctx: Dictionary,
+		caps: Dictionary) -> PackedStringArray:
+	var errs := PackedStringArray()
+	var line_jigs := {}
+	if not ConfigFallback.line_missing_jigs(ctx):
+		for k in (ctx.get("jig_keys", []) as Array):
+			line_jigs[str(k)] = true
+	var line_crews := {}
+	for k in ((ctx.get("crew_keys", {}) as Dictionary).values() as Array):
+		line_crews[str(k)] = true
+	var crew_key := str(ctx.get("crew_key", ""))
+	if crew_key != "":
+		line_crews[crew_key] = true
+	var has_cures := not (ctx.get("cures", []) as Array).is_empty()
+	for i in flow.steps.size():
+		var s := flow.steps[i] as CraftStep
+		for d0 in s.devices:
+			var k := str(d0)
+			var why := ""
+			match _kind(k, ctx):
+				"form", "cure":
+					pass       # 槽位标记；能进 ctx 的 forms/cures 就是合法的
+				"cure_pool":
+					if not has_cures:
+						why = "本线没有养护棚"
+				"jig":
+					if not line_jigs.has(k):
+						why = "本线没有这个规格的胎架（顶/底板必须与本线梁长、截面一致）"
+				"crew":
+					if not line_crews.has(k):
+						why = "本线没有这个班组"
+				_:
+					if not caps.has(k):
+						why = "布局里没有这个资源"
+					elif int(caps[k]) <= 0:
+						why = "资源容量为 0"
+			if why != "":
+				errs.append("第 %d 行（%s）：%s —— %s" % [i + 1, s.name, k, why])
+		for c0 in s.crews:
+			var c := str(c0)
+			if not line_crews.has(c):
+				errs.append("第 %d 行（%s）：班组 %s 不在本线可用班组里"
+					% [i + 1, s.name, c])
+	return errs

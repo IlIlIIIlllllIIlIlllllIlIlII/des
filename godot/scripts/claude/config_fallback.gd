@@ -895,6 +895,8 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 	var ctxs := line_contexts(layout)
 	for lid in ctxs:
 		cfg.lines[str(lid)] = _line_def_from_ctx(ctxs[lid])
+	# 流程资源严格校验用的容量表：**一次算好**，别在每个梁型的循环里重算 scenario。
+	var caps := scenario_params(layout).build_resource_capacities()
 
 	var types: Array = plan.types if plan != null else []
 	cfg.routes.clear()
@@ -933,7 +935,7 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 			# 分配了可视化流程 → 流程编译器；没分配才走原来的兜底链。
 			var flow: CraftFlow = craft.flow_for_type(t.key) if craft != null else null
 			if flow != null:
-				var cres := CraftFlowCompiler.compile(flow, layout, lctx, has_jigs, has_rebar)
+				var cres := CraftFlowCompiler.compile(flow, layout, lctx, has_jigs, has_rebar, caps)
 				for w in (cres["warnings"] as PackedStringArray):
 					warnings.append(str(w))
 				var ce := cres["errors"] as PackedStringArray
@@ -1183,6 +1185,19 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"template": str(rd.get("template", "")),
 		}
 	return out
+
+
+## 声明了规格、但布局里没有任何同规格 (梁长, 截面, 部位) 胎架的线。
+## 老布局（没声明规格）不算 —— 它仍按每线 4 个胎架的旧口径建池。
+## ⚠ 界面（工艺配置）和编译器（严格校验）**读同一个判断**，不许各写一套。
+static func line_missing_jigs(ctx: Dictionary) -> bool:
+	if ctx.is_empty():
+		return false
+	if not bool(ctx.get("line_has_length_spec", false)):
+		return false
+	return (ctx.get("jigs", []) as Array).is_empty() \
+		and (ctx.get("jigs_top", []) as Array).is_empty() \
+		and (ctx.get("jigs_bottom", []) as Array).is_empty()
 
 
 static func _line_display_name(lid: String, rd: Dictionary) -> String:

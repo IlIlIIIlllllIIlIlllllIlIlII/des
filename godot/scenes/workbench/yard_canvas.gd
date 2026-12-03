@@ -236,8 +236,10 @@ func fit_view(layout: YardLayout) -> void:
 	var any := false
 	for s in layout.stations:
 		var sd := s as StationDef
-		mn = mn.min(sd.pos_px)
-		mx = mx.max(sd.pos_px)
+		# 自由站锚点在左中，框向右展开 —— 包围盒要算整个框，不能只算锚点。
+		var r := StationNode.geom_rect(sd, sd.pos_px, layout.scale_m_per_px)
+		mn = mn.min(r.position)
+		mx = mx.max(r.end)
 		any = true
 	for r in layout.rails:
 		for e in ((r as Dictionary).get("ends", []) as Array):
@@ -581,7 +583,9 @@ class ScreenLabelLayer:
 		var entries: Array = []
 		for s in _layout.stations:
 			var sd := s as StationDef
-			var sp := xf * sd.pos_px
+			# 自由站的 `pos_px` 是左中锚点，标签仍要挂在**框中心**；
+			# 挂轨站本来就是中心，`center_pos()` 对它是 no-op。
+			var sp := xf * StationNode.center_pos(sd, sd.pos_px, _scale)
 			var sz := StationNode.geom_size(sd, _scale) * zoom
 			var half := sz * 0.5
 			# 资源**完整在镜头里**才画标签：一半移出画面时只飘着一行字最乱。
