@@ -307,7 +307,7 @@ static func _crew_errors(layout: YardLayout) -> PackedStringArray:
 ## —— 算不出就是配置缺东西，不能让台座在运行时无限等一个不存在的停车位。
 static func _parking_errors(layout: YardLayout) -> PackedStringArray:
 	var errs := PackedStringArray()
-	if not layout.uses_gantry_parking():
+	if not layout.uses_pallet_buffer():
 		return errs
 	var space := GeneratorUtil.parking_space_m(layout)
 	if space.is_empty():
@@ -585,6 +585,9 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	s.collect_detail = true
 	s.debug = true
 	s.truck_out = _has_type(layout, "truck")
+	# 台座回程模型：布局选了什么就写什么；空 = 旧模型（不落键）。
+	if layout.pallet_return_mode != "":
+		s.pallet_return_mode = layout.pallet_return_mode
 	# **架梁节奏**：项目那一层定，写进 scenario（`demand.toml` 的 `[install]` 由它出）。
 	# 没设就不碰 —— `ScenarioParams` 的缺省是 `NONE_MARKER`，写出去就是"这一节不存在"。
 	if plan != null and plan.has_rhythm():
@@ -820,9 +823,9 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 			s.extra_resources[ck] = int(layout.crews.get(t, 0))
 			s.resource_labels[ck] = str(CREW_LABELS[t])
 			s.resource_labels_short[ck] = str(CREW_SHORT[t])
-	# 台座返回：龙门吊 + 停车区。容量由返回线长度 ÷ 台车长度现算（用户 2026-11-29 定：
-	# 台车之间紧贴，能塞几个就是几个）。停车区是**逻辑容量**，不占轨道。
-	if layout.uses_gantry_parking():
+	# 台座返回：龙门吊 + 返回线缓冲（旧停车区 / 新线上循环都按米计容）。
+	# 容量由返回线长度算出，不占轨道；后端按每台车自己的 length_m 动态占位。
+	if layout.uses_pallet_buffer():
 		# 值 = 返回线**总长度（米）**，不是"能停几台"。混规格时没有唯一的台数答案：
 		# 运行时按每台车自己的 `length_m` 动态占这段空间（见后端停车区代理）。
 		var space := GeneratorUtil.parking_space_m(layout)
@@ -945,6 +948,9 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 							% [t.key, flow.name, str(e)])
 				else:
 					cfg.routes[t.key] = cres["steps"]
+					var cp: Variant = cres.get("parallel", {})
+					if cp is Dictionary and not (cp as Dictionary).is_empty():
+						cfg.parallel[t.key] = (cp as Dictionary).duplicate(true)
 				continue
 			if t.kind == "external_mold_quick":
 				# 声明了梁长/截面的线：模板槽位按**线**建（form_L01），避免两条同规格的
@@ -1996,8 +2002,9 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var truck_id := str(truck_ids[0]) if not truck_ids.is_empty() else ""
 	var has_storage := not storage_ids.is_empty()
 	var has_truck := not truck_ids.is_empty()
-	# 简化模型：空台座不再沿轨道回程，统一由龙门吊搬回停车区（0h）。
-	var gantry_park := layout.uses_gantry_parking()
+	# 简化模型：空台座不再沿轨道回程，统一由龙门吊 0h 搬运
+	# （旧停车区放回停车场；新线上循环从缓冲送到目标线起始位）。
+	var gantry_park := layout.uses_pallet_buffer()
 	if form_id == "" or cure_id == "":
 		warnings.append("产线 %s 缺模板/养护位：台座流水线不完整" % line_id)
 	if pool_name == "":
@@ -2120,9 +2127,12 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		steps.append(_move_step("move", cure_id, storage_id, gantry_pool))
 	var ps := RouteStep.new()
 	ps.name = "place_storage"
-	if use_slots:
-		ps.release_bound = true        # 梁已落到存梁位 → 台座可以放走了（存梁位留着）
-	else:
+	# 梁已落到存梁位 → 台座可以放走了（存梁位留着）。
+	# `line_buffer` 必须在这里还台座：它靠"卸梁 → 末端 → 返回缓冲"循环，
+	# 少了 release_bound 就只能用一次车队（16 台只够跑 4 条线各一片）。
+	if use_slots or layout.pallet_return_mode == "line_buffer":
+		ps.release_bound = true
+	if not use_slots:
 		ps.acquire = ["storage"]
 		ps.hold = ["storage"]
 	ps.release = ["bed"]

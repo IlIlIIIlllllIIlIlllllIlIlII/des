@@ -34,6 +34,7 @@ func _initialize() -> void:
 	_test_standard_flow_matches_fallback(l, ctx)
 	_test_generation_uses_assigned_flow(l, ctx)
 	_test_strict_resources(l, ctx)
+	_test_parallel_compilation(l, ctx)
 
 	if _fails.is_empty():
 		printerr("CRAFT FLOW OK")
@@ -143,6 +144,62 @@ func _test_strict_resources(l: YardLayout, ctx: Dictionary) -> void:
 	var wj_res := CraftFlowCompiler.compile(wrong_jig, l, ctx, true, true)
 	_ok(not (wj_res["errors"] as PackedStringArray).is_empty(),
 		"别规格的胎架池该报错")
+
+
+## 并行组：连续同组两行 → 主路线一个 fork 步 + parallel 下两条子路线；
+## 子路线各自 acquire、不 hold（结束时清空）。
+func _test_parallel_compilation(l: YardLayout, ctx: Dictionary) -> void:
+	var jig := str(ctx.get("jig_key", ""))
+	var crew := str(ctx.get("crew_key", ""))
+	var f := CraftFlow.new()
+	f.id = "flow_par"
+	f.name = "并行测试"
+	for pair in [["s1", "顶板钢筋绑扎", 2.0], ["s2", "底板钢筋绑扎", 3.0]]:
+		var s := CraftStep.new()
+		s.id = str(pair[0])
+		s.name = str(pair[1])
+		s.duration = [float(pair[2]), float(pair[2]), float(pair[2])]
+		if jig != "":
+			s.devices.append(jig)
+		if crew != "":
+			s.crews.append(crew)
+		s.parallel_group = "pg_test"
+		f.steps.append(s)
+	var res := CraftFlowCompiler.compile(f, l, ctx, true, true)
+	var errs := res["errors"] as PackedStringArray
+	_ok(errs.is_empty(), "并行流程编译报错：%s" % str(errs))
+	var par := res["parallel"] as Dictionary
+	_ok(par.size() == 2, "并行分支该有 2 条，实得 %d" % par.size())
+	var fork: RouteStep = null
+	for s0 in (res["steps"] as Array):
+		if (s0 as RouteStep).is_parallel():
+			fork = s0 as RouteStep
+			break
+	_ok(fork != null, "主路线该有 parallel fork 步")
+	if fork != null:
+		_ok(fork.parallel.size() == 2, "fork 该引用 2 条子路线")
+	for bn in par:
+		var ss: Array = par[bn] as Array
+		_ok(ss.size() == 1, "每条分支该有 1 步，%s 实得 %d" % [str(bn), ss.size()])
+		if ss.size() == 1:
+			var st := ss[0] as RouteStep
+			_ok(st.hold.is_empty(), "并行分支不能 hold（结束时必须清空）")
+			_ok(st.acquire.has(jig) if jig != "" else true, "分支该 acquire 胎架")
+
+	# 生成器必须把 `parallel` 合并进 RunConfig，并写进 process.toml。
+	var dd: Variant = JSON.parse_string(FileAccess.get_file_as_string(
+		"res://tests/fixtures/tj2_demand.json"))
+	var plan := DemandPlan.from_dict(dd as Dictionary)
+	var cp := CraftPlan.new()
+	cp.flows.append(f)
+	cp.assign("X30_L01", f.id)
+	var built := ConfigFallback.build(l, plan, {}, cp)
+	var berrs := built["errors"] as PackedStringArray
+	_ok(berrs.is_empty(), "并行配置结构自检报错：%s" % str(berrs))
+	var proc := str(built["process"])
+	_ok(proc.contains("parallel = ["), "process.toml 缺 fork 步：\n%s" % proc)
+	_ok(proc.contains("[[parallel.X30_L01."),
+		"process.toml 缺并行子路线段：\n%s" % proc)
 
 
 func _standard_flow(ctx: Dictionary) -> CraftFlow:

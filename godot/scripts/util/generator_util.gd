@@ -31,7 +31,7 @@ static func parking_label(zone: String) -> String:
 ## 与 `ConfigFallback.line_contexts()` 必须同一口径，否则路线会引用不存在的池。
 static func pallet_pool_key(layout: YardLayout, line_id: String, zone: String,
 		length_m: float, section: String) -> String:
-	if layout != null and layout.uses_gantry_parking() \
+	if layout != null and layout.uses_pallet_buffer() \
 			and length_m > 0.0 and section != "":
 		var l := "%.2f" % length_m
 		while l.ends_with("0"):
@@ -281,7 +281,7 @@ static func sync_movers(layout: YardLayout) -> void:
 			"start": str(order[0]) if not order.is_empty() else sd.id,
 			"speed_mps": speed,
 		}
-		if kind == "pallet" and layout.uses_gantry_parking():
+		if kind == "pallet" and layout.uses_pallet_buffer():
 			entry["length_m"] = station_along_m(layout, sd)
 		mv.append(entry)
 	layout.movers = mv
@@ -439,7 +439,7 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 				"speed_mps": float(sd.params.get("speed_mps", 1.0 if km == "pallet" else 0.5)),
 				"line_id": line_id, "zone": rzone,
 			}
-			if km == "pallet" and layout.uses_gantry_parking():
+			if km == "pallet" and layout.uses_pallet_buffer():
 				mentry["length_m"] = station_along_m(layout, sd)
 			layout.movers.append(mentry)
 			if km == "pallet":
@@ -752,7 +752,7 @@ static func _build_raceway(layout: YardLayout) -> void:
 				"speed_mps": float(sd.params.get("speed_mps", 1.0)),
 				"line_id": line_id, "zone": zone,
 			}
-			if layout.uses_gantry_parking():
+			if layout.uses_pallet_buffer():
 				pentry["length_m"] = station_along_m(layout, sd)
 			layout.movers.append(pentry)
 			if line_id != "":

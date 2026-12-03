@@ -20,16 +20,20 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var errors := PackedStringArray()
 	var warnings := PackedStringArray()
 	var steps: Array = []
+	var parallel: Dictionary = {}
 	if flow == null:
 		errors.append("没有流程")
-		return {"steps": steps, "errors": errors, "warnings": warnings}
+		return {"steps": steps, "errors": errors, "warnings": warnings,
+			"parallel": parallel}
 	if str(ctx.get("kind", "flexible_ring")) == FIXED_BED_KIND:
 		errors.append("流程编辑器第一版只支持移动台座流水线；外模快拆线请先用兜底/AI")
-		return {"steps": steps, "errors": errors, "warnings": warnings}
+		return {"steps": steps, "errors": errors, "warnings": warnings,
+			"parallel": parallel}
 	for e in flow.errors():
 		errors.append(str(e))
 	if not errors.is_empty():
-		return {"steps": steps, "errors": errors, "warnings": warnings}
+		return {"steps": steps, "errors": errors, "warnings": warnings,
+			"parallel": parallel}
 	# **严格校验**：工序里写的每个资源键，都必须是这条线实际建模了的资源。
 	# 不校验的话，写错/选了别条线的胎架也能生成配置，后端到运行时才莫名其妙地等。
 	# `caps` 由调用方一次算好传进来（逐型重算 scenario 太浪费）。
@@ -39,7 +43,8 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var res_errs := _resource_errors(flow, ctx, use_caps)
 	if not res_errs.is_empty():
 		errors.append_array(res_errs)
-		return {"steps": steps, "errors": errors, "warnings": warnings}
+		return {"steps": steps, "errors": errors, "warnings": warnings,
+			"parallel": parallel}
 
 	var rows: Array = flow.steps
 	var form_ids: Array = ctx.get("forms", [])
@@ -93,8 +98,41 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var tail_p := GeneratorUtil.xfer_end_param(layout, "tail")
 	var head_p := GeneratorUtil.xfer_end_param(layout, "head")
 
+	var skip_until := -1
 	for i in rows.size():
+		if i <= skip_until:
+			continue
 		var row := rows[i] as CraftStep
+		# 连续同组 = 一个 fork/join；子路线各自结束、资源各自释放。
+		if row.parallel_group != "":
+			var end := i
+			while end + 1 < rows.size() \
+					and (rows[end + 1] as CraftStep).parallel_group == row.parallel_group:
+				end += 1
+			if not held.is_empty():
+				errors.append("第 %d 行起的并行组进入时仍持有资源 %s；并行分支要求先清空"
+					% [i + 1, str(held.keys())])
+				return {"steps": steps, "errors": errors, "warnings": warnings,
+					"parallel": parallel}
+			var branches: Array = []
+			for j in range(i, end + 1):
+				var br := rows[j] as CraftStep
+				if _has_kind(br, "form", ctx) or _has_kind(br, "cure", ctx):
+					errors.append("第 %d 行（%s）：并行分支暂不支持模板/养护棚槽位"
+						% [j + 1, br.name])
+					return {"steps": steps, "errors": errors, "warnings": warnings,
+						"parallel": parallel}
+				var bname := _branch_name(br)
+				var bst := _branch_step(br, ctx)
+				parallel[bname] = [bst]
+				branches.append(bname)
+			var fork := RouteStep.new()
+			fork.name = "并行"
+			fork.parallel.assign(branches)
+			steps.append(fork)
+			skip_until = end
+			continue
+
 		var full := _full_set(row)
 		var row_has_form := _has_kind(row, "form", ctx)
 		var row_has_cure := _has_kind(row, "cure", ctx)
@@ -104,7 +142,7 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 			if pool_name != "":
 				var board := ConfigFallback._line_pool_move_step(
 					"pallet_to_form", [], form_ids, true, true, pool_name)
-				if layout.uses_gantry_parking():
+				if layout.uses_pallet_buffer():
 					board.move["empty_by_gantry"] = true
 				steps.append(board)
 				bound_done = true
@@ -160,7 +198,12 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 			if held.has(c) or acquire.has(c):
 				continue
 			acquire.append(c)
-		var next_full := _full_set(rows[i + 1] as CraftStep) if i + 1 < rows.size() else {}
+		var next_full := {}
+		if i + 1 < rows.size():
+			var nr := rows[i + 1] as CraftStep
+			# 下一行是并行 fork：主路线到那里必须为空，不能为了"下一行也用"而 hold。
+			if nr.parallel_group == "":
+				next_full = _full_set(nr)
 		var hold: Array = []
 		for k0 in acquire:
 			var k := str(k0)
@@ -212,15 +255,17 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	ps.name = "place_storage"
 	if bound_done:
 		ps.release.assign(["bed"])
-	if use_slots:
+	# `line_buffer` 必须在这里还台座：卸梁 → 末端 → 返回缓冲是它的循环前提，
+	# 不能只在"按位存梁"时才写 release_bound。
+	if use_slots or layout.pallet_return_mode == "line_buffer":
 		ps.release_bound = bound_done
-	else:
+	if not use_slots:
 		ps.acquire.assign(["storage"])
 		ps.hold.assign(["storage"])
 	steps.append(ps)
 
 	# 头端空台座回程：旧模型走横移台车；新模型由龙门吊 0h 搬到下一片梁的模板位。
-	if head_mode == "xfer_car" and not layout.uses_gantry_parking():
+	if head_mode == "xfer_car" and not layout.uses_pallet_buffer():
 		steps.append(ConfigFallback._xfer_step("xfer_head", "xfer_car_head", head_p))
 
 	if gantry_pool != "":
@@ -241,7 +286,50 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		ls.release.assign(["storage"])
 	steps.append(ls)
 
-	return {"steps": steps, "errors": errors, "warnings": warnings}
+	return {"steps": steps, "errors": errors, "warnings": warnings,
+			"parallel": parallel}
+
+
+## 并行子路线名：优先用工序 id（`s1/s9`），保证 TOML 裸键安全且唯一。
+static func _branch_name(row: CraftStep) -> String:
+	var raw := str(row.id).strip_edges()
+	var out := ""
+	for i in raw.length():
+		var ch := raw[i]
+		if (ch >= "a" and ch <= "z") or (ch >= "A" and ch <= "Z") \
+				or (ch >= "0" and ch <= "9") or ch == "_" or ch == "-":
+			out += ch
+		else:
+			out += "_"
+	out = out.strip_edges().trim_prefix("_").trim_suffix("_")
+	if out == "":
+		out = "branch_" + str(abs(int(hash(row.name))))
+	return out
+
+
+## 并行分支里的一行：只 acquire 本行资源，**不 hold** ——
+## 子路线结束时后端要求把手里的资源全部放空；不 hold 的 acquire 会在步末自动释放。
+static func _branch_step(row: CraftStep, ctx: Dictionary) -> RouteStep:
+	var st := RouteStep.new()
+	st.name = row.name
+	if is_equal_approx(float(row.duration[0]), float(row.duration[1])) \
+			and is_equal_approx(float(row.duration[1]), float(row.duration[2])):
+		st.process_time = float(row.duration[1])
+	else:
+		st.process_time = row.duration.duplicate()
+	var acquire: Array = []
+	for d0 in row.devices:
+		var d := str(d0)
+		if _is_slot_key(d, ctx):
+			continue
+		if not acquire.has(d):
+			acquire.append(d)
+	for c0 in row.crews:
+		var c := str(c0)
+		if not acquire.has(c):
+			acquire.append(c)
+	st.acquire.assign(acquire)
+	return st
 
 
 static func _full_set(row: CraftStep) -> Dictionary:

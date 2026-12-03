@@ -48,6 +48,13 @@ var craft: CraftPlan = CraftPlan.new()
 
 
 func _ready() -> void:
+	# `project.godot` 里的 `display/window/subwindows/embed_subwindows=false` 在
+	# 4.7 启动时**没落到根 Viewport**（实测 ProjectSettings 是 false，但
+	# `root.gui_embed_subwindows` 仍是 true）。结果对话框继续被嵌在主窗口里，
+	# 尺寸被主窗口裁剪 —— 工艺配置看起来"又变小/被挤住了"。
+	# 这里在最早的 autoload 里兜底设一次，后面创建的对话框才会是独立窗口。
+	if get_tree() != null and get_tree().root != null:
+		get_tree().root.gui_embed_subwindows = false
 	# 输入动作集中注册（避免手工序列化 project.godot [input] 段出错）
 	InputRegistry.register()
 

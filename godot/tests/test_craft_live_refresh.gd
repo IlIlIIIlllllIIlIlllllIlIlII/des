@@ -23,6 +23,7 @@ func _initialize() -> void:
 	_wb.call("_open_craft_dialog")
 	await process_frame
 	_dlg = _wb.get("_craft_dialog") as CraftDialog
+	_ok(not root.gui_embed_subwindows, "对话框必须是不嵌入主窗口的原生窗口")
 	_ok(_dlg != null and _dlg.visible, "工艺配置没打开")
 	if _dlg == null:
 		await _finish()
@@ -30,6 +31,11 @@ func _initialize() -> void:
 	_ok(not _dlg.exclusive, "工艺配置应为非模态（主窗口还能编辑布局）")
 	_ok(_dlg.size.x >= 1000 and _dlg.size.y >= 700,
 		"首次打开不该被未初始化的主窗口尺寸缩成小窗，实得 %s" % str(_dlg.size))
+	var ratio := float(_dlg.size.x) / float(_dlg.size.y)
+	_ok(absf(ratio - 1400.0 / 860.0) < 0.02,
+		"窗口宽高应始终按设计比例 1400:860 等比缩放，size=%s min=%s factor=%s wb_scale=%s ratio=%.4f"
+			% [str(_dlg.size), str(_dlg.min_size), str(_dlg.content_scale_factor),
+				str(_wb.get("_ui_scale")), ratio])
 
 	# 本地流程库里的东西，刷新布局时不能丢
 	var f := CraftFlow.new()

@@ -712,10 +712,10 @@ func use_fallback_and_trial() -> Dictionary:
 		return _no(error_text)
 	if not _busy():
 		# 没有 digest（链为空之类）→ 直接试运行
-		var tr := trial_run()
-		if not bool(tr.get("ok", false)):
+		var tr_res := trial_run()
+		if not bool(tr_res.get("ok", false)):
 			_trial_after_chain = false
-		return tr
+		return tr_res
 	return _ok()
 
 

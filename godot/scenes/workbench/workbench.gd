@@ -172,6 +172,9 @@ var _auto_err := ""
 var _gen: GenerateSession = null
 ## 「运行」按钮是否在等这一次试运行的结果（成功/失败时提示一次）。
 var _run_watch := false
+## 主界面 UI 缩放（canvas_items stretch 的等效系数）。工艺配置原生窗口读它，
+## 让窗口尺寸/字号和主界面同一档；`_process` 每帧同步。
+var _ui_scale := 1.0
 ## 模式切换按钮（`{Mode: Button}`），用来同步按下态。
 var _mode_btns: Dictionary = {}
 
@@ -1134,6 +1137,7 @@ func _on_mode_button(m: int) -> void:
 func _open_craft_dialog() -> void:
 	if _layout == null or not Paths.is_scheme(AppState.scheme_root):
 		return
+	_refresh_ui_scale()
 	if _craft_dialog == null or not is_instance_valid(_craft_dialog):
 		# ⚠ 从场景实例化 —— 控件树在 CraftDialog.tscn 里。
 		_craft_dialog = CRAFT_SCENE.instantiate() as CraftDialog
@@ -1219,12 +1223,38 @@ func _show_run_error() -> void:
 	if err != "":
 		msg += "\n\n" + err.substr(0, 1600)
 		if err.length() > 1600:
-			msg += "\n…（完整原文见控制台/运行目录）"
+			msg += "\n…（完整原文见剪贴板/控制台）"
+	var copy_text := _run_error_copy_text()
 	var d: ConfirmDialog = CONFIRM_SCENE.instantiate()
 	add_child(d)
-	d.confirmed.connect(d.queue_free)
+	d.confirmed.connect(func() -> void:
+		DisplayServer.clipboard_set(copy_text)
+		_show_toast("完整错误信息已复制到剪贴板")
+		d.queue_free())
 	d.canceled.connect(d.queue_free)
-	d.ask("试运行没跑通", msg, "知道了", "关闭")
+	d.ask("试运行没跑通",
+		msg + "\n\n点「复制并关闭」会把完整错误原文（不截断）复制到剪贴板。",
+		"复制并关闭", "关闭")
+
+
+## 复制给用户的**完整**错误信息：阶段、错误类型、项目/方案位置、原文与试运行原因。
+## 界面里只显示截断版；剪贴板里必须有全量，否则长 traceback 后半段永远拿不到。
+func _run_error_copy_text() -> String:
+	if _gen == null:
+		return ""
+	var lines: PackedStringArray = []
+	lines.append("试运行没跑通")
+	lines.append("阶段：" + str(_gen.stage))
+	if str(_gen.error_kind) != "":
+		lines.append("错误类型：" + str(_gen.error_kind))
+	lines.append("项目：" + AppState.project_dir)
+	lines.append("方案：" + AppState.scheme_root)
+	var reason := str(_gen.trial.get("reason", "")).strip_edges()
+	if reason != "":
+		lines.append("试运行原因：" + reason)
+	lines.append("")
+	lines.append(str(_gen.error_text).strip_edges())
+	return "\n".join(lines).strip_edges()
 
 
 func _on_craft_saved(types: Array, times: Dictionary, type_times: Dictionary) -> void:
@@ -2838,7 +2868,23 @@ func _watch_ink_zoom() -> void:
 		c.queue_redraw()
 
 
+## 主界面 `canvas_items` stretch 的等效缩放。窗口尺寸无效（启动瞬间/headless）时
+## 保留上一次的值；首次默认 1.0 —— 工艺配置窗口不能拿 0/几十像素去算尺寸。
+func _refresh_ui_scale() -> void:
+	var base_w := float(ProjectSettings.get_setting("display/window/size/viewport_width", 1600))
+	var base_h := float(ProjectSettings.get_setting("display/window/size/viewport_height", 900))
+	var win := Vector2(get_window().size)
+	if win.x >= 640.0 and win.y >= 360.0 and base_w > 0.0 and base_h > 0.0:
+		_ui_scale = minf(win.x / base_w, win.y / base_h)
+
+
+## 工艺配置窗口读它来做等比尺寸（窗口和字号跟主界面同一档）。
+func ui_scale() -> float:
+	return _ui_scale
+
+
 func _process(_delta: float) -> void:
+	_refresh_ui_scale()
 	# 会话的推进**只在主循环里**：它不挂 autoload 轮询（那样 `--script` 的 headless
 	# 测试就驱动不了它），而是由调用方每帧 `tick()` —— 见 `generate_session.gd` 的头注释。
 	# **与模式无关**：正在飞的请求不该因为用户切回布局态就停住。
@@ -2880,7 +2926,7 @@ func _process(_delta: float) -> void:
 		if not _template_drag.is_empty() and _ghost != null:
 			var gpos := _mouse_world
 			var ttype := str(_template_drag.get("type", ""))
-			var snapped := false
+			var did_snap := false
 			var plan := _default_plan(ttype)
 			if _layout != null:
 				_ghost.extents = StationNode.geom_size_wh(
@@ -2894,13 +2940,13 @@ func _process(_delta: float) -> void:
 				var sp := _snap_or_push(tmp, _mouse_world)
 				if str(sp["rail"]) != "":
 					gpos = sp["pos"] as Vector2
-					snapped = true
+					did_snap = true
 					_ghost_snap_active = true
 					_ghost_snap_pos = gpos
 				else:
 					_ghost_snap_active = false
 			# 自由落点用左中锚点；吸到轨道上的仍以轨道点为中心。
-			_ghost.anchor_left = not snapped
+			_ghost.anchor_left = not did_snap
 			_ghost.position = gpos
 			_ghost.queue_redraw()
 		if _panning:

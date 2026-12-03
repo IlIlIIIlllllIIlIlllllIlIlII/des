@@ -43,8 +43,14 @@ const FONT_BODY := 14
 ## 否则主窗口全屏后字变大、这个原生对话框还是 14px 固定大小。
 const DESIGN_W := 1400
 const DESIGN_H := 860
+## 最小尺寸必须和设计尺寸**同宽高比**（1240 × 860/1400 ≈ 762）。
+## 否则 `popup_centered()` 用内容最小尺寸开窗时会得到另一个比例 ——
+## 那正是"看起来尺寸/长度比不对"的直接来源。
 const DESIGN_MIN_W := 1240
-const DESIGN_MIN_H := 780
+const DESIGN_MIN_H := 762
+## 对话框最大占**屏幕可用区**的比例（宽、高各自）；给标题栏/按钮条/任务栏留余量。
+## 想再小/大就改这个数（0.72 = 屏幕可用区 72%）。
+const SCREEN_FILL := 0.72
 const SEP := 4
 
 @onready var _show_triple: CheckBox = %ShowTriple
@@ -162,35 +168,45 @@ func _ready() -> void:
 
 
 ## 主窗口用 `canvas_items` 拉伸，全屏/拉大窗口时整套 UI 会等比放大；
-## 原生子窗口不会自动继承这份缩放 —— 这里按主窗口高度算一个系数，
-## 让对话框的**窗口尺寸和字体一起放大**，看起来和主界面同一档。
+## 原生子窗口不会自动继承这份缩放 —— 这里读工作台的 `ui_scale()`，
+## 让对话框的**窗口尺寸和字体一起放大**，和主界面同一档。
 func _apply_ui_scale() -> void:
-	var base_w := float(ProjectSettings.get_setting("display/window/size/viewport_width", 1600))
-	var base_h := float(ProjectSettings.get_setting("display/window/size/viewport_height", 900))
-	# ⚠ 首次打开项目时主窗口可能还没拿到真实尺寸（headless/切换场景瞬间会读到 0 或几十像素）。
-	# 拿那个算 k 会把对话框缩成 682×429，看起来就是"第一次打开尺寸不对"。
-	var win := Vector2(get_tree().root.size)
-	var ds := DisplayServer.window_get_size()
-	if ds.x > 0 and ds.y > 0:
-		win = Vector2(ds)
-	var k := 1.0
-	if win.x >= 640.0 and win.y >= 360.0 and base_w > 0.0 and base_h > 0.0:
-		# 主窗口用 aspect=expand：按较小的那一维缩放；**缩小时 k 也要小于 1**。
-		k = minf(win.x / base_w, win.y / base_h)
-	k = clampf(k, 0.55, 2.5)
-	# 别把窗口顶到屏幕外（usable 已排除任务栏，只再留标题栏）。
+	var s := 1.0
+	var p := get_parent()
+	if p != null and p.has_method("ui_scale"):
+		s = float(p.call("ui_scale"))
+	else:
+		# 独立实例（测试/工具）的兜底：自己读一次，仍然忽略无效尺寸。
+		var base_w := float(ProjectSettings.get_setting(
+			"display/window/size/viewport_width", 1600))
+		var base_h := float(ProjectSettings.get_setting(
+			"display/window/size/viewport_height", 900))
+		var win := Vector2(get_tree().root.size)
+		var ds := DisplayServer.window_get_size()
+		if ds.x > 0 and ds.y > 0:
+			win = Vector2(ds)
+		if win.x >= 640.0 and win.y >= 360.0 and base_w > 0.0 and base_h > 0.0:
+			s = minf(win.x / base_w, win.y / base_h)
+	s = maxf(s, 0.01)
+	# 屏幕可用区域的 `SCREEN_FILL`：宽高取同一个 s，保证窗口比例不变。
+	# 85% 在这个密度下还是会顶到窗口底部（保存/取消按钮被压到屏幕外），
+	# 72% 给标题栏、按钮条和任务栏留出余量。
 	var usable := DisplayServer.screen_get_usable_rect(
 		DisplayServer.window_get_current_screen()).size
 	if usable.x > 0 and usable.y > 0:
-		k = minf(k, (float(usable.x) - 40.0) / float(DESIGN_W))
-		k = minf(k, (float(usable.y) - 60.0) / float(DESIGN_H))
-	k = clampf(k, 0.5, 2.5)
+		var s_fit := minf(
+			float(usable.x) * SCREEN_FILL / float(DESIGN_W),
+			float(usable.y) * SCREEN_FILL / float(DESIGN_H))
+		s = minf(s, s_fit)
+	s = clampf(s, 0.5, 3.0)
 	content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-	content_scale_factor = k
-	# ⚠ 先缩 min_size 再设 size：反过来的话，旧的最小尺寸会把 size 夹住，
-	# 主窗口缩小后对话框会"怎么重开都是大尺寸"。
-	min_size = Vector2i(roundi(DESIGN_MIN_W * k), roundi(DESIGN_MIN_H * k))
-	size = Vector2i(roundi(DESIGN_W * k), roundi(DESIGN_H * k))
+	# ⚠ 不设 `content_scale_aspect=KEEP`：它会让 Window 反过来按内容比例改窗口尺寸，
+	# 实测把 size 夹回 min_size（1240×780）。窗口本身已经按同一个 s 等比算好，
+	# 不需要再有这个二次约束。
+	content_scale_factor = s
+	# ⚠ 先缩 min_size 再设 size：反过来的话，旧的最小尺寸会把 size 夹住。
+	min_size = Vector2i(roundi(DESIGN_MIN_W * s), roundi(DESIGN_MIN_H * s))
+	size = Vector2i(roundi(DESIGN_W * s), roundi(DESIGN_H * s))
 
 
 func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) -> void:
@@ -237,7 +253,18 @@ func open_with(plan: DemandPlan, layout: YardLayout, craft: CraftPlan = null) ->
 	_return_mode_chk.set_pressed_no_signal(_return_mode == "gantry_parking")
 	_return_mode_chk.disabled = _layout_snap == null
 	_refresh_return_info()
-	popup_centered()
+	_popup_at_screen_center()
+
+
+## 显式按屏幕可用区居中后 `popup()`：`popup_centered()` 会按内容最小尺寸
+## 重新摆窗口，缩放后容易顶出屏幕。窗口尺寸已经由 `_apply_ui_scale` 算好。
+func _popup_at_screen_center() -> void:
+	var sz := size
+	var scr := get_tree().root.current_screen
+	var usable := DisplayServer.screen_get_usable_rect(scr)
+	if usable.size.x > 0 and usable.size.y > 0:
+		position = usable.position + Vector2i(Vector2(usable.size - sz) / 2.0)
+	popup()
 
 
 ## 只更新"布局上下文"：快照 + 可产线 + 导入信息。

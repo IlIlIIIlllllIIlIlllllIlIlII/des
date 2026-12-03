@@ -18,6 +18,8 @@ var storage_capacity: int = 12
 var truck_out: bool = true
 var completion_event: String = "storage"   # "storage" | "ship"
 var dispatch: String = "fcfs"              # "fcfs" | "edd"
+## 台座回程模型：""/"gantry_parking" = 旧停车区；"line_buffer" = 线上循环+返回缓冲
+var pallet_return_mode: String = ""
 var install_start: float = NONE_MARKER
 var install_per_day: float = NONE_MARKER
 var horizon: float = NONE_MARKER
@@ -67,6 +69,7 @@ func to_dict() -> Dictionary:
 		"truck_out": truck_out,
 		"completion_event": completion_event,
 		"dispatch": dispatch,
+		"pallet_return_mode": pallet_return_mode,
 		"seed": seed,
 		"replications": replications,
 		"collect_detail": collect_detail,
@@ -99,6 +102,7 @@ static func from_dict(d: Dictionary) -> ScenarioParams:
 	if d.has("truck_out"): s.truck_out = bool(d["truck_out"])
 	if d.has("completion_event"): s.completion_event = str(d["completion_event"])
 	if d.has("dispatch"): s.dispatch = str(d["dispatch"])
+	if d.has("pallet_return_mode"): s.pallet_return_mode = str(d["pallet_return_mode"])
 	if d.has("install_start"): s.install_start = float(d["install_start"])
 	if d.has("install_per_day"): s.install_per_day = float(d["install_per_day"])
 	if d.has("horizon"): s.horizon = float(d["horizon"])

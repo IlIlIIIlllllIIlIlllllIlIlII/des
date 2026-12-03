@@ -13,6 +13,7 @@ func _initialize() -> void:
 	_test_same_spec_pallets_share_pool()
 	_test_missing_return_rail_is_error()
 	_test_unzoned_return_serves_single_zone()
+	_test_line_buffer_generation()
 
 	if _fails.is_empty():
 		printerr("PALLET RETURN OK")
@@ -95,6 +96,38 @@ func _test_same_spec_pallets_share_pool() -> void:
 		var c: Dictionary = ctxs.get(lid, {})
 		_ok(str(c.get("pallet_pool", "")) == key,
 			"%s 应指向共享池 %s，实际 %s" % [lid, key, str(c.get("pallet_pool", ""))])
+
+
+## 新模型（线上循环 + 返回缓冲）也要走同一套返回线配置：
+## scenario 带上模式、parking_<zone> 按米给、pallet_to_form 仍是 0h 空台座搬运。
+func _test_line_buffer_generation() -> void:
+	var l := _layout_with_return(30.0)
+	l.pallet_return_mode = "line_buffer"
+	GeneratorUtil.ensure_derived(l)
+	_ok(l.uses_pallet_buffer(), "line_buffer 应走返回线缓冲配置")
+	_ok(not l.uses_gantry_parking(), "line_buffer 不是旧停车区模型")
+	var sc := ConfigFallback.scenario_params(l)
+	_ok(sc.pallet_return_mode == "line_buffer",
+		"scenario 应写出 pallet_return_mode=line_buffer，实得 %s" % sc.pallet_return_mode)
+	_ok(int(sc.extra_resources.get("parking_Z1", 0)) == 30,
+		"line_buffer 也要有 parking_Z1=30（米），实际 %s" % str(sc.extra_resources))
+	var ctx: Dictionary = ConfigFallback.line_contexts(l).get("L1", {})
+	if ctx.is_empty():
+		_ok(false, "line_buffer：line_contexts 缺 L1")
+		return
+	var warnings: Array = []
+	var steps := ConfigFallback._build_pallet_route(l, ctx, false, false, warnings)
+	var board: Dictionary = {}
+	var stored := false
+	for s in steps:
+		var st := s as RouteStep
+		if st.name == "pallet_to_form":
+			board = st.move
+		elif st.name == "place_storage":
+			stored = st.release_bound
+	_ok(bool(board.get("empty_by_gantry", false)),
+		"line_buffer 的 pallet_to_form 也要带 empty_by_gantry")
+	_ok(stored, "line_buffer 的 place_storage 必须 release_bound，否则车队用完就停")
 
 
 func _test_missing_return_rail_is_error() -> void:

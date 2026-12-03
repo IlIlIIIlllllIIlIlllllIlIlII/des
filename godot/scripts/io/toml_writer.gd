@@ -93,6 +93,8 @@ static func write_scenario(s: ScenarioParams, include_install: bool) -> String:
 	_scen_field(L, "truck_out", "true" if s.truck_out else "false", str(_SCENARIO_COMMENTS.get("truck_out", "")))
 	_scen_field(L, "completion_event", repr_str(s.completion_event), str(_SCENARIO_COMMENTS.get("completion_event", "")))
 	_scen_field(L, "dispatch", repr_str(s.dispatch), str(_SCENARIO_COMMENTS.get("dispatch", "")))
+	if s.pallet_return_mode != "":
+		_scen_field(L, "pallet_return_mode", repr_str(s.pallet_return_mode), "台座回程模型：line_buffer=线上循环+返回缓冲")
 	if include_install:
 		L.append("# install_start = %s   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节" % repr_float(s.install_start))
 		L.append("# install_per_day = %s   # 架梁节奏：也可直接写在 demand.toml 的 [install] 节" % repr_float(s.install_per_day))

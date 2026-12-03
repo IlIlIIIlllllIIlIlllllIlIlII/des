@@ -51,15 +51,22 @@ var crews: Dictionary = {}
 ## 移动台座返回方式。
 ##   ""               = 旧模型：空台座沿轨道自己走回去（默认，老布局逐字节不变）
 ##   "gantry_parking" = 空台座统一由龙门吊搬进**停车区**（返回线当停车场，0h）
-## 停车区**不存台数**：只存返回线总长，运行时每台车按自己的 `length_m` 动态占位，
+##   "line_buffer"    = 线上为主：台座留在产线，末端卸梁后进返回轨缓冲（0h）
+## 两种"有返回线"的模式都按米计容：运行时每台车按自己的 `length_m` 动态占位，
 ## 见 `GeneratorUtil.parking_space_m()`。混规格（25/30/40m）不会算错。
 var pallet_return_mode: String = ""
 
-const PALLET_RETURN_MODES := ["", "gantry_parking"]
+const PALLET_RETURN_MODES := ["", "gantry_parking", "line_buffer"]
 
 
 func uses_gantry_parking() -> bool:
 	return pallet_return_mode == "gantry_parking"
+
+
+## 是否需要"返回线/缓冲"这套配置（长度、共享池、空台座 0h 搬运）。
+## 旧停车区和新的线上缓冲都要；旧模型（""）不要。
+func uses_pallet_buffer() -> bool:
+	return pallet_return_mode in ["gantry_parking", "line_buffer"]
 ## 载入老文件时攒下的告警（**给界面看的**，不只是控制台）：
 ## 目前只有一条 —— 旧口径的 `capacity > 1`。`push_warning` 只进 Godot 控制台，
 ## 而"一个站带 6 个容量被按 1 个处理"是**资源少了 6 倍**，必须让用户看见。
