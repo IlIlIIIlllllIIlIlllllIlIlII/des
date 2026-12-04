@@ -32,6 +32,7 @@ func _initialize() -> void:
 
 	_test_plan_roundtrip_and_copy()
 	_test_standard_flow_matches_fallback(l, ctx)
+	_test_line_buffer_moves(l, ctx)
 	_test_generation_uses_assigned_flow(l, ctx)
 	_test_strict_resources(l, ctx)
 	_test_parallel_compilation(l, ctx)
@@ -93,6 +94,58 @@ func _test_standard_flow_matches_fallback(l: YardLayout, ctx: Dictionary) -> voi
 		_ok(a.wait_until == b.wait_until, "%s wait_until 不一致" % a.name)
 		_ok(str(a.move) == str(b.move), "%s move got %s want %s"
 			% [a.name, str(a.move), str(b.move)])
+		_ok(a.at == b.at, "%s at got %s want %s" % [a.name, a.at, b.at])
+	# 回放要动，路线必须有"骨架在哪 / 怎么上台座"：
+	# 没有 at+hoist_cage，trace 里不会出现 load_*，梁在回放里没有位置。
+	# `at` 必须落在**真正拿胎架的那一步**上，不能是路线最前面的独立零时长步
+	# （否则 900 片 release_time=0 的梁会同时声明在同一个 jig 节点）。
+	var names := {}
+	var at_step := ""
+	for s0 in got:
+		var st := s0 as RouteStep
+		names[st.name] = true
+		if st.at != "":
+			at_step = st.at
+	_ok(at_step != "", "路线缺 at（骨架在胎架）")
+	var rebar_at := ""
+	for s0 in got:
+		var st2 := s0 as RouteStep
+		if st2.name == "rebar_bind":
+			rebar_at = st2.at
+			break
+	_ok(rebar_at != "", "at 应落在绑扎步上（资源到手后才声明骨架在胎架）")
+	_ok(names.has("hoist_cage"), "路线缺 hoist_cage（龙门吊吊骨架到台座）")
+
+
+## line_buffer：台座自己沿本线载梁去养护棚，不再靠端头换向/龙门吊搬台座。
+func _test_line_buffer_moves(l: YardLayout, ctx: Dictionary) -> void:
+	var old_mode := l.pallet_return_mode
+	l.pallet_return_mode = "line_buffer"
+	var flow := _standard_flow(ctx)
+	var res := CraftFlowCompiler.compile(flow, l, ctx, true, true)
+	var errs := res["errors"] as PackedStringArray
+	_ok(errs.is_empty(), "line_buffer 编译报错：%s" % str(errs))
+	var got: Array = res["steps"]
+	var names: Array = []
+	var moves := {}
+	for s0 in got:
+		var st := s0 as RouteStep
+		names.append(st.name)
+		if st.is_move():
+			moves[st.name] = st.move
+	_ok(names.has("pallet_to_cure"), "line_buffer 缺 pallet_to_cure：%s" % str(names))
+	_ok(not names.has("xfer_tail"), "line_buffer 不该再生成 xfer_tail：%s" % str(names))
+	if moves.has("pallet_to_cure"):
+		var mv := moves["pallet_to_cure"] as Dictionary
+		_ok(str(mv.get("mover", "")) == str(ctx.get("pallet_pool", "")),
+			"pallet_to_cure 应由本线台座池执行，实际 %s" % str(mv.get("mover", "")))
+		_ok(not bool(mv.get("bind", false)), "pallet_to_cure 不该重新 bind 台座")
+		_ok(bool(mv.get("occupy", false)), "pallet_to_cure 到站要占养护棚槽位")
+	# 与兜底链同步（否则两套生成器会漂开）
+	var want := ConfigFallback._build_pallet_route(l, ctx, true, true, [])
+	_ok(got.size() == want.size(), "line_buffer 步骤数 got %d want %d"
+		% [got.size(), want.size()])
+	l.pallet_return_mode = old_mode
 
 
 func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void:
@@ -109,9 +162,14 @@ func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void
 	var r: Array = cfg.routes.get("X30_L01", [])
 	_ok(not r.is_empty(), "X30_L01 没有路线")
 	if not r.is_empty():
-		_ok(str((r[0] as RouteStep).process_time) == str([1.0, 2.0, 3.0]),
-			"X30_L01 第一道工序应来自流程（1/2/3），实际 %s"
-			% str((r[0] as RouteStep).process_time))
+		# 路线现在以 `at_jig` 开头（骨架在胎架），所以不能拿第 0 步断流程记号。
+		var rebar_time := ""
+		for s0 in r:
+			if str((s0 as RouteStep).name) == "rebar_bind":
+				rebar_time = str((s0 as RouteStep).process_time)
+				break
+		_ok(rebar_time == str([1.0, 2.0, 3.0]),
+			"X30_L01 的 rebar_bind 应来自流程（1/2/3），实际 %s" % rebar_time)
 	var other: Array = cfg.routes.get("X25_L02", [])
 	_ok(not other.is_empty(), "未分配流程的梁型应继续走兜底")
 	var res := ConfigFallback.build(l, plan, {}, cp)

@@ -23,8 +23,8 @@ import simpy
 
 from .config import RunConfig, ScenarioParams, _worst_of, sample_duration
 from .data import BeamItem, validate_demand
-from .monitor import (LoadEvent, OccRecord, ResourceStats, StatsCollector,
-                      WaitRecord, resource_stats)
+from .monitor import (LoadEvent, MoverPosEvent, OccRecord, ResourceStats,
+                      StatsCollector, WaitRecord, resource_stats)
 from .policy import make_policy
 
 __all__ = [
@@ -170,6 +170,9 @@ class ReplicationOutput:
     mover_stats: dict[str, tuple[int, float, float]] = field(default_factory=dict)
     # 移动体走行统计：{mover: (趟数, 累计米, 累计小时)}，趟数=空了/载运各算一次有边走行的"腿"
     loads: tuple[LoadEvent, ...] = ()                  # LoadEvent 明细（荷载挂/脱时刻）
+    # 移动体的瞬时位置（0h 位移专用；见 monitor.MoverPosEvent）。
+    # 有段事件的地方不用它；没有段可走的位移（空台座调度/回缓冲/跨线）靠它。
+    mover_positions: tuple[MoverPosEvent, ...] = ()
     # 注意这里**只出事件、不出状态快照** —— 引擎的`_loads` 才是权威。
     # 再出一份"终态"就是复印件，两份迟早对不上（godot/TODO.md 第 13.4）。
 
@@ -209,6 +212,9 @@ class SimulationEngine:
         self._start_pallet_plan: dict[str, str] = {}
         self._pallet_line: dict[str, str] = {}
         self._pallet_initial_state: dict[str, str] = {}
+        # 缓冲连续位置（每复现重建；构造期先建空表，便于直接调用内部方法的单测）
+        self._pallet_buffer_intervals: dict[str, list[dict]] = {}
+        self._pallet_offset: dict[str, dict] = {}
         self._validate()
         # 排队策略只在这里选一次；FCFS 是默认，EDD 保留既有行为。
         self._policy = make_policy(cfg.scenario.dispatch)
@@ -552,6 +558,25 @@ class SimulationEngine:
         """移动体此刻所在的轨道（运行时可能被重定位到别的线）。"""
         return self._mover_track.get(mover, self.cfg.movers[mover].track)
 
+    def _set_mover_pos(self, mover: str, node: str, t: float,
+                       collector: StatsCollector, reason: str = "",
+                       track: str = "") -> None:
+        """移动体瞬时位置：**所有 0h 位移都从这里走**。
+
+        只有"没有轨道段可走"的位移才需要它：空台座调度、ahead 前进、回缓冲、
+        跨线重定位。载运/空驶的真实走行由段事件表达，不在这里发，避免两套位置
+        来源在同一时刻各说各话（回放优先级：段内插值 > mover_pos）。
+        """
+        if node == "":
+            return
+        old_node = self._mover_pos.get(mover)
+        old_track = self._track_of(mover)
+        if track != "":
+            self._mover_track[mover] = track
+        self._mover_pos[mover] = node
+        if old_node != node or self._track_of(mover) != old_track:
+            collector.on_mover_pos(mover, node, t, self._track_of(mover), reason)
+
     def load_place(self, load_id: str) -> Optional[str]:
         """荷载此刻在哪 —— **裸查表**，不做轨道闸门。
 
@@ -652,6 +677,8 @@ class SimulationEngine:
                     f"[{load_id}] 工序声明它在 {node!r}，可它正被 {load.carrier} 载着、"
                     f"此刻在 {at_now!r} —— 荷载的位置只存一份，两个说法对不上是配置错了")
             return
+        if load.node == node:
+            return              # 位置没变：同一条陈述重复出现时不重复报事件
         load.node = node
         load.since = t
         collector.on_load_placed(load.id, load.kind, node, t)
@@ -893,6 +920,11 @@ class SimulationEngine:
         collector = StatsCollector(record_steps=detail)
         self._pallet_buffer: dict[str, list[str]] = {}
         self._pallet_buffer_space: dict[str, simpy.Container] = {}
+        # 缓冲的**连续位置**：每个缓冲键一组 [start, end, pallet] 区间，
+        # 以及 pallet -> {key, start, end} 的反查表。位置只用于 trace/回放，
+        # 不影响时间；分配用 first-fit，释放后空档可以复用。
+        self._pallet_buffer_intervals: dict[str, list[dict]] = {}
+        self._pallet_offset: dict[str, dict] = {}
         # 注意：`_pallet_line` / `_line_start_node` / `_line_track` 是**静态计划**，
         # 在 `_validate_line_buffer` 里一次算好；不能在这里清空，否则运行时
         # 回程会查不到台座属于哪条线、末端也定位不到。
@@ -903,7 +935,8 @@ class SimulationEngine:
                 self._pallet_buffer_space[key] = simpy.Container(
                     env, capacity=cap_m, init=cap_m)
                 self._pallet_buffer[key] = []
-            self._init_line_buffer(env)
+                self._pallet_buffer_intervals[key] = []
+            self._init_line_buffer(env, collector)
         else:
             # 停车区是**按米**的动态占位：一个 simpy.Container，容量 = 返回线总长。
             parking_space: dict[str, simpy.Container] = {}
@@ -969,6 +1002,7 @@ class SimulationEngine:
             mover_stats={m: (int(v[0]), round(v[1], 3), round(v[2], 3))
                          for m, v in self._mover_stats.items()},
             loads=tuple(collector.load_events),
+            mover_positions=tuple(collector.mover_positions),
         )
 
     # ------------------------------------------------------------------
@@ -1032,15 +1066,15 @@ class SimulationEngine:
     # 台座平时留在产线上；只有起始位的台座能接新梁。
     # 前方台座只能向前回收：末端 → 返回轨缓冲 → 龙门吊（0h）搬到目标线起始位。
     # ------------------------------------------------------------------
-    def _init_line_buffer(self, env) -> None:
+    def _init_line_buffer(self, env, collector: StatsCollector) -> None:
         self._pallet_at_start = dict(self._start_pallet_plan)
         for p, st in self._pallet_initial_state.items():
             self._pallet_state[p] = st
         for p, st in self._pallet_initial_state.items():
             if st == "ahead":
-                env.process(self._ahead_agent(env, p))
+                env.process(self._ahead_agent(env, p, collector))
 
-    def _ahead_agent(self, env, p: str):
+    def _ahead_agent(self, env, p: str, collector: StatsCollector):
         """前方空闲台座：沿本线槽位单向逐格前进（0h），到末端进返回缓冲。
 
         下一格被占就等 `_pallet_changed`；**不倒退**，也不被新梁直接领用。
@@ -1061,9 +1095,9 @@ class SimulationEngine:
             yield env.timeout(0)           # 台座移动时间接口（首版 0h）
             if self._slot_taken(nxt, p):
                 continue
-            self._place_pallet_on_line(p, lid, nxt)
+            self._place_pallet_on_line(p, lid, nxt, env.now, collector, "ahead")
             self._notify_pallet(env)
-        yield from self._enter_buffer(env, p)
+        yield from self._enter_buffer(env, p, collector)
 
     def _slot_taken(self, node: str, me: str) -> bool:
         """这个产线槽位此刻是否有人。**缓冲中的台座不算占位** —— 它已在返回轨上。"""
@@ -1075,7 +1109,7 @@ class SimulationEngine:
                 return True
         return False
 
-    def _enter_buffer(self, env, p: str):
+    def _enter_buffer(self, env, p: str, collector: StatsCollector):
         """末端 → 返回轨缓冲：按米占位，满了就等；状态先记 `ending`。"""
         if self._pallet_state.get(p) == "buffered":
             return
@@ -1089,11 +1123,62 @@ class SimulationEngine:
         lid = self._pallet_line.get(p, "")
         end = self._line_end_node.get(lid, "")
         if end != "":
-            self._place_pallet_on_line(p, lid, end)
-        yield space.get(float(self._pallet_len.get(p, 0.0)))
+            self._place_pallet_on_line(p, lid, end, env.now, collector, "ending")
+        # 线尾等待的台座可以被等待起始位的梁**直接领走**
+        # （见 `_claim_line_buffer_pallet` 的 ending 分支），所以进入 ending
+        # 时要唤醒等待者；被领走后这里拿到缓冲位就原样退回。
+        self._notify_pallet(env)
+        amount = float(self._pallet_len.get(p, 0.0))
+        yield space.get(amount)
+        if self._pallet_state.get(p) != "ending":
+            space.put(amount)
+            return
+        off = self._alloc_buffer_offset(key, amount)
+        if off < 0.0:
+            # 容器已批准容量，first-fit 理论上不应失败；退化为排在已占区间末尾，
+            # 宁可超出一点也把位置记下来（不静默丢事件）。
+            off = max((float(iv["end"]) for iv in
+                       self._pallet_buffer_intervals.get(key, [])), default=0.0)
+        self._pallet_offset[p] = {"key": key, "start": off, "end": off + amount}
+        self._pallet_buffer_intervals.setdefault(key, []).append(
+            {"start": off, "end": off + amount, "pallet": p})
         self._pallet_state[p] = "buffered"
         self._pallet_buffer.setdefault(key, []).append(p)
+        self._emit_buffer_pos(p, key, off, env.now, collector)
         self._notify_pallet(env)
+
+    def _alloc_buffer_offset(self, key: str, length: float) -> float:
+        """在返回缓冲里找第一个放得下的空档；返回从入场端算起的米数。
+
+        位置只用于回放；容量/时间仍由 `simpy.Container` 管。first-fit 保证
+        多台 buffered 台座不重叠，且被领走留下的洞可以复用。
+        """
+        space = self._pallet_buffer_space.get(key)
+        cap = float(space.capacity) if space is not None else 0.0
+        cursor = 0.0
+        for iv in sorted(self._pallet_buffer_intervals.get(key, []),
+                         key=lambda x: float(x["start"])):
+            if float(iv["start"]) - cursor >= length - 1e-9:
+                break
+            cursor = max(cursor, float(iv["end"]))
+        if cap - cursor >= length - 1e-9:
+            return cursor
+        return -1.0
+
+    def _free_buffer_offset(self, p: str) -> None:
+        rec = self._pallet_offset.pop(p, None)
+        if rec is None:
+            return
+        key = str(rec["key"])
+        self._pallet_buffer_intervals[key] = [
+            iv for iv in self._pallet_buffer_intervals.get(key, [])
+            if str(iv["pallet"]) != p]
+
+    def _emit_buffer_pos(self, p: str, key: str, offset_m: float, t: float,
+                         collector: StatsCollector) -> None:
+        node = self._mover_pos.get(p, "")
+        track = self._track_of(p) if p in self.cfg.movers else ""
+        collector.on_mover_pos(p, node, t, track, "buffer", key, offset_m)
 
     def _line_and_node_for_to(self, to_spec) -> tuple[str, str]:
         """目标位 → (所属产线, 命中节点)。多候选时取第一个能挂到产线上的。"""
@@ -1104,15 +1189,61 @@ class SimulationEngine:
                 return lid, str(n)
         return "", ""
 
-    def _place_pallet_on_line(self, p: str, lid: str, node: str = "") -> None:
+    def _place_pallet_on_line(self, p: str, lid: str, node: str = "",
+                              t: float = -1.0, collector: Optional[StatsCollector] = None,
+                              reason: str = "") -> None:
         track = self._line_track.get(lid, "")
+        pos = node or self._line_start_node.get(lid, "")
+        if pos == "":
+            if track != "":
+                self._mover_track[p] = track
+            return
+        if collector is not None and t >= 0.0:
+            self._set_mover_pos(p, pos, t, collector, reason, track)
+            return
         if track != "":
             self._mover_track[p] = track
-        pos = node or self._line_start_node.get(lid, "")
-        if pos != "":
-            self._mover_pos[p] = pos
+        self._mover_pos[p] = pos
 
-    def _claim_line_buffer_pallet(self, env, lid: str, target: str = ""):
+    def _buffered_pallet_ok(self, lid: str, pallet: str) -> bool:
+        """这台台座是否适配目标线：梁长必须一致；再要求同池/同线规格。
+
+        只看梁长会让 30m 箱梁线和 30m T 梁线互换台座（回放里看着"台座跑错线"）。
+        同工区同规格共享是允许的（池键相同或 home 线梁长/截面一致）。
+        """
+        ln = self.cfg.lines.get(lid)
+        if ln is None:
+            return True
+        need = float(ln.length_m)
+        got = float(self._pallet_len.get(pallet, 0.0))
+        if need > 0.0 and got > 0.0 and abs(got - need) > 1e-6:
+            return False
+        pool = self.cfg.mover_pools.get(ln.pallet_pool, ())
+        if pallet in pool:
+            return True
+        home_lid = self._pallet_line.get(pallet, "")
+        if home_lid == lid or home_lid == "":
+            return True
+        home = self.cfg.lines.get(home_lid)
+        if home is None:
+            return True
+        hs = str(home.section).strip()
+        ls = str(ln.section).strip()
+        if hs != "" and ls != "" and hs != ls:
+            return False
+        return True
+
+    def _ending_pallet_for(self, lid: str) -> str:
+        """本线/同规格、在线尾等缓冲的台座。直接领走它，绕过满缓冲。"""
+        for p, st in self._pallet_state.items():
+            if st != "ending" or str(p) not in self.cfg.movers:
+                continue
+            if self._buffered_pallet_ok(lid, str(p)):
+                return str(p)
+        return ""
+
+    def _claim_line_buffer_pallet(self, env, lid: str, target: str = "",
+                                  collector: Optional[StatsCollector] = None):
         """新梁领台座：本线起始位 → 同工区返回缓冲 FIFO → 等。
 
         **不碰 `ahead`**，也不跨线直接抢线上台座。
@@ -1135,14 +1266,44 @@ class SimulationEngine:
                 else:
                     q = []
             if q:
-                p = q.pop(0)
-                space = self._pallet_buffer_space.get(key)
-                if space is not None:
-                    space.put(float(self._pallet_len.get(p, 0.0)))
-                self._pallet_state[p] = "in_use"
-                self._place_pallet_on_line(p, lid, target)
-                self._notify_pallet(env)
-                return p
+                # 同区缓冲是**多规格共用的**：优先挑与目标线同池/同规格的。
+                pick = -1
+                for i in range(len(q)):
+                    if self._buffered_pallet_ok(lid, str(q[i])):
+                        pick = i
+                        break
+                if pick < 0:
+                    # 缓冲里没有本线能用的，但线尾可能正有本线台座在等缓冲位
+                    # （缓冲被别的规格占满）。直接把它领到起始位，绕过满缓冲。
+                    end_p = self._ending_pallet_for(lid)
+                    if end_p != "":
+                        self._pallet_state[end_p] = "in_use"
+                        self._place_pallet_on_line(end_p, lid, target, env.now,
+                                                   collector, "ending_claim")
+                        self._notify_pallet(env)
+                        return end_p
+                    # 本线有自己台座就等它回缓冲；没有本地台座的线才允许用队头。
+                    if not self._line_local_pallets.get(lid, []):
+                        pick = 0
+                if pick >= 0:
+                    p = q.pop(pick)
+                    space = self._pallet_buffer_space.get(key)
+                    if space is not None:
+                        space.put(float(self._pallet_len.get(p, 0.0)))
+                    self._free_buffer_offset(p)
+                    self._pallet_state[p] = "in_use"
+                    self._place_pallet_on_line(p, lid, target, env.now, collector, "claim")
+                    self._notify_pallet(env)
+                    return p
+            else:
+                # 缓冲空：线尾有本线/同规格台座就直接用。
+                end_p2 = self._ending_pallet_for(lid)
+                if end_p2 != "":
+                    self._pallet_state[end_p2] = "in_use"
+                    self._place_pallet_on_line(end_p2, lid, target, env.now,
+                                               collector, "ending_claim")
+                    self._notify_pallet(env)
+                    return end_p2
             yield self._pallet_changed
 
     def _notify_pallet(self, env) -> None:
@@ -1157,12 +1318,13 @@ class SimulationEngine:
             return True
         return self._pallet_state.get(mover) == "parked"
 
-    def _relocate_empty_pallet(self, mover: str, to_spec) -> None:
+    def _relocate_empty_pallet(self, mover: str, to_spec, t: float,
+                               collector: StatsCollector) -> None:
         """把空台座"搬"到目标候选位所在的那条轨（0h，由龙门吊完成）。
 
         目标位通常是一组模板位；它们全在**本片梁那条前进线**的环上。改的是运行时
         `_mover_track` + `_mover_pos`，**不动 `cfg.movers[...].track`** —— 配置是静态输入，
-        回放读 trace，不读这份运行时状态。找不到目标轨（配置错）就保持原样，
+        回放读 trace（`mover_pos` 会带上生效轨道）。找不到目标轨（配置错）就保持原样，
         后面的轨道闸门会报出来。
         """
         cands = ([str(to_spec)] if isinstance(to_spec, str)
@@ -1175,14 +1337,12 @@ class SimulationEngine:
             if not hits:
                 continue
             if td.kind == "ring":
-                self._mover_track[mover] = tid
-                self._mover_pos[mover] = hits[0]
+                self._set_mover_pos(mover, hits[0], t, collector, "relocate", tid)
                 return
             if fallback is None:
                 fallback = (tid, hits[0])
         if fallback is not None:
-            self._mover_track[mover] = fallback[0]
-            self._mover_pos[mover] = fallback[1]
+            self._set_mover_pos(mover, fallback[1], t, collector, "relocate", fallback[0])
 
     def _claim_pallet(self, mover: str, env) -> None:
         """从停车区领走一台台座（车位在代理进程里释放，这里是纯状态切换）。"""
@@ -1193,7 +1353,8 @@ class SimulationEngine:
         if ev is not None and not ev.triggered:
             ev.succeed()
 
-    def _return_pallet(self, mover: str, env) -> None:
+    def _return_pallet(self, mover: str, env,
+                       collector: StatsCollector) -> None:
         """台座卸完梁回场。"""
         if mover not in self._pallet_state:
             return
@@ -1201,7 +1362,7 @@ class SimulationEngine:
             # 线上循环：卸梁后只能向前到末端，再进返回缓冲；不倒退。
             if self._pallet_state.get(mover) == "buffered":
                 return
-            env.process(self._enter_buffer(env, mover))
+            env.process(self._enter_buffer(env, mover, collector))
             return
         self._pallet_state[mover] = "returning"
         ev = self._pallet_return_ev.get(mover)
@@ -1251,7 +1412,7 @@ class SimulationEngine:
             resources[k].release(bound.pop(k))
             collector.on_release(k, beam, env.now)
             if k in self._pallet_state:
-                self._return_pallet(k, env)
+                self._return_pallet(k, env, collector)
 
         ship_time = t_end if route else (produce_time or 0.0)
         if produce_time is None:
@@ -1288,7 +1449,7 @@ class SimulationEngine:
                     collector.on_release(k, beam, env.now)
                     if is_moverish and step.release_bound:
                         # 台座卸完梁才回停车区；从这里起它可以被别的梁领走。
-                        self._return_pallet(k, env)
+                        self._return_pallet(k, env, collector)
         # 1) release_at="start"：本步获取前先释放
         if step.release_at == "start":
             for k in step.release:
@@ -1533,6 +1694,22 @@ class SimulationEngine:
                 if member in bound:
                     mv_name = member   # 全程沿用本梁登车时绑定的那台
                     break
+            # line_buffer 的返回缓冲是同区共享的，领到的台座可能来自**另一个
+            # 同规格池**（旧布局/规格键不同），此时它不在当前 pool 名单里。
+            # 台座池的后续 move（pallet_to_cure）必须复用本梁已绑定的那台；
+            # 否则会重新排队等一台"本池"台座，而本池台座也被别的梁绑着 ——
+            # 实测 20 片梁时在这里永久卡死（watchdog）。
+            # 龙门吊池不走这条：`hoist_cage` / `move` 的池名是 `gantry_*`，
+            # bound 里那台是台座，绝不能拿来当吊车。
+            if mv_name is None and bound:
+                reuse_bound = (pool_name == "pallet"
+                               or pool_name.startswith("pallet_")
+                               or pool_name in bound)
+                if reuse_bound:
+                    for member in bound:
+                        if member in self.cfg.movers:
+                            mv_name = member
+                            break
         # ⓐ' 目标位**能在取移动体之前**定下来的（单点名 / 非池 / 池里已绑定给本梁的那台车）
         #     → 先把位置占下来，再去取车搬梁："有地方放才去搬"。
         #     对龙门吊这是**必须**的：存梁位靠"装车"（`to_truck`）腾出来，而装车又要用龙门吊 ——
@@ -1551,7 +1728,8 @@ class SimulationEngine:
                 and bool(step.move.get("empty_by_gantry"))):
             lid, target = self._line_and_node_for_to(to_spec)
             if lid != "":
-                mv_name = yield from self._claim_line_buffer_pallet(env, lid, target)
+                mv_name = yield from self._claim_line_buffer_pallet(
+                    env, lid, target, collector)
             else:
                 raise ModelConfigError(
                     f"[{beam}] {step.name}: 找不到目标产线（to={to_spec!r}）")
@@ -1614,7 +1792,7 @@ class SimulationEngine:
         # 同规格台座跨线：空台座由龙门吊 0h 搬到**本片梁那条线**的模板位。
         # 运行时把它的轨道也改过去；否则 `_pick_candidates` 会拿旧线的站去过滤。
         if want_bind and bool(step.move.get("empty_by_gantry")):
-            self._relocate_empty_pallet(str(mv_name), to_spec)
+            self._relocate_empty_pallet(str(mv_name), to_spec, env.now, collector)
 
         # ⓐ' 运行时轨道闸门：`to_bound` 的目标位**静态查不出来**（要去问那台车此刻在哪），
         #     所以只能在这里兜底 —— 口径与 `_load_pickup` 一致：解出来的节点必须在本移动体
@@ -1706,7 +1884,7 @@ class SimulationEngine:
             dh = leg.kind == LEG_DEADHEAD
             if zero_empty and dh:
                 t_leg = env.now
-                self._mover_pos[mv_name] = leg.to
+                self._set_mover_pos(mv_name, leg.to, env.now, collector, "empty_gantry")
                 collector.on_step(beam, step.name, t_leg, env.now, dh=True)
                 continue
             # 载运腿开头 = **挂钩/上车那一刻**（取件点）。已在车上（如台车从模板位
@@ -1770,7 +1948,7 @@ class SimulationEngine:
             collector.on_release(pool_name, beam, env.now)
         # 没 bind 的临时台座行程：到站就回停车区，不停在站上占着一台"在用"车。
         if claimed_transient:
-            self._return_pallet(str(mv_name), env)
+            self._return_pallet(str(mv_name), env, collector)
 
         # ⑤ 到站才算"占用"（互斥早在 ⓐ'/② 就拿到了，这里只是补上"梁真的搬到位了"）：
         #    · 目的工位（存梁位/模板位…）：梁这一刻才放上去

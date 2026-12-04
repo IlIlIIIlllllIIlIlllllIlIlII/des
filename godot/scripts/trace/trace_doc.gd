@@ -48,6 +48,12 @@ var mover_segs: Dictionary = {}
 ## 所以"连续的、同名 step、同一片梁**且同一个 dh**"就是一条腿（v3 起腿名是裸步名，
 ## 空驶腿与载运腿同名，不带 dh 会把它们并成一条）。
 var mover_legs: Dictionary = {}
+## 移动体瞬时位置快照：mover -> [{node, t, track}]（按 t 升序）。
+## 只由 0h 位移产生（空台座调度、ahead 前进、回缓冲、跨线重定位）。
+## **不是运动描述**：`mover_at()` 的口径是"仍在段内 → 段插值；否则 → 最近的快照"。
+## 以后这些位移改成真实走行时，段事件自然接管，这里可以继续发或停发。
+## 老 trace 没有这类事件，表为空，回放保持旧行为。
+var mover_positions: Dictionary = {}
 ## 荷载在谁身上：load_id -> [{carrier, t0, t1}]（按 t0 升序）。
 ## 由 `load_attached` / `load_detached` 成对配出来 —— 后端 `_attach` 换载体时会
 ## **先补一条 detach**，所以每片梁的事件严格交替，"谁载着它"能**直接读**出来，
@@ -130,6 +136,7 @@ func ingest(d: Dictionary) -> void:
 	_build_load_carriers()
 	_build_load_nodes()
 	_build_occ_intervals()
+	_build_mover_positions()
 
 
 
@@ -195,7 +202,11 @@ func _build_mover_segs() -> void:
 				var lto := str(e.get("to", ends[1]))
 				var lstep := str(e.get("step", ""))
 				lst.append({"a": lfrm, "b": lto, "t_in": t, "t_out": INF,
-					"beam": beam, "step": lstep, "dh": bool(e.get("dh", false))})
+					"beam": beam, "step": lstep, "dh": bool(e.get("dh", false)),
+					# 段键里自带轨道名。回放画路径要用**这一段实际所在的轨道**，
+					# 不能读 meta.movers.track 的静态 home track —— line_buffer
+					# 会把台座从返回缓冲调到别的线。
+					"track": segment_track(res)})
 				var key0 := "%s|%s" % [res, beam]
 				var q0: Array = open.get(key0, [])
 				q0.append({"mover": mv, "idx": lst.size() - 1})
@@ -223,6 +234,40 @@ func _build_mover_segs() -> void:
 	# 这里原本有两段"反推"：① 靠"这一段起点 == 上一段的终点"还原走向；
 	# ② 靠 `current_step(beam, t_in)` 猜腿名、据此标空驶腿。
 	# trace v2 起，occ_acquire 直接带 step/frm/to，两段都删了 —— 见上面的建段处。
+
+
+## 移动体瞬时位置快照（`mover_pos`，可选事件）。
+##
+## 与 `mover_segs` 是**两种投影**：段答"正在怎么走"，快照答"0h 位移之后停在哪"。
+## 同刻去重（连续相同 node+track 只留第一条），避免 ahead 逐格前进时攒一堆无意义锚点。
+func _build_mover_positions() -> void:
+	mover_positions.clear()
+	for mv in movers:
+		mover_positions[str(mv)] = []
+	for e0 in events:
+		var e := e0 as Dictionary
+		if str(e.get("type", "")) != "mover_pos":
+			continue
+		var mv := str(e.get("mover", ""))
+		var node := str(e.get("node", ""))
+		if mv == "" or node == "" or not mover_positions.has(mv):
+			continue
+		var lst: Array = mover_positions[mv]
+		var track := str(e.get("track", ""))
+		var buf := str(e.get("buffer", ""))
+		var off := float(e.get("offset_m", -1.0))
+		var last = lst.back() if not lst.is_empty() else null
+		if last != null and str((last as Dictionary)["node"]) == node \
+				and str((last as Dictionary)["track"]) == track \
+				and str((last as Dictionary).get("buffer", "")) == buf \
+				and absf(float((last as Dictionary).get("offset_m", -1.0)) - off) < 1e-9:
+			continue
+		lst.append({"node": node, "t": float(e.get("t", 0.0)), "track": track,
+			"buffer": buf, "offset_m": off})
+	# 事件已按 t 稳定排序；这里再兜一层，防止同 t 的快照顺序被后端改掉。
+	for mv2 in mover_positions:
+		(mover_positions[mv2] as Array).sort_custom(
+			func(a, b): return float((a as Dictionary)["t"]) < float((b as Dictionary)["t"]))
 
 
 ## 逐段 → 逐腿：把每个移动体的段按"连续的、同名 step 且同一片梁"归并成腿。
@@ -474,22 +519,62 @@ func leg_at(mover_name: String, t: float) -> Dictionary:
 	return found
 
 
-## 移动体在 t 时刻的位置：{from, to, u}
-## u∈[0,1] 表示在 from→to 段内插值；to=="" 表示停在 from 不动
+## 移动体在 t 时刻的位置：{from, to, u, track}
+## u∈[0,1] 表示在 from→to 段内插值；to=="" 表示停在 from 不动。
+##
+## 位置来源优先级（**必须**守这条，否则段和快照会打架）：
+##   1. 仍在某条轨道段内 `[t_in, t_out)` → 段插值；
+##   2. 否则 → 最近的 `mover_pos` 快照 / 上一段终点，取时间更晚的那个；
+##   3. 都没有 → `meta.movers.start`。
+## 以后空台座改成真实走行时，段事件自然接管；快照可以继续发或停发，消费端不用改。
 func mover_at(mover_name: String, t: float) -> Dictionary:
-	var res := {"from": mover_start(mover_name), "to": "", "u": 0.0, "dh": false}
+	var static_track := mover_track(mover_name)
+	var anchor := {}
+	for p0 in (mover_positions.get(mover_name, []) as Array):
+		var p := p0 as Dictionary
+		if float(p["t"]) > t + 1e-9:
+			break
+		# 开局时刻的 0h 位移（ahead 台座级联进缓冲）不覆盖第一帧：
+		# 回放停在 t=0 时应看到布局的初始分布，而不是"刚开局就全挤在线尾"。
+		# 段事件（真实走行）仍优先于这条规则。
+		if t <= 0.0 and float(p["t"]) <= 0.0:
+			continue
+		anchor = p
+	var last_node := mover_start(mover_name)
+	var last_t := -INF
+	var last_track := static_track
 	for s0 in (mover_segs.get(mover_name, []) as Array):
 		var s := s0 as Dictionary
 		var t_in := float(s["t_in"])
 		var t_out := float(s["t_out"])
 		if t < t_in:
 			break
+		var seg_track := str(s.get("track", ""))
+		if seg_track == "":
+			seg_track = last_track
 		if t < t_out:
 			return {"from": s["a"], "to": s["b"],
 				"u": clampf((t - t_in) / maxf(t_out - t_in, 1e-9), 0.0, 1.0),
-				"dh": bool(s.get("dh", false))}
-		res = {"from": s["b"], "to": "", "u": 0.0}
-	return res
+				"dh": bool(s.get("dh", false)), "track": seg_track,
+				"buffer": "", "offset_m": -1.0}
+		last_node = str(s["b"])
+		last_t = t_out
+		last_track = seg_track
+	if not anchor.is_empty() and float(anchor["t"]) >= last_t - 1e-9:
+		var at := str(anchor.get("track", ""))
+		if at == "":
+			at = last_track
+		return {"from": str(anchor["node"]), "to": "", "u": 0.0, "dh": false,
+			"track": at, "buffer": str(anchor.get("buffer", "")),
+			"offset_m": float(anchor.get("offset_m", -1.0))}
+	return {"from": last_node, "to": "", "u": 0.0, "dh": false,
+		"track": last_track, "buffer": "", "offset_m": -1.0}
+
+
+## 移动体在 t 时刻**生效的轨道**（跨线重定位后与 meta.movers.track 不同）。
+func mover_track_at(mover_name: String, t: float) -> String:
+	var info := mover_at(mover_name, t)
+	return str(info.get("track", mover_track(mover_name)))
 
 
 func _build_step_intervals() -> void:

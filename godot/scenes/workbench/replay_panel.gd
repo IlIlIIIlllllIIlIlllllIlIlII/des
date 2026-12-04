@@ -459,9 +459,17 @@ func _load_trace_abs(path: String) -> void:
 	_build_monitor_cards()
 	_seek(0.0)
 	var missing := _missing_nodes()
-	# **不匹配要看得见、要显眼** —— 那是"画过来的场地跟跑的那份对不上"的唯一线索
-	_show_empty("" if missing.is_empty() else
-		"⚠ 这份 trace 引用了当前画布上没有的节点：%s —— 画面会是半真半假的" % ", ".join(missing))
+	# **不匹配要看得见、要显眼** —— 那是"画过来的场地跟跑的那份对不上"的唯一线索。
+	# 另一类"静默画错"是 trace 里根本没有搬运事件：回放会退回资源账本猜位置
+	# （台座不动、梁黏在工位、完工时跳到存梁），必须当场说清楚。
+	var warns: Array = []
+	if not missing.is_empty():
+		warns.append("⚠ 这份 trace 引用了当前画布上没有的节点：%s —— 画面会是半真半假的"
+			% ", ".join(missing))
+	var motion_warn := _motion_warning(doc)
+	if motion_warn != "":
+		warns.append(motion_warn)
+	_show_empty("\n".join(warns))
 	var msg := "trace：%s　|　事件 %d　|　梁 %d　|　时间轴 %.0f h（%.0f 天）" % [
 		path.get_file(), doc.events.size(), doc.beams.size(), doc.horizon_h, doc.horizon_h / 24.0]
 	# **被拿掉的监视器要看得见**：不写出来的话用户只知道"卡片少了一张"，
@@ -584,6 +592,20 @@ func _line_id_for_station(sd: StationDef) -> String:
 		if str(rd.get("id", "")) == sd.rail:
 			return str(rd.get("line_id", ""))
 	return ""
+
+
+## 有移动体却没有任何"它怎么走/梁在哪儿"的事件 → 回放只能按资源账本猜。
+## 这不是缺几个节点，而是整份 trace 的搬运数据缺失（生成配置漏了 move/at）。
+func _motion_warning(doc: TraceDoc) -> String:
+	if doc == null or doc.movers.is_empty():
+		return ""
+	for mv in doc.mover_segs:
+		if not (doc.mover_segs[mv] as Array).is_empty():
+			return ""
+	if not doc.load_carriers.is_empty() or not doc.load_nodes.is_empty():
+		return ""
+	return "⚠ 这份 trace 没有任何轨道移动/荷载事件：施工回放只能按资源占用猜位置" \
+		+ "（台座不会走、梁会黏在工位）。请检查工序里的 move/at，或重新导出 trace。"
 
 
 ## trace 里有、布局里找不到的节点（会退化到别处画，提示一下）
@@ -1635,8 +1657,15 @@ class MoverLayer:
 			var info := _rc.mover_at(mover_name, _rc.h)
 			var kind := _kind(mover_name)
 			var to := str(info["to"])
+			var buf := str(info.get("buffer", ""))
+			var buf_off := float(info.get("offset_m", -1.0))
 			var p := Vector2.ZERO
-			if kind == "gantry":
+			if kind != "gantry" and buf != "" and buf_off >= 0.0:
+				# 返回缓冲：沿返回轨的连续位置排开（多台 buffered 不再叠在线尾）。
+				p = RailPath.buffer_point(_layout, buf, buf_off)
+				if p == Vector2.INF:
+					p = _rp.anchor_of(str(info["from"]), kind)
+			elif kind == "gantry":
 				# 龙门吊：大车沿轨走 + 小车横移到工位正上方
 				p = gantry_pos(mover_name, _rc.h)
 			elif to != "":
@@ -1726,7 +1755,9 @@ class MoverLayer:
 		## 这段走的路径：闭环边（回程）绕返回线，其余按最短路径。
 		## 必须与生成器算边长的口径一致，否则画面距离和仿真时长对不上。
 	func _seg_path(mover: String, from: String, to: String, kind: String) -> PackedVector2Array:
-		var track := _rc.doc.mover_track(mover)
+		# **生效轨道**：line_buffer 可能把台座从返回缓冲调到别的线，
+		# meta.movers.track 只是静态 home track。段事件本身也带 track（TraceDoc 已存）。
+		var track := _rc.doc.mover_track_at(mover, _rc.h)
 		var w = _wraps.get(track)
 		if w != null:
 			var pair := w as Array

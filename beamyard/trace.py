@@ -26,6 +26,9 @@ _EVENT_ORDER = {
     "load_attached": 4,
     "wait_queued": 5, "wait_served": 6, "occ_release": 7, "beam_step_end": 8,
     "beam_produced": 9, "beam_shipped": 10,
+    # 0h 位移的位置快照（见 monitor.MoverPosEvent）。同刻在 occ/load 之后落定，
+    # 回放读到的是"动作做完之后"的权威位置。
+    "mover_pos": 8,
 }
 
 
@@ -229,6 +232,18 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         if e.node is not None:
             kw["node"] = e.node
         add(e.t, _LOAD_ACTION[e.action], **kw)
+
+    # 移动体瞬时位置（0h 位移）：空台座调度、ahead 前进、回缓冲、跨线重定位。
+    # 这是**可选**事件：老 trace 没有它，回放按旧行为走；新 trace 有它，空台座
+    # 就不会停在上一段终点（xx 项目实测"移动台座不动"）。带 `track` 是因为
+    # line_buffer 会把台座调到别的线，meta.movers.track 的静态 home track 不够用。
+    for m in out.mover_positions:
+        kw = {"mover": m.mover, "node": m.node, "track": m.track}
+        if m.buffer:
+            # 返回缓冲的连续位置：回放沿返回轨排开，而不是全叠在线尾节点。
+            kw["buffer"] = m.buffer
+            kw["offset_m"] = round(float(m.offset_m), 3)
+        add(m.t, "mover_pos", **kw)
 
     # 产成 / 装车
     for bid, pt, sh in out.beam_times:

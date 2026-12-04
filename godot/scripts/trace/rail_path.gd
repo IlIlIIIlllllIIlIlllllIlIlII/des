@@ -363,6 +363,85 @@ static func polyline_length(pts: PackedVector2Array) -> float:
 	return t
 
 
+## 返回缓冲里的连续位置：buffer = `parking_<zone>`（或裸 zone），
+## offset_m 从**线尾入场端**算起。找不到返回轨返回 `Vector2.INF`，调用方退回节点锚点。
+##
+## 后端只发 offset（米），不关心布局怎么画；这里把 zone 映射到 layout 的
+## `role='return'` 轨，并按"离本区前进线线尾更近"的那一端作为起点。
+static func buffer_point(layout: YardLayout, buffer: String, offset_m: float) -> Vector2:
+	if layout == null:
+		return Vector2.INF
+	var zone := buffer
+	if zone.begins_with("parking_"):
+		zone = zone.substr("parking_".length())
+	var sole := GeneratorUtil._sole_layout_zone(layout)
+	var rail := {}
+	var fallback := {}
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("role", "")) != "return":
+			continue
+		var rz := str(rd.get("zone", ""))
+		if zone != "" and rz == zone:
+			rail = rd
+			break
+		if rz == "" and sole == zone:
+			rail = rd
+			break
+		if fallback.is_empty():
+			fallback = rd
+	if rail.is_empty():
+		rail = fallback
+	if rail.is_empty():
+		return Vector2.INF
+	var ends: Array = rail.get("ends", [])
+	if ends.size() != 2:
+		return Vector2.INF
+	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
+	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
+	if a.distance_to(b) < 0.5:
+		return Vector2.INF
+	var entry := a
+	var other := b
+	var end_pos := _zone_line_end(layout, zone)
+	if end_pos != Vector2.INF and end_pos.distance_to(b) < end_pos.distance_to(a):
+		entry = b
+		other = a
+	var dir := (other - entry).normalized()
+	var len_px := a.distance_to(b)
+	var off_px := clampf(offset_m / maxf(layout.scale_m_per_px, 1e-3), 0.0, len_px)
+	return entry + dir * off_px
+
+
+## 本区前进线所有线尾台座站的平均位置（决定返回轨从哪一端入场）。
+static func _zone_line_end(layout: YardLayout, zone: String) -> Vector2:
+	var sum := Vector2.ZERO
+	var n := 0
+	for r in layout.rails:
+		var rd := r as Dictionary
+		if str(rd.get("kind", "")) != "pallet" \
+				or str(rd.get("role", "")) != "forward":
+			continue
+		var rz := str(rd.get("zone", ""))
+		if zone != "" and rz != "" and rz != zone:
+			continue
+		var best := -1.0
+		var best_pos := Vector2.ZERO
+		for s in layout.stations:
+			var sd := s as StationDef
+			if sd.rail != str(rd.get("id", "")) or sd.type != "pallet":
+				continue
+			if sd.offset_m > best:
+				best = sd.offset_m
+				best_pos = station_pos(sd, layout)
+		if best >= 0.0:
+			sum += best_pos
+			n += 1
+	if n == 0:
+		return Vector2.INF
+	return sum / float(n)
+
+
 ## 点到最近轨道的距离（自检/测试用）
 static func dist_to_rails(layout: YardLayout, p: Vector2) -> float:
 	var best := INF

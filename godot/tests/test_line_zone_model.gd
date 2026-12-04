@@ -20,6 +20,7 @@ func _initialize() -> void:
 	_test_legacy_demand()
 	_test_station_zone()
 	_test_layout_rails()
+	_test_single_zone_defaults()
 	_test_toml_writer()
 	if _fails.is_empty():
 		printerr("LINE ZONE OK")
@@ -148,6 +149,41 @@ func _test_layout_rails() -> void:
 	_eq(str((l.rails[0] as Dictionary).get("line_id", "")), "L01", "rail.line_id")
 	_eq(str((l.rails[0] as Dictionary).get("zone", "")), "Z1", "rail.zone")
 	_eq(str((l.rails[0] as Dictionary).get("line_kind", "")), "flexible_ring", "rail.line_kind")
+
+
+## 单工区布局：龙门吊轨/存梁站没写 zone → 归到唯一工区，必须建出 gantry_<zone> 池。
+## 这是 xx 项目"台座不动、梁黏在模板"的根：没有池 → 生成器跳过所有吊运。
+func _test_single_zone_defaults() -> void:
+	var d := {
+		"version": 3, "stations": [
+			{"id": "p1", "type": "pallet", "rail": "fwd_L1", "offset_m": 10.0,
+			 "params": {"length_m": 30.0, "section": "t", "speed_mps": 1.0}},
+			{"id": "f1", "type": "form", "rail": "fwd_L1", "offset_m": 20.0},
+			{"id": "c1", "type": "cure", "rail": "fwd_L1", "offset_m": 40.0},
+			{"id": "g1", "type": "mover", "rail": "gan", "offset_m": 100.0},
+			{"id": "s1", "type": "storage", "pos_px": [250.0, 50.0]},
+		],
+		"rails": [
+			{"id": "fwd_L1", "kind": "pallet", "role": "forward",
+			 "ends": [[0.0, 0.0], [200.0, 0.0]], "line_id": "L1", "zone": "Z1",
+			 "line_kind": "flexible_ring"},
+			{"id": "gan", "kind": "gantry", "ends": [[0.0, 50.0], [200.0, 50.0]]},
+		],
+	}
+	var l := YardLayout.from_dict(d)
+	GeneratorUtil.ensure_derived(l)
+	_eq(l.mover_pools.has("gantry_Z1"), true, "单工区默认应建 gantry_Z1 池")
+	var ctx := ConfigFallback.line_contexts(l).get("L1", {}) as Dictionary
+	_eq(str(ctx.get("gantry_pool", "")), "gantry_Z1", "line_contexts.gantry_pool")
+	_eq(str(ctx.get("storage", [])), "[\"s1\"]", "单工区自由存梁站应归到本线")
+	_eq(GeneratorUtil.zone_errors(l).is_empty(), true,
+		"单工区兜底不该报 zone 错：%s" % str(GeneratorUtil.zone_errors(l)))
+	# 多工区：没写 zone 的龙门吊轨无法判定归属 → 硬错。
+	(l.rails as Array).append({"id": "fwd_L2", "kind": "pallet", "role": "forward",
+		"ends": [[0.0, -100.0], [200.0, -100.0]], "line_id": "L2", "zone": "Z2",
+		"line_kind": "flexible_ring"})
+	var errs := GeneratorUtil.zone_errors(l)
+	_has("\n".join(errs), "龙门吊轨没有写 zone", "多工区未写 zone 应报错")
 
 
 func _test_toml_writer() -> void:

@@ -1881,6 +1881,12 @@ func _add_gantry_to_rail(rd: Dictionary) -> void:
 	var ends: Array = rd.get("ends", [])
 	if rid == "" or ends.size() != 2:
 		return
+	# 单工区布局：龙门吊轨默认归到唯一工区（属性面板也能改）。
+	# 不写的话 `line_contexts()` 找不到 `gantry_<zone>` 池，所有吊运步骤会被静默跳过。
+	if str(rd.get("zone", "")).strip_edges() == "":
+		var sole := GeneratorUtil._sole_layout_zone(_layout)
+		if sole != "":
+			rd["zone"] = sole
 	var a := Vector2(float((ends[0] as Array)[0]), float((ends[0] as Array)[1]))
 	var b := Vector2(float((ends[1] as Array)[0]), float((ends[1] as Array)[1]))
 	var len_m := a.distance_to(b) * _layout.scale_m_per_px
@@ -4387,6 +4393,21 @@ func _build_rail_inspector(rd: Dictionary) -> void:
 
 	# 龙门吊轨：龙门吊属于这条轨，直接在轨道属性里加，不用再从资源面板拖。
 	if str(rd.get("kind", "")) == "gantry":
+		# 龙门吊轨的工区：多工区布局必须填；单工区留空会由生成器兜底。
+		# 没有这个字段时，用户建出来的龙门吊永远进不了 `gantry_<zone>` 池，
+		# 生成配置会静默缺掉所有吊运/卸梁步骤（xx 项目踩过）。
+		var gzone := LineEdit.new()
+		gzone.name = "GantryZone"
+		gzone.text = str(rd.get("zone", ""))
+		gzone.placeholder_text = "工区（例如 Z1）"
+		gzone.tooltip_text = "本轨龙门吊服务的工区；多工区布局必须填"
+		var commit_gzone := func(t: String) -> void:
+			if not _try_set_zone(rd, t):
+				gzone.text = str(rd.get("zone", ""))
+		gzone.text_submitted.connect(commit_gzone)
+		gzone.focus_exited.connect(func() -> void: commit_gzone.call(gzone.text))
+		_inspector_box.add_child(_label("工区"))
+		_inspector_box.add_child(gzone)
 		var gantries := _gantries_on_rail(str(rd.get("id", "")))
 		var gh := Label.new()
 		gh.text = "本轨龙门吊：%d 台" % gantries.size()

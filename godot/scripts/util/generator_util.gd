@@ -151,7 +151,7 @@ static func _sole_layout_zone(layout: YardLayout) -> String:
 		var sd := s as StationDef
 		if sd.type != "pallet":
 			continue
-		var z := station_zone(layout, sd)
+		var z := _raw_station_zone(layout, sd)
 		if z != "":
 			zones[z] = true
 	if zones.size() == 1:
@@ -159,11 +159,9 @@ static func _sole_layout_zone(layout: YardLayout) -> String:
 	return ""
 
 
-
-
-## 站点所属工区：挂轨站**从轨道继承**；自由站才用 `StationDef.zone` 自己的值。
-## 两处都写且冲突由 `zone_errors()` 报出来。
-static func station_zone(layout: YardLayout, sd: StationDef) -> String:
+## 站点自己声明的工区（不做单区兜底）。给 `_sole_layout_zone()` 用 ——
+## 那里正在**求**唯一工区，不能再调 `station_zone()` 兜底（否则递归）。
+static func _raw_station_zone(layout: YardLayout, sd: StationDef) -> String:
 	if sd == null:
 		return ""
 	if sd.rail != "":
@@ -174,13 +172,27 @@ static func station_zone(layout: YardLayout, sd: StationDef) -> String:
 	return sd.zone
 
 
+## 站点所属工区：挂轨站**从轨道继承**；自由站才用 `StationDef.zone` 自己的值。
+## 两处都写且冲突由 `zone_errors()` 报出来。
+##
+## 单工区布局的兜底：返回线、龙门吊轨、存梁自由站常常没有 zone（历史文件、
+## 或对应的属性面板根本没有工区字段）。全场只有一个非空工区时归到它 ——
+## 否则生成器会得到 `gantry_pool=""`、`storage=[]`，静默跳过所有吊运。
+static func station_zone(layout: YardLayout, sd: StationDef) -> String:
+	var z := _raw_station_zone(layout, sd)
+	if z != "":
+		return z
+	return _sole_layout_zone(layout)
+
+
 ## 多工区布局的硬校验（生成配置前调用，**不要**放进每帧的 ensure_derived）。
 ## 返回空 = 通过。每条都点名到具体的线/轨/站。
 static func zone_errors(layout: YardLayout) -> PackedStringArray:
 	var errs: PackedStringArray = []
 	var line_ids := {}
 	var gantry_by_zone := {}
-	var has_zoned_gantry := false
+	var fwd_zones := {}
+	var has_unzoned_gantry := false
 	var fwd_total := 0
 	var fwd_with_id := 0
 	for r in layout.rails:
@@ -191,6 +203,8 @@ static func zone_errors(layout: YardLayout) -> PackedStringArray:
 		var z := str(rd.get("zone", ""))
 		if kind == "pallet" and role == "forward":
 			fwd_total += 1
+			if z != "":
+				fwd_zones[z] = true
 			var lid := str(rd.get("line_id", ""))
 			if lid != "":
 				fwd_with_id += 1
@@ -203,9 +217,10 @@ static func zone_errors(layout: YardLayout) -> PackedStringArray:
 				if not LINE_KINDS.has(lk):
 					errs.append("产线 %s 的 line_kind=%s 认不出（只认 %s）"
 						% [lid, lk, str(LINE_KINDS)])
-		if kind == "gantry" and z != "":
-			has_zoned_gantry = true
-			if gantry_by_zone.has(z):
+		if kind == "gantry":
+			if z == "":
+				has_unzoned_gantry = true
+			elif gantry_by_zone.has(z):
 				errs.append("工区 %s 有多条龙门吊轨：%s 与 %s（本版约定每区一条）"
 					% [z, gantry_by_zone[z], rid])
 			else:
@@ -213,6 +228,11 @@ static func zone_errors(layout: YardLayout) -> PackedStringArray:
 	if fwd_total > 1 and fwd_with_id != 0 and fwd_with_id != fwd_total:
 		errs.append("前进轨有的写了 line_id、有的没写（%d/%d）—— 多线布局必须每条都写"
 			% [fwd_with_id, fwd_total])
+	# 单工区：龙门吊轨/自由站没写 zone 一律归到唯一工区（生成器有兜底）。
+	# 多工区：必须写，否则"这台龙门吊/这个存梁位属于谁"没有唯一答案。
+	var multi_zone := fwd_zones.size() > 1 or gantry_by_zone.size() > 1
+	if multi_zone and has_unzoned_gantry:
+		errs.append("多工区布局：有龙门吊轨没有写 zone —— 生成器无法确定它服务哪个工区")
 
 	for s in layout.stations:
 		var sd := s as StationDef
@@ -227,8 +247,8 @@ static func zone_errors(layout: YardLayout) -> PackedStringArray:
 				errs.append("站 %s 的 zone=%s 与所在轨 %s 的 zone=%s 冲突"
 					% [sd.id, sd.zone, sd.rail, rz])
 			continue
-		if not has_zoned_gantry:
-			continue      # 旧单区布局：不强制 zone
+		if not multi_zone:
+			continue      # 单工区布局：自由站由唯一工区兜底
 		if sd.type in ["storage", "truck"] and sd.zone == "":
 			errs.append("多工区布局：自由站 %s（%s）没有 zone" % [sd.id, sd.type])
 		if sd.zone != "" and not gantry_by_zone.has(sd.zone):
@@ -705,9 +725,12 @@ static func _build_raceway(layout: YardLayout) -> void:
 	var rp := RailPath.build(layout)
 	var line_pallets := {}
 	var global_pallets: Array = []
+	var sole_zone := _sole_layout_zone(layout)
 	for rid in fwd_rids:
 		var fwd := _rail_by_id(layout, rid)
 		var zone := str(fwd.get("zone", ""))
+		if zone == "":
+			zone = sole_zone
 		var line_id := str(fwd.get("line_id", ""))
 		var ret_id := str(return_by_zone.get(zone, default_return))
 		var sts := _rail_stations_by_offset(layout, rid)
@@ -772,12 +795,15 @@ static func _build_raceway(layout: YardLayout) -> void:
 static func _build_non_pallet_rings(layout: YardLayout) -> void:
 	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs", "bed"]
 	# 每个工区几条龙门吊轨 —— 决定池名是否要带轨 id（本版约定每区一条，多条由 zone_errors 报）
+	var sole_zone := _sole_layout_zone(layout)
 	var rails_by_zone := {}
 	for r in layout.rails:
 		var rd0 := r as Dictionary
 		if str(rd0.get("kind", "")) != "gantry":
 			continue
 		var z0 := str(rd0.get("zone", ""))
+		if z0 == "":
+			z0 = sole_zone       # 单工区布局：龙门吊轨没写 zone 也归到唯一工区
 		if z0 == "":
 			continue
 		if not rails_by_zone.has(z0):
@@ -795,6 +821,8 @@ static func _build_non_pallet_rings(layout: YardLayout) -> void:
 		var dir := (p1 - p0).normalized()
 		var rid := str(rd.get("id", "rail"))
 		var rzone := str(rd.get("zone", ""))
+		if rzone == "":
+			rzone = sole_zone     # 单工区布局：龙门吊轨没写 zone 也归到唯一工区
 		var entries: Array = []  # [{id, frame(沿轨里程/横向, px), pos(世界 px)}]
 		for sd1 in layout.stations:
 			var sd := sd1 as StationDef

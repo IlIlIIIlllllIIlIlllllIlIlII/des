@@ -53,6 +53,10 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var truck_ids: Array = ctx.get("truck", [])
 	var pool_name := str(ctx.get("pallet_pool", ""))
 	var gantry_pool := str(ctx.get("gantry_pool", ""))
+	# 本线第一个胎架站点（`at` 要的是轨道节点，不是资源池键）。
+	var jig_node := ConfigFallback._jig_node_for(ctx)
+	if jig_node != "" and gantry_pool == "":
+		warnings.append("流程有胎架但没有龙门吊池：骨架吊不到台座（请给龙门吊轨分配工区）")
 	if pool_name == "":
 		errors.append("产线缺移动台座池（pallet_<line>）")
 	if gantry_pool == "":
@@ -85,6 +89,14 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		warnings.append("流程没有引用任何模板位：不会绑定台座/上空模板")
 	if cure_id == "":
 		warnings.append("流程没有引用养护棚：不会移到养护棚")
+
+	# `at` 要跟着**真正开始绑扎的那一步**走（资源到手后），不能写成路线最前面的
+	# 独立零时长步：所有梁 release_time=0 时会同时声明"骨架在胎架"，900 片梁
+	# 全堆在同一个 jig 节点上（实测）。没有胎架的流程退化为"骨架已在模板位"，
+	# 这时才用独立的 at_form 步（模板位在台座到达前就可以是它的位置）。
+	if jig_node == "" and form_id != "":
+		steps.append(ConfigFallback._at_step("at_form", form_id))
+	var at_set := false
 
 	var held := {}          # 已持有、跨步延续的资源
 	var pinned := {}        # 已持有但不属于当前行集合的资源（胎架/台座槽）
@@ -124,6 +136,11 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 						"parallel": parallel}
 				var bname := _branch_name(br)
 				var bst := _branch_step(br, ctx)
+				# 并行绑扎：谁先真正拿到胎架/班组，谁就把骨架位置落下来。
+				# 两条分支都写同一个节点（顶板胎架，回放的动画约定），重复写同值无害。
+				if jig_node != "" and _has_kind(br, "jig", ctx):
+					bst.at = jig_node
+					at_set = true
 				parallel[bname] = [bst]
 				branches.append(bname)
 			var fork := RouteStep.new()
@@ -137,15 +154,22 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		var row_has_form := _has_kind(row, "form", ctx)
 		var row_has_cure := _has_kind(row, "cure", ctx)
 
-		# 1) 上空模板：台座绑定 → 移到模板位 → 放胎架 → 占台座槽
+		# 1) 骨架落位 → 上空模板：台座绑定 → 移到模板位 → 龙门吊吊骨架 → 占台座槽
 		if not form_entered and row_has_form:
 			if pool_name != "":
+				# 流程里没有任何"拿胎架"的行（少见）：只能在路线前部补声明。
+				if jig_node != "" and not at_set:
+					steps.append(ConfigFallback._at_step("at_jig", jig_node))
+					at_set = true
 				var board := ConfigFallback._line_pool_move_step(
 					"pallet_to_form", [], form_ids, true, true, pool_name)
 				if layout.uses_pallet_buffer():
 					board.move["empty_by_gantry"] = true
 				steps.append(board)
 				bound_done = true
+				# 骨架在胎架、台座已到模板位：龙门吊把它吊过去。
+				if jig_node != "" and gantry_pool != "":
+					steps.append(ConfigFallback._bound_move_step("hoist_cage", gantry_pool))
 				if not jig_keys.is_empty() and _any_held(jig_keys, held):
 					var rj := RouteStep.new()
 					rj.name = "release_jigs"
@@ -160,24 +184,28 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 				pinned["bed"] = true
 			form_entered = true
 
-		# 2) 去养护棚：放模板 → 端头换向/龙门吊 → 移到养护棚
+		# 2) 去养护棚：line_buffer 下由台座沿本线载梁过去；旧模型仍按端头换向方式走
 		if not cure_entered and row_has_cure:
 			if form_entered and not form_released:
 				steps.append(_release_slot_step("release_form"))
 				form_released = true
 			if pool_name != "" and not cure_ids.is_empty():
-				match tail_mode:
-					"xfer_car":
-						steps.append(ConfigFallback._xfer_step(
-							"xfer_tail", "xfer_car_tail", tail_p))
-						steps.append(ConfigFallback._line_pool_move_step(
-							"pallet_to_cure", form_ids, cure_ids, false, true, pool_name))
-					"gantry":
-						if form_id != "" and cure_id != "" and gantry_pool != "":
-							steps.append(ConfigFallback._move_step(
-								"xfer_tail", form_id, cure_id, gantry_pool))
-					_:
-						warnings.append("养护棚端头既无横移轨也无龙门吊：没有换向步")
+				if layout.pallet_return_mode == "line_buffer":
+					steps.append(ConfigFallback._line_pool_move_step(
+						"pallet_to_cure", form_ids, cure_ids, false, true, pool_name))
+				else:
+					match tail_mode:
+						"xfer_car":
+							steps.append(ConfigFallback._xfer_step(
+								"xfer_tail", "xfer_car_tail", tail_p))
+							steps.append(ConfigFallback._line_pool_move_step(
+								"pallet_to_cure", form_ids, cure_ids, false, true, pool_name))
+						"gantry":
+							if form_id != "" and cure_id != "" and gantry_pool != "":
+								steps.append(ConfigFallback._move_step(
+									"xfer_tail", form_id, cure_id, gantry_pool))
+						_:
+							warnings.append("养护棚端头既无横移轨也无龙门吊：没有换向步")
 			cure_entered = true
 
 		# 3) 行本身
@@ -225,6 +253,10 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		st.hold.assign(hold)
 		if not release.is_empty():
 			st.release.assign(release)
+		# 第一道真正拿胎架的工序：资源到手后骨架才"在胎架"。
+		if jig_node != "" and not at_set and _has_kind(row, "jig", ctx):
+			st.at = jig_node
+			at_set = true
 		steps.append(st)
 
 		for k in release:

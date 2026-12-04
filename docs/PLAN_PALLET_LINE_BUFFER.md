@@ -1,9 +1,27 @@
 # 计划：移动台座「线上为主 + 返回轨缓冲」模型
 
-**状态**：后端已实现（2026-12-03，`pallet_return_mode = "line_buffer"`）；前端开关、
-trace/回放与 layout → scenario 的模式透传尚未做。
-实现与回归见 `tests/test_pallet_line_buffer.py`（12 条）；旧的 `gantry_parking`
+**状态**：后端 + 前端/回放已落地（2026-12-03 后端，2026-12-04 生成器/回放）。
+实现与回归见 `tests/test_pallet_line_buffer.py`；旧的 `gantry_parking`
 由 `tests/test_pallet_return.py` 继续兜底，语义未变。
+
+2026-12-04 补充（施工回放修复）：
+- 生成器补全搬运链：路线第一步 `at`（骨架在胎架）、`hoist_cage`（龙门吊把骨架
+  吊到台座）、line_buffer 下的 `pallet_to_cure`（台座沿本线载梁去养护棚）、
+  `move`（养护棚 → 存梁）。编译器与兜底链同步，等价测试钉着。
+- 单工区布局的 zone 兜底：龙门吊轨/存梁自由站没写 zone 时归到唯一工区；
+  否则 `gantry_pool=""`、`storage=[]`，所有吊运步骤会被静默跳过（xx 项目踩过）。
+- trace 增加可选 `mover_pos` 事件（0h 位移的位置快照 + 生效轨道）；回放
+  `mover_at()` 的优先级是「段内插值 > 最近快照」，不升版本，旧 trace 不变。
+- 台座归属：缓冲优先取与目标线**同池/同规格**的台座；缓冲被别的规格占满时，
+  直接领线尾 `ending` 的台座绕过缓冲（避免某条线跑完后占死缓冲）。
+  已绑定的台座在后续 `pallet_to_cure` 里必须复用（即使不在该步池名单里）。
+- `at` 跟着**真正拿胎架的那一步**走，不能写成路线最前面的独立零时长步：
+  否则所有 `release_time=0` 的梁同时声明"骨架在胎架"，900 片全堆在一个节点。
+- 回放 `t=0` 第一帧不应用开局 0h 级联的 `mover_pos`，保留布局初始台座分布；
+  `t>0` 才显示 ahead 台座进缓冲后的位置。
+- 缓冲台座有**连续位置**：trace 的 `mover_pos` 带 `buffer`（parking_<zone>）和
+  `offset_m`（从返回轨入场端算起）；后端用 first-fit 分配、领走释放空档；
+  回放沿布局的 `role='return'` 轨排开，不再把多台 buffered 台座叠在线尾节点。
 **目标**：替换当前 `gantry_parking` 的“所有空闲台座都进停车区”模型，解决台座排队/看门狗超时，并让台座行为符合真实梁场：
 台座平时在产线上，向前单向运行；到末端卸梁后进入返回轨缓冲，再由龙门吊送到需要台座的产线起始位。
 
@@ -179,22 +197,24 @@ BufferRuntime
 
 ### 5.3 trace / 回放
 
-- 新增台座状态事件（建议 schema 升版）：
+- 新增**可选** `mover_pos` 事件（不升 trace 版本，旧 trace 仍可读）：
   ```text
-  pallet_state(id, state, line_id, offset_m, t)
+  {"type":"mover_pos", "mover":"pallet4", "node":"cure4",
+   "track":"pallet_raceway_fwd_L01", "t":49.9}
   ```
-- 回放/甘特图/设备面板需要能区分：
-  - 产线起始位；
-  - 产线上前方位置；
-  - 返回缓冲；
-  - 被哪片梁绑定。
+  只给 0h 位移：空台座调度、ahead 前进、回缓冲、跨线重定位。
+- 回放 `mover_at()` 的优先级：**仍在段内 → 段插值；否则 → 最近快照**。
+  以后空台座改真实走行时，段事件自然接管，快照可继续发或停发。
+- 轨道段事件与 `mover_pos` 都带生效轨道（`track`），跨线重定位后不再按
+  `meta.movers.track` 的静态 home track 画路径。
+- 梁的位置继续读 `load_*`（v5 起已有）；不需要额外的台座状态事件。
 
 ### 5.4 Godot 前端
 
-- `ConfigFallback` / `CraftFlowCompiler`：`pallet_to_form` 仍使用 `empty_by_gantry` 移动标记，
-  但后端解释为「缓冲 → 起始位」；
-- `docs` / 左栏「台座返回」摘要：新模式的文案与容量说明；
-- `replay_panel.gd`：台座在线上的位置/缓冲状态；
+- `ConfigFallback` / `CraftFlowCompiler` 同步补全搬运链：
+  `at_jig` → `pallet_to_form` → `hoist_cage` → `pallet_to_cure` → `move`；
+- 龙门吊轨属性面板补「工区」；单工区布局没写 zone 时由生成器兜底；
+- `replay_panel.gd` 用生效轨道画移动体；trace 没有段/荷载事件时显示警示；
 - 不要求第一版改布局编辑器，初始分布仍从布局 `pallet` 站读取。
 
 ---

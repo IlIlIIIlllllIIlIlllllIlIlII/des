@@ -20,6 +20,7 @@ __all__ = [
     "OccRecord",
     "StepRecord",
     "LoadEvent",
+    "MoverPosEvent",
     "StatsCollector",
     "ResourceStats",
     "resource_stats",
@@ -98,6 +99,34 @@ class LoadEvent:
     kind: str = ""                  # 荷载种类（beam / 将来 cage、inner_form）
 
 
+@dataclass
+class MoverPosEvent:
+    """移动体在某一刻的**权威位置**（`_mover_pos` 的产出）。
+
+    只给"没有轨道段可走"的位移用：line_buffer 的空台座调度、ahead 逐格前进、
+    卸梁后进返回缓冲、跨线重定位。这些动作在引擎里是 0h 的，不占轨道段；
+    不发事件的话，回放只能看着台座停在上一段终点（xx 项目实测"台座不动"）。
+
+    **它不是运动描述**：回放端优先级是"仍在某条段内 → 用段插值；否则 → 用最近的
+    mover_pos"。以后空台座改成真实走行时，段事件自然接管，这里可以继续发或停发，
+    消费端不用改。
+
+    `track` = 移动体此刻**生效**的轨道。line_buffer 会把台座从返回缓冲调到别的线，
+    meta.movers.track 是静态 home track，不能拿它画跨线行程。
+    """
+
+    t: float
+    mover: str
+    node: str
+    track: str = ""
+    reason: str = ""   # 只给调试看：ahead / buffer / claim / relocate / empty_gantry
+    # 返回缓冲里的**连续位置**（可选）：buffer = parking_<zone>，offset_m 从
+    # 返回轨的入场端算起（米）。有这两个字段时，回放不再把台座画在线尾节点，
+    # 而是沿返回轨排开 —— 否则多台 buffered 台座会叠成一份。
+    buffer: str = ""
+    offset_m: float = -1.0
+
+
 @dataclass(frozen=True)
 class ResourceStats:
     resource: str
@@ -122,6 +151,7 @@ class StatsCollector:
         self.occ: list[OccRecord] = []
         self.steps: list[StepRecord] = []
         self.load_events: list[LoadEvent] = []
+        self.mover_positions: list[MoverPosEvent] = []
         self.beam_done: dict[str, tuple[float, float]] = {}  # beam_id -> (produce, ship)
         # 逐 (resource, beam_id) 的尚未闭环记录（同梁对同资源是严格顺序处理的，用 FIFO）
         self._open_waits: dict[tuple[str, str], deque[WaitRecord]] = {}
@@ -199,6 +229,14 @@ class StatsCollector:
         self.load_events.append(
             LoadEvent(t=t, load_id=load_id, action="placed",
                       carrier=None, node=node, kind=kind))
+
+    def on_mover_pos(self, mover: str, node: str, t: float,
+                     track: str = "", reason: str = "",
+                     buffer: str = "", offset_m: float = -1.0) -> None:
+        """移动体的瞬时位置快照（0h 位移专用）。见 `MoverPosEvent`。"""
+        self.mover_positions.append(
+            MoverPosEvent(t=t, mover=mover, node=node, track=track, reason=reason,
+                          buffer=buffer, offset_m=offset_m))
 
     def on_step(self, beam_id: str, step: str, t_start: float, t_end: float,
                 dh: bool = False) -> None:

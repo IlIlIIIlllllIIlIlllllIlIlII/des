@@ -21,6 +21,7 @@ from beamyard.config import (LineDef, MoverDef, RunConfig, ScenarioParams,
                              StepDef, TrackDef)
 from beamyard.data import BeamItem
 from beamyard.model import ModelConfigError, SimulationEngine
+from beamyard.trace import build_trace
 
 
 def _ring(positions: tuple[str, ...]) -> dict[str, float]:
@@ -293,3 +294,131 @@ def test_gantry_parking_mode_keeps_old_behavior():
     assert out.makespan_h == pytest.approx(3.0)
     # 旧模型：卸梁后回停车区等领用，而不是线上循环。
     assert eng._pallet_state["p0"] == "parked"
+
+
+# ---------------------------------------------------------------------------
+# 0h 位移：位置事件（mover_pos）
+# ---------------------------------------------------------------------------
+
+def test_zero_time_pallet_moves_emit_position_events():
+    """空台座调度/前进/回缓冲在引擎里是 0h，不占轨道段 —— 必须发位置快照。
+
+    没有它，回放只能看着台座停在上一段终点（xx 项目实测"移动台座不动"）。
+    """
+    cfg = _line_cfg(n_pallets=4, buffer_m=10, n_beams=1)
+    eng = SimulationEngine(cfg)
+    out = eng.run_replication(0)
+    # 0h 位移不能改变仿真时长。
+    assert out.makespan_h == pytest.approx(3.0)
+    pos = out.mover_positions
+    assert pos, "line_buffer 的 0h 位移没有位置事件"
+    nodes = {(e.mover, e.node) for e in pos}
+    assert ("p0", "form") in nodes, "空台座领用/重定位到模板位没有记录"
+    assert ("p0", "p3") in nodes, "卸梁后到线末端没有记录"
+    # 事件要带生效轨道；跨线重定位时别让回放读静态 home track。
+    assert all(e.track == "ring" for e in pos)
+
+    tr = build_trace(eng.cfg, out)
+    types = {e["type"] for e in tr["events"]}
+    assert "mover_pos" in types
+    got = [e for e in tr["events"] if e["type"] == "mover_pos"]
+    assert got and all(e.get("track") for e in got)
+
+
+def test_position_events_do_not_turn_into_motion_legs():
+    """快照不是运动：`mover_pos` 不应让回放把空台座画成"正在走"。"""
+    cfg = _line_cfg(n_pallets=4, buffer_m=10, n_beams=1)
+    eng = SimulationEngine(cfg)
+    out = eng.run_replication(0)
+    # 位置事件只出现在没有段事件的时刻；不属于任何段。
+    assert all(e.reason for e in out.mover_positions)
+
+
+def test_buffer_pallet_must_match_line_length():
+    """同区缓冲是多规格共用的：不能把 40m 台座派给 30m 线。"""
+    cfg = _line_cfg(n_pallets=3, buffer_m=100, lengths=[40.0, 25.0, 30.0])
+    cfg = dataclasses.replace(
+        cfg, lines={"L1": dataclasses.replace(cfg.lines["L1"], length_m=30.0)})
+    eng = SimulationEngine(cfg)
+    assert not eng._buffered_pallet_ok("L1", "p0")   # 40m
+    assert not eng._buffered_pallet_ok("L1", "p1")   # 25m
+    assert eng._buffered_pallet_ok("L1", "p2")       # 30m
+    # 线没写长度 → 宽松（老布局）。
+    cfg2 = dataclasses.replace(
+        cfg, lines={"L1": dataclasses.replace(cfg.lines["L1"], length_m=0.0)})
+    eng2 = SimulationEngine(cfg2)
+    assert eng2._buffered_pallet_ok("L1", "p0")
+
+
+def test_cure_move_reuses_bound_pallet_even_from_another_pool():
+    """line_buffer 领到的台座可能不在后续 move 的池名单里。
+
+    `pallet_to_form` 从本线/缓冲领台座并绑定；`pallet_to_cure` 的 mover 池
+    写的可能不是那台台的 home 池（跨线/规格键不同）。这时必须复用已绑定的
+    那台，不能再派一台 —— 否则梁留在旧台座上、新台座空跑，20 片梁时直接
+    watchdog（xx 项目实测）。
+    """
+    positions = ("p0", "form", "cure", "q0")
+    edges = {}
+    for i, a in enumerate(positions):
+        b = positions[(i + 1) % len(positions)]
+        edges[f"{a}-{b}"] = 1.0
+    route = (
+        StepDef("at_form", 0.0, at="form"),
+        StepDef("pallet_to_form", 0.0,
+                move={"mover": "pallet_A", "to": ["form"], "bind": True,
+                      "occupy": True, "empty_by_gantry": True}),
+        StepDef("work", 1.0),
+        StepDef("pallet_to_cure", 0.0,
+                move={"mover": "pallet_B", "from": ["form"], "to": ["cure"],
+                      "occupy": True}),
+        StepDef("cure", 1.0),
+        StepDef("leave_cure", 0.0, release_slot=True),
+        StepDef("store", 0.0, release_bound=True),
+    )
+    movers = {
+        "p0": MoverDef(track="ring", start="p0", speed=1.0, length_m=2.0),
+        "q0": MoverDef(track="ring", start="q0", speed=1.0, length_m=2.0),
+    }
+    sc = ScenarioParams(
+        replications=1, collect_detail=True, completion_event="storage",
+        pallet_return_mode="line_buffer",
+        extra_resources={"parking_Z": 100.0, "form": 1, "cure": 1},
+    )
+    cfg = RunConfig(
+        scenario=sc, routes={"B32": route},
+        tracks={"ring": TrackDef(kind="ring", positions=positions, edges=edges)},
+        movers=movers,
+        mover_pools={"pallet_A": ("p0",), "pallet_B": ("q0",)},
+        lines={"L1": LineDef(line_id="L1", zone="Z", pallet_pool="pallet_A",
+                             stations=positions, length_m=2.0)},
+        beam_types={}, demand=(BeamItem("B001", "B32"),),
+    )
+    out = SimulationEngine(cfg).run_replication(0)
+    segs = [o for o in out.occupancy if o.step == "pallet_to_cure"]
+    assert segs, "pallet_to_cure 没有产生轨道段"
+    assert {o.mover for o in segs} == {"p0"}, \
+        f"应复用已绑定的 p0，实际走了 {sorted({o.mover for o in segs})}"
+
+
+def test_buffer_pallets_get_continuous_non_overlapping_offsets():
+    """buffered 台座要沿返回轨排开，不能都记在线尾节点。"""
+    cfg = _line_cfg(n_pallets=4, buffer_m=200.0, lengths=[30.0] * 4)
+    out = SimulationEngine(cfg).run_replication(0)
+    evs = [e for e in out.mover_positions if e.buffer]
+    assert len(evs) >= 3, "ahead 台座进缓冲没有位置事件"
+    by_buf = {}
+    for e in evs:
+        assert e.offset_m >= 0.0
+        by_buf.setdefault(e.buffer, []).append(e)
+    for buf, lst in by_buf.items():
+        intervals = sorted(
+            (float(e.offset_m), float(e.offset_m) + float(cfg.movers[e.mover].length_m))
+            for e in lst)
+        for (s0, e0), (s1, e1) in zip(intervals, intervals[1:]):
+            assert s1 + 1e-9 >= e0, f"{buf}: 缓冲位置重叠 {s0}-{e0} / {s1}-{e1}"
+        assert intervals[-1][1] <= 200.0 + 1e-9
+
+    tr = build_trace(cfg, out)
+    got = [e for e in tr["events"] if e["type"] == "mover_pos" and e.get("buffer")]
+    assert got and all("offset_m" in e for e in got)

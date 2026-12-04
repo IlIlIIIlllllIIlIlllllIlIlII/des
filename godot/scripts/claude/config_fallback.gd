@@ -937,7 +937,7 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 			# 过滤后为空 = 配置错，由 `_mold_errors()` 报硬错（这里仍照常建链，好让错误一起列出来）。
 			var lctx: Dictionary = ctx.duplicate(true)
 			lctx["forms"] = _forms_for_type(ctx, t)
-			lctx["storage"] = _specs_for_type(ctx.get("storage", []), ctx.get("storage_specs", {}), t)
+			lctx["storage"] = _storage_for_type(ctx, t)
 			lctx["cures"] = _specs_for_type(ctx.get("cures", []), ctx.get("cure_specs", {}), t)
 			lctx["beds"] = _specs_for_type(ctx.get("beds", []), ctx.get("bed_specs", {}), t)
 			lctx["truck"] = _specs_for_type(ctx.get("truck", []), ctx.get("truck_specs", {}), t)
@@ -1022,6 +1022,8 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			continue
 		var rid := str(rd.get("id", ""))
 		var zone := str(rd.get("zone", ""))
+		if zone == "":
+			zone = GeneratorUtil._sole_layout_zone(layout)
 		var forms: Array = []
 		# 模板位按种类分组：`mold -> [站点 id]`。空串 = 没标种类的通用模板位。
 		# **不从 id/名字反推** —— 模板种类只认站点自己的 `params.mold`。
@@ -1502,8 +1504,25 @@ static func _specs_for_type(ids: Array, specs: Dictionary, t: BeamTypeDef) -> Ar
 	return out
 
 
+## 存梁位与"承梁工位"不同：它是一片场地/台座，长的能放短的，截面也不挑。
+## 只用梁长做上界（台座没写梁长 = 通用位）。用精确相等会把"一个 40m 存梁台座
+## 放 30m/25m 梁"判成不兼容，xx 的单存梁站因此生成不出配置。
+static func _storage_ids_for_type(ids: Array, specs: Dictionary, t: BeamTypeDef) -> Array:
+	var out: Array = []
+	for sid in ids:
+		var sp: Dictionary = specs.get(sid, {})
+		var sl := float(sp.get("length_m", 0.0))
+		if sl <= 0.0:
+			out.append(sid)          # 通用位
+			continue
+		if t.length_m <= 0.0 or sl + 1e-6 >= t.length_m:
+			out.append(sid)
+	return out
+
+
 static func _storage_for_type(ctx: Dictionary, t: BeamTypeDef) -> Array:
-	return _specs_for_type(ctx.get("storage", []), ctx.get("storage_specs", {}), t)
+	return _storage_ids_for_type(
+		ctx.get("storage", []), ctx.get("storage_specs", {}), t)
 
 
 ## 规格匹配（MVP）：长度/截面精确相等，边/中按模板能力集合匹配。
@@ -1714,7 +1733,12 @@ static func _mold_errors(layout: YardLayout, plan: DemandPlan) -> PackedStringAr
 			var ids: Array = ctx.get(str(slot[0]), [])
 			if ids.is_empty():
 				continue
-			if _specs_for_type(ids, ctx.get(str(slot[1]), {}), t).is_empty():
+			var compatible: Array = []
+			if str(slot[0]) == "storage":
+				compatible = _storage_ids_for_type(ids, ctx.get(str(slot[1]), {}), t)
+			else:
+				compatible = _specs_for_type(ids, ctx.get(str(slot[1]), {}), t)
+			if compatible.is_empty():
 				errs.append("梁型 %s（产线 %s）：本区没有兼容的%s（梁长/截面不匹配）"
 					% [t.key, t.line, str(slot[2])])
 		if _forms_for_type(ctx, t).is_empty():
@@ -2001,6 +2025,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	if jig_keys.is_empty():
 		jig_keys.append("jig")
 	var crew_key := str(ctx.get("crew_key", "rebar_crew"))
+	var jig_node := _jig_node_for(ctx)
 	var line_id := str(ctx.get("line_id", "?"))
 	var form_id := str(form_ids[0]) if not form_ids.is_empty() else ""
 	var cure_id := str(cure_ids[0]) if not cure_ids.is_empty() else ""
@@ -2017,6 +2042,8 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		warnings.append("产线 %s 缺 pallet_<line> 池：无法登车" % line_id)
 	if gantry_pool == "":
 		warnings.append("产线 %s 缺 gantry_<zone> 池：无法卸梁/装车" % line_id)
+	if jig_node != "" and gantry_pool == "":
+		warnings.append("产线 %s：骨架在胎架上但没有龙门吊池，吊不到台座" % line_id)
 	var check_gantry := _first_pool_member(layout, gantry_pool)
 
 	# 端头换向方式（尾=正线末→返程线首，载梁；头=返程线末→正线首，空台车）
@@ -2035,6 +2062,12 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		warnings.append("产线 %s：龙门吊轨未覆盖 %s，跳过换向步" % [line_id, cure_id])
 		head_mode = "none"
 
+	# `at` 要跟着**真正开始绑扎的那一步**走（资源到手后）。写成路线最前面的
+	# 独立零时长步会让所有 release_time=0 的梁同时声明"骨架在胎架"，900 片梁
+	# 全堆在同一个 jig 节点上。没有胎架的流程才用独立的 at_form 步。
+	if jig_node == "" and form_id != "":
+		steps.append(_at_step("at_form", form_id))
+
 	# 1) 绑扎：**在胎架上绑，并且从这一刻起一直占着它** —— 骨架就搁在胎架上等台座来驼。
 	#    这里刻意不用并行 fork：后端的并行子路线结束时必须把手里的资源全放掉
 	#    （require_empty_at_end），胎架一旦放掉就得重新申请，同一瞬间会被别的梁按 FIFO
@@ -2048,6 +2081,8 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		acq.append(crew_key)
 		rb1.acquire.assign(acq)
 		rb1.hold.assign(jig_keys.duplicate())   # 班组用完即走，胎架留下
+		if jig_node != "":
+			rb1.at = jig_node
 		steps.append(rb1)
 	elif has_rebar:
 		var rb := RouteStep.new()
@@ -2056,6 +2091,10 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		rb.acquire.assign(_with_crew(["rebar_station"], ctx, "rebar"))
 		steps.append(rb)
 
+	# 有胎架但没有绑扎步（少见）：没有"资源到手"的时机，只能在路线前部声明。
+	if jig_node != "" and not (has_jigs and has_rebar):
+		steps.append(_at_step("at_jig", jig_node))
+
 	# 台车模型才按位存梁（本线 ctx 有存梁位 + 本区龙门吊池）
 	var use_slots := gantry_pool != "" and has_storage
 
@@ -2063,6 +2102,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	#    现场的"胎架→台座"就是这次搬运 —— 梁此时还占着胎架，下一步才放胎架（不悬空）。
 	#    （曾经把 bind 挂在"换向"那步：梁前半段按 form 占用被画在 1# 线，登车却绑到
 	#      2# 线的台座 → 回放里"从 1# 跳到 2#"）
+	#
 	var bound_done := false
 	if pool_name != "" and not form_ids.is_empty():
 		var board := _line_pool_move_step("pallet_to_form", [], form_ids, true, true, pool_name)
@@ -2071,6 +2111,11 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 			board.move["empty_by_gantry"] = true
 		steps.append(board)
 		bound_done = true
+		# 骨架在胎架、台座已到模板位：龙门吊把它吊过去。
+		# 两端都运行时解：from_bound = 骨架在哪（at 声明的胎架），
+		# to_bound = 本梁绑定的那台台座在哪（刚开到的模板位）。
+		if jig_node != "" and gantry_pool != "":
+			steps.append(_bound_move_step("hoist_cage", gantry_pool))
 
 	# 3) 释放胎架（锁序：高序资源须先释放，再申请最低序的台车槽位 bed）
 	if has_jigs:
@@ -2097,21 +2142,28 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	rf.release_slot = true
 	steps.append(rf)
 
-	# 4) 尾换向：正线末 → 返程线首（载着梁过端）
-	match tail_mode:
-		"xfer_car":
-			steps.append(_xfer_step("xfer_tail", "xfer_car_tail", tail_p))
-			if not cure_ids.is_empty():
-				# from=各线的模板位：空台车先绕回**自己那条线**的起点接骨架，再载梁去养护棚。
-				# 这条空驶腿同时就是"台车绕返回线回到线头"的回程 —— 别省。
-				# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）
-				steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
-					not bound_done, true, pool_name))
-				bound_done = true
-		"gantry":
-			steps.append(_move_step("xfer_tail", form_id, cure_id, gantry_pool))  # 龙门吊吊台座换线
-		_:
-			pass
+	# 4) 去养护棚：line_buffer 下由**台座沿本线**载梁过去（台座不换线，
+	#    也不需要端头换向）；旧停车区模型仍按端头换向方式走。
+	if not cure_ids.is_empty():
+		if layout.pallet_return_mode == "line_buffer":
+			# from=各线的模板位（取本车轨道上的那个）；to=本线养护棚候选。
+			# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）。
+			steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
+				false, true, pool_name))
+		else:
+			match tail_mode:
+				"xfer_car":
+					steps.append(_xfer_step("xfer_tail", "xfer_car_tail", tail_p))
+					# from=各线的模板位：空台车先绕回**自己那条线**的起点接骨架，再载梁去养护棚。
+					# 这条空驶腿同时就是"台车绕返回线回到线头"的回程 —— 别省。
+					# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）
+					steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
+						not bound_done, true, pool_name))
+					bound_done = true
+				"gantry":
+					steps.append(_move_step("xfer_tail", form_id, cure_id, gantry_pool))  # 龙门吊吊台座换线
+				_:
+					pass
 
 	# 5) 返程线：蒸养 → 张拉 → 压浆
 	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
@@ -2302,6 +2354,34 @@ static func _move_step(name: String, frm: String, to: String, mover := "gantry1"
 	mv.name = name
 	mv.move = {"mover": mover, "from": frm, "to": to}
 	return mv
+
+
+## 空驶/载运两端都由运行时解出来的 move（hoist_cage：胎架 → 本梁绑定的台座）。
+## `from_bound` = 荷载此刻在哪；`to_bound` = 本梁绑定的那台移动体此刻在哪。
+## 不写 bind：这一步只是"吊过去"，不是"绑定台座"。
+static func _bound_move_step(name: String, mover: String) -> RouteStep:
+	var mv := RouteStep.new()
+	mv.name = name
+	mv.move = {"mover": mover, "from_bound": true, "to_bound": true}
+	return mv
+
+
+## 本线第一个胎架**站点 id**（不是资源池键）—— `at` 要的是轨道节点。
+## 顶/底胎架分站时取顶板；没有分站时取通用胎架。都没有返回 ""。
+static func _jig_node_for(ctx: Dictionary) -> String:
+	for key in ["jigs", "jigs_top", "jigs_bottom"]:
+		var arr: Array = ctx.get(key, []) as Array
+		if not arr.is_empty():
+			return str(arr[0])
+	return ""
+
+
+## `at` 步：纯声明"荷载此刻停在哪个轨道节点"，零时长、不占资源。
+static func _at_step(name: String, node: String) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = name
+	r.at = node
+	return r
 
 
 static func _acquire_hold_step(name: String, acquire: Array, hold: Array) -> RouteStep:

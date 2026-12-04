@@ -593,7 +593,12 @@ class RunConfig:
             mv = self.movers.get(name)
             if mv is None:  # 未定义移动体由 _validate_moves 报清晰错误，这里跳过
                 continue
-            caps.setdefault(name, 1)
+            # 移动体是**实体**：同名的内置容量池（如 `gantry_cranes` 产出的 `gantry`）
+            # 不能把它压成 0。xx 布局的龙门吊 id 就叫 `gantry`，而 scenario 里
+            # `gantry_cranes = 0`（实体由 movers 建模，不走内置池）—— 用 setdefault
+            # 会保留 0，资源不创建，move 时 `resources['gantry']` 直接 KeyError。
+            if int(caps.get(name, 0)) < 1:
+                caps[name] = 1
             for a, b, _l in self.track_forward_edges(mv.track):
                 caps.setdefault(self.segment_key(mv.track, a, b), 1)
         # 空台座可被搬到别的线（`empty_by_gantry`）：目标线的轨道段也必须注册，

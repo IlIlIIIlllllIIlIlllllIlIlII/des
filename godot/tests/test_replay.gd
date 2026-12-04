@@ -8,6 +8,7 @@ var _fails: PackedStringArray = []
 
 
 func _initialize() -> void:
+	_test_mover_pos_anchor()
 	var doc := TraceDoc.load_file(TRACE)
 	if doc == null:
 		printerr("（磁盘上没有 results/raceway_demo/trace.json，改用合成 trace）")
@@ -188,6 +189,64 @@ func _test_synthetic(doc: TraceDoc) -> void:
 	_expect(rc.res_occupants("A").is_empty(), "合成 trace：A 已释放")
 	var p := rc.mover_at("m1", 3.0)
 	_expect(str(p["from"]) == "A" and str(p["to"]) == "B", "合成 trace：m1 正在 A→B")
+
+
+## `mover_pos` 是位置快照，不是运动：段内永远压过快照；段外取更晚的那个。
+func _test_mover_pos_anchor() -> void:
+	var doc := TraceDoc.from_dict({
+		"meta": {
+			"version": 6, "time_unit": "hour", "horizon_h": 10.0,
+			"beams": [],
+			"resources": {"ring:A-B": {"cap": 1}, "ring2:C-A": {"cap": 1},
+				"m1": {"cap": 1}},
+			"tracks": {
+				"ring": {"kind": "ring", "positions": ["A", "B"],
+					"edges": {"A-B": 1.0, "B-A": 1.0}},
+				"ring2": {"kind": "ring", "positions": ["C", "A"],
+					"edges": {"C-A": 1.0, "A-C": 1.0}},
+			},
+			"movers": {
+				"m1": {"track": "ring", "start": "A", "speed_mps": 1.0},
+				"m2": {"track": "ring", "start": "A", "speed_mps": 1.0},
+			},
+		},
+		"events": [
+			# 开局 0h 级联：t=0 的第一帧仍应显示布局初始位置 A。
+			{"t": 0.0, "type": "mover_pos", "mover": "m2", "node": "B", "track": "ring"},
+			{"t": 1.0, "type": "occ_acquire", "resource": "ring:A-B",
+				"beam": "X", "mover": "m1", "frm": "A", "to": "B", "step": "s"},
+			{"t": 2.0, "type": "occ_release", "resource": "ring:A-B", "beam": "X"},
+			{"t": 3.0, "type": "mover_pos", "mover": "m1", "node": "C", "track": "ring2"},
+			{"t": 4.0, "type": "occ_acquire", "resource": "ring2:C-A",
+				"beam": "X", "mover": "m1", "frm": "C", "to": "A", "step": "s2"},
+			{"t": 5.0, "type": "occ_release", "resource": "ring2:C-A", "beam": "X"},
+		],
+	})
+	_expect(doc.mover_positions.has("m1"), "mover_pos 没解析出来")
+	# t=0 第一帧按布局初始位置；t>0 才应用开局 0h 级联。
+	_expect(str(doc.mover_at("m2", 0.0)["from"]) == "A",
+		"t=0 第一帧应是初始位置 A")
+	_expect(str(doc.mover_at("m2", 0.001)["from"]) == "B",
+		"t>0 才应用 mover_pos 的级联位置 B")
+	var p0 := doc.mover_at("m1", 0.5)
+	_expect(str(p0["from"]) == "A" and str(p0["to"]) == "",
+		"段前应停在 start A，实际 %s→%s" % [p0["from"], p0["to"]])
+	var p1 := doc.mover_at("m1", 1.5)
+	_expect(str(p1["from"]) == "A" and str(p1["to"]) == "B"
+		and absf(float(p1["u"]) - 0.5) < 1e-6,
+		"段内应插值 A→B u=0.5，实际 %s→%s u=%s" % [p1["from"], p1["to"], p1["u"]])
+	# 快照 (t=3) 比上一段终点 (t=2) 晚 → 取快照 C。
+	var p2 := doc.mover_at("m1", 3.5)
+	_expect(str(p2["from"]) == "C" and str(p2["to"]) == "",
+		"段外应取更晚的快照 C，实际 %s" % p2["from"])
+	_expect(doc.mover_track_at("m1", 3.5) == "ring2",
+		"快照要带生效轨道 ring2，实际 %s" % doc.mover_track_at("m1", 3.5))
+	# 仍在段内 (t=4.5) → 段插值压过快照，且轨道切到 ring2。
+	var p3 := doc.mover_at("m1", 4.5)
+	_expect(str(p3["from"]) == "C" and str(p3["to"]) == "A",
+		"段内应插值 C→A，实际 %s→%s" % [p3["from"], p3["to"]])
+	_expect(doc.mover_track_at("m1", 4.5) == "ring2",
+		"段内应使用段事件里的轨道 ring2，实际 %s" % doc.mover_track_at("m1", 4.5))
 
 
 ## 最小可用 trace：1 台移动体、2 个节点、2 个资源
