@@ -33,6 +33,10 @@ var horizon_h := 0.0
 ## 回放要显示"当前工序还剩多少"，而增量重放看不到未来的结束事件，
 ## 所以这里一次性把成对的 start/end 配好，查询时直接查表。
 var step_intervals: Dictionary = {}
+## 单梁最大并行工序数：回放梁行按它预建进度行。
+## **在解析时算一次**（不是每建一行算一次）—— 900 片梁时后者是 O(梁数²)，
+## 点击回放会直接卡死（2026-12-04 实测）。
+var max_parallel := 1
 ## 移动体逐段行程：mover -> [{a, b, t_in, t_out}]（按 t_in 升序）。
 ## 同样要全量预建：增量重放时"正在走的那一段"还没有 release 事件，
 ## 拿不到 t_out 就没法内插，画面会卡在段起点。
@@ -490,13 +494,18 @@ func mover_at(mover_name: String, t: float) -> Dictionary:
 
 func _build_step_intervals() -> void:
 	step_intervals.clear()
-	var open: Dictionary = {}   # "beam|stepname" -> {beam, step, start}
+	# 「键 -> **队列**」，不是单条目：并行分支允许同名（用户可能把 2a/2b 都叫
+	# 「钢筋绑扎」）。单条目会让第二条 start 覆盖第一条，第一条 end 时又把第二条的
+	# 区间收掉 —— 最终只剩一条，**不报任何错**。配对口径与 `_build_occ_intervals`
+	# 一致（FIFO）。
+	var open: Dictionary = {}   # "beam|step|dh" -> Array[{beam, step, start, work_start, dh}]
 	for e0 in events:
 		var e := e0 as Dictionary
 		var ty := str(e.get("type", ""))
 		var beam := str(e.get("beam", ""))
 		var step := str(e.get("step", ""))
 		var t := float(e.get("t", 0.0))
+		var key := "%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))]
 		match ty:
 			"beam_step_start":
 				# start = 发起请求的时刻（**含排队**，后端 StepRecord 就是这样定义的）；
@@ -504,38 +513,51 @@ func _build_step_intervals() -> void:
 				# （= 本步要的资源都拿到手了）。算进度必须用 work_start，
 				# 否则"等了 136h 才拿到胎架、刚开工"会显示成 90%（实测 B32-004）。
 				# 键带 dh：v3 起腿名是裸步名，空驶腿与载运腿同名，只按名字配对会串。
-				var dh0 := bool(e.get("dh", false))
-				open["%s|%s|%d" % [beam, step, int(dh0)]] = {
-					"beam": beam, "step": step, "start": t, "work_start": t, "dh": dh0}
+				var q: Array = open.get(key, [])
+				q.append({"beam": beam, "step": step, "start": t, "work_start": t,
+					"dh": bool(e.get("dh", false))})
+				open[key] = q
 			"wait_served":
-				var ow = open.get("%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))])
-				if ow != null:
-					var owd := ow as Dictionary
+				# 同名并行分支在 trace 里没有分支 id 可分；按先进先出记到最早那条上。
+				# 不同名的并行分支（生成器默认）没有这个歧义。
+				var qw: Array = open.get(key, [])
+				if not qw.is_empty():
+					var owd := qw[0] as Dictionary
 					owd["work_start"] = maxf(float(owd["work_start"]), t)
 			"beam_step_end":
-				var key := "%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))]
-				var o = open.get(key)
-				if o == null:
+				var qe: Array = open.get(key, [])
+				if qe.is_empty():
 					continue
-				open.erase(key)
-				var od := o as Dictionary
+				var od := qe.pop_front() as Dictionary
+				open[key] = qe
 				var lst: Array = step_intervals.get(beam, [])
 				lst.append({"step": step, "start": float(od["start"]),
 					"work_start": float(od["work_start"]), "end": t,
 					"dh": bool(od.get("dh", false))})
 				step_intervals[beam] = lst
 	# 未闭合的（trace 截断）补一个到时间轴末尾的区间，避免查不到
-	for key in open:
-		var od2 := open[key] as Dictionary
-		var b := str(od2["beam"])
-		var lst2: Array = step_intervals.get(b, [])
-		lst2.append({"step": str(od2["step"]), "start": float(od2["start"]),
-			"work_start": float(od2["work_start"]), "end": horizon_h,
-			"dh": bool(od2.get("dh", false))})
-		step_intervals[b] = lst2
+	for key2 in open:
+		for od2 in (open[key2] as Array):
+			var odd := od2 as Dictionary
+			var b := str(odd["beam"])
+			var lst2: Array = step_intervals.get(b, [])
+			lst2.append({"step": str(odd["step"]), "start": float(odd["start"]),
+				"work_start": float(odd["work_start"]), "end": horizon_h,
+				"dh": bool(odd.get("dh", false))})
+			step_intervals[b] = lst2
+	# 同 start 的并发区间必须有序：`current_step()` 以前靠"第一个命中"，
+	# 没有 tie-breaker 时取到哪条由容器顺序决定（并行时画面会跳）。
+	max_parallel = 1
 	for b2 in step_intervals:
-		(step_intervals[b2] as Array).sort_custom(
-			func(x, y): return float((x as Dictionary)["start"]) < float((y as Dictionary)["start"]))
+		(step_intervals[b2] as Array).sort_custom(func(x, y):
+			var a := x as Dictionary
+			var b := y as Dictionary
+			if not is_equal_approx(float(a["start"]), float(b["start"])):
+				return float(a["start"]) < float(b["start"])
+			if not is_equal_approx(float(a["work_start"]), float(b["work_start"])):
+				return float(a["work_start"]) < float(b["work_start"])
+			return str(a["step"]) < str(b["step"]))
+		max_parallel = maxi(max_parallel, max_active_steps(str(b2)))
 
 
 ## 下一个"有动静"的时刻：移动体被占用（开始走行）。
@@ -553,7 +575,55 @@ func next_action_time(after: float) -> float:
 	return -1.0
 
 
+## 该梁在 t 时刻**所有**在途工序区间（按 start 升序）。
+##
+## 串行流程通常只有一条；并行 fork/join 时会有两条或更多同时有效。
+## **回放不能只取一条** —— 否则并行绑扎的两条分支只会显示一条进度条
+##（第一片梁的顶板 16.6h、底板 12.9h 同时开工，看起来就像串行）。
+func active_steps(beam_id: String, t: float) -> Array:
+	var out: Array = []
+	for it0 in (step_intervals.get(beam_id, []) as Array):
+		var it := it0 as Dictionary
+		if t < float(it["start"]):
+			break
+		if t < float(it["end"]):
+			out.append(it)
+	return out
+
+
+## 单个区间的进度 0..1（分母用 work_start = 真正开工的时刻，不含排队）。
+func interval_progress(it: Dictionary, t: float) -> float:
+	var s := float(it.get("work_start", it.get("start", 0.0)))
+	var e := float(it.get("end", s))
+	return clampf((t - s) / maxf(e - s, 1e-9), 0.0, 1.0)
+
+
+## 该梁在某一时刻最多有几道工序并行（回放梁行按它预建进度行）。
+## 半开区间 [start, end)：前一步的 end 与后一步的 start 同刻时不算并行
+##（先处理 -1，再处理 +1）。
+func max_active_steps(beam_id: String) -> int:
+	var edges: Array = []
+	for it0 in (step_intervals.get(beam_id, []) as Array):
+		var it := it0 as Dictionary
+		edges.append([float(it["start"]), 1])
+		edges.append([float(it["end"]), -1])
+	edges.sort_custom(func(a, b):
+		var ta := float((a as Array)[0])
+		var tb := float((b as Array)[0])
+		if not is_equal_approx(ta, tb):
+			return ta < tb
+		return int((a as Array)[1]) < int((b as Array)[1]))
+	var n := 0
+	var mx := 0
+	for e0 in edges:
+		n += int((e0 as Array)[1])
+		mx = maxi(mx, n)
+	return maxi(mx, 1)
+
+
 ## 该梁在 t 时刻正在进行的工序区间；没有（未开工/已完工）返回 {}
+##
+## **并行时按 start 最早的先返回**；要完整答案请用 `active_steps()`。
 func current_step(beam_id: String, t: float) -> Dictionary:
 	for it0 in (step_intervals.get(beam_id, []) as Array):
 		var it := it0 as Dictionary
@@ -575,10 +645,7 @@ func step_progress(beam_id: String, t: float) -> float:
 	var cur := current_step(beam_id, t)
 	if cur.is_empty():
 		return 0.0
-	# 分母用 work_start（真正开始作业的时刻），不是 start（含排队的请求时刻）
-	var s := float(cur.get("work_start", cur["start"]))
-	var e := float(cur["end"])
-	return clampf((t - s) / maxf(e - s, 1e-9), 0.0, 1.0)
+	return interval_progress(cur, t)
 
 
 # ---------------------------------------------------------------------------

@@ -708,7 +708,17 @@ func _update_slots() -> void:
 		arr.fill("")
 		_slot_map[sd2.id] = arr
 	var carried := _rc.carried_by()
-	var placed := {}                # 本帧已落格的梁：一片梁只落一份
+	# **本帧是否已被画进某个格位**（只给 `_update_riders` 判"格位优先"用）。
+	# 注意它**不再是"一片梁只能画一份"的闸门**：并行绑扎时顶/底胎架是两个不同
+	# 资源键、两个不同站，同一片梁本来就该各画一份。真正要防的是"同一个站里
+	# 画两遍"（两个资源键映射到同一站）和"同一个容量池被摊到每个站"。
+	var placed_any := {}
+	var fill: Dictionary = {}        # 站 id -> 下一格下标（跨资源键累加，不覆盖）
+	var station_has: Dictionary = {} # 站 id -> {梁号: true}（同一站不重复画）
+	for s4 in _layout.stations:
+		var sd4 := s4 as StationDef
+		fill[sd4.id] = 0
+		station_has[sd4.id] = {}
 	for rk3 in res_stations:
 		var occ := _rc.res_occupants(str(rk3))
 		# 正被别的移动体吊着走的梁，不再画在它"名义上还占着"的格位里（否则同一片梁
@@ -717,14 +727,22 @@ func _update_slots() -> void:
 		for b in occ:
 			if not carried.has(str(b)):
 				shown.append(b)
-		occ = shown
+		# 同一个资源键的占用**每片梁只消费一次**：扁平容量池（`storage` 容量 4
+		# 摊到 4 个台座）要继续"一个台座一格"地顺次分配，不能让每个台座都画同一片梁。
+		var used: Dictionary = {}
 		for s3 in (res_stations[rk3] as Array):
 			var sd3 := s3 as StationDef
 			var arr3: Array = _slot_map.get(sd3.id, [])
-			var n := 0
-			for b in occ:
+			var n := int(fill.get(sd3.id, 0))
+			var has: Dictionary = station_has[sd3.id]
+			for b in shown:
 				var bid := str(b)
-				if placed.has(bid):
+				if used.has(bid):
+					continue
+				if has.has(bid):
+					# 本站已经通过**另一个资源键**画过它（如 form4 + form 映射到同一站）：
+					# 不能覆盖、也不该在别处再画一次。
+					used[bid] = true
 					continue
 				# **引擎说了位置就听引擎的**（trace v5 的 `load_placed`）。账本说这片梁
 				# 占着本站的工位，可引擎说它此刻在**别的**节点上 —— 就不画在这一格。
@@ -739,9 +757,13 @@ func _update_slots() -> void:
 				if n < arr3.size():
 					arr3[n] = bid
 					n += 1
-					placed[bid] = true
+					used[bid] = true
+					has[bid] = true
+					placed_any[bid] = true
+			fill[sd3.id] = n
+			station_has[sd3.id] = has
 			_slot_map[sd3.id] = arr3
-	_update_riders(carried, placed)
+	_update_riders(carried, placed_any)
 
 
 ## 每台移动体此刻"载着"谁 —— MoverLayer 涂色与印梁号读的就是这一份。
@@ -750,7 +772,8 @@ func _update_slots() -> void:
 ## （`carried` 默认回落到车名 = "账本说的就是它"，所以这一条只否决"被别人载着"）；
 ## ③ 这台车不在空驶腿 —— `bind` 是在移动开始时就把车绑给这片梁的，
 ## 空车去取件的路上资源上已经"占着"梁了，不挡住就会画成"车还没到、梁已在车上"；
-## ④ **这片梁本帧没被画进任何格位**（`placed`）—— 一片梁只画一份，格位优先。
+## ④ **这片梁本帧没被画进任何格位**（`placed`）—— 格位优先，车上不再画一份。
+##    （并行分支可以合法地占两个不同工位；这里只判"有没有在任何格位里"。）
 ##
 ## 第 ④ 条不是洁癖：浇筑/初凝/蒸养全程梁就停在台车上，`bind` 把它一直绑着，
 ## 于是它**同时**出现在格位里和台车框上（实测"两个 001"）。而
@@ -783,6 +806,9 @@ func _build_beam_rows() -> void:
 	if _doc == null:
 		_apply_beam_counts([0, 0, 0, 0])
 		return
+	# **算一次就够**：`_max_step_lines()` 会遍历全部梁的区间，
+	# 放进下面的逐梁循环里会变成 O(梁数²) —— 900 片梁直接卡死。
+	var max_lines := _max_step_lines()
 	for b0 in _doc.beams:
 		var b := b0 as Dictionary
 		var id := str(b.get("id", ""))
@@ -802,25 +828,34 @@ func _build_beam_rows() -> void:
 		sub.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 		sub.add_theme_color_override("font_color", UiStyle.MUTED)
 		row.add_child(sub)
-		var line := HBoxContainer.new()
-		line.add_theme_constant_override("separation", 8)
-		var step_lbl := Label.new()
-		step_lbl.text = "—"
-		step_lbl.add_theme_font_size_override("font_size", 13)
-		# 文字紧挨进度条：标签只占它自己的宽度，**进度条吃掉剩下的空间**。
-		# （反过来让标签 EXPAND 会把条推到最右边，中间留一大片空白）
-		step_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-		line.add_child(step_lbl)
-		var bar := ProgressBar.new()
-		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		bar.custom_minimum_size = Vector2(60, 14)
-		bar.max_value = 1.0
-		bar.show_percentage = false
-		line.add_child(bar)
-		row.add_child(line)
+		var lines_box := VBoxContainer.new()
+		lines_box.add_theme_constant_override("separation", 0)
+		var step_lines: Array = []
+		# 并行分支各占一条进度行。条数由 trace 里**单梁最大并行度**决定，
+		# 一次性预建 —— 每帧动态增删控件会让滚动位置和排版抖。
+		for _li in max_lines:
+			var line := HBoxContainer.new()
+			line.add_theme_constant_override("separation", 8)
+			var step_lbl := Label.new()
+			step_lbl.text = "—"
+			step_lbl.add_theme_font_size_override("font_size", 13)
+			# 文字紧挨进度条：标签只占它自己的宽度，**进度条吃掉剩下的空间**。
+			# （反过来让标签 EXPAND 会把条推到最右边，中间留一大片空白）
+			step_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+			line.add_child(step_lbl)
+			var bar := ProgressBar.new()
+			bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			bar.custom_minimum_size = Vector2(60, 14)
+			bar.max_value = 1.0
+			bar.show_percentage = false
+			line.add_child(bar)
+			line.visible = false
+			lines_box.add_child(line)
+			step_lines.append({"line": line, "step": step_lbl, "bar": bar})
+		row.add_child(lines_box)
 		# 先挂在第一桶，紧接着的 `_update_beam_rows()` 会把它搬到该去的面板
 		_active_box.add_child(row)
-		_beam_rows[id] = {"row": row, "step": step_lbl, "bar": bar}
+		_beam_rows[id] = {"row": row, "lines": step_lines}
 		_beam_order.append(id)
 	if _rc != null:
 		_update_beam_rows()
@@ -843,6 +878,31 @@ static func beam_bucket(started: bool, waiting: bool,
 	return BUCKET_PENDING
 
 
+## 单梁最多几条并行进度行。
+##
+## 值由 `TraceDoc` **在解析 trace 时算一次**（`max_parallel`），这里只读。
+## 曾经在这里现算：`_build_beam_rows()` 的逐梁循环里调用它，900 片梁变成
+## 900×900 次区间排序，点进回放直接卡死（2026-12-04 实测）。
+func _max_step_lines() -> int:
+	if _doc == null:
+		return 1
+	return maxi(_doc.max_parallel, 1)
+
+
+## 把本帧要显示的进度行灌进预建控件；多出来的行隐藏。
+func _apply_step_entries(lines: Array, entries: Array) -> void:
+	for i in lines.size():
+		var lr := lines[i] as Dictionary
+		var line := lr["line"] as Control
+		if i >= entries.size():
+			line.visible = false
+			continue
+		line.visible = true
+		var e := entries[i] as Dictionary
+		(lr["step"] as Label).text = str(e.get("text", ""))
+		(lr["bar"] as ProgressBar).value = float(e.get("value", 0.0))
+
+
 func _update_beam_rows() -> void:
 	if _doc == null or _rc == null:
 		return
@@ -851,33 +911,35 @@ func _update_beam_rows() -> void:
 	var keys_pending: Dictionary = {}
 	for id in _beam_order:
 		var r := _beam_rows[id] as Dictionary
-		var iv := _doc.current_step(id, _rc.h)
-		var step_lbl := r["step"] as Label
-		var bar := r["bar"] as ProgressBar
-		# **排队优先于工序进度**：后端 StepRecord.start 记的是"发起请求的时刻"（**含等待**），
-		# 于是等班组的梁，它的 rebar_bind 区间从 0 就开始、与正在绑扎的梁完全重叠 ——
-		# 不先判排队，面板会把 8 片梁全显示成"绑扎 xx%"（实测如此）。
-		# 排队事件自带 step 名，与当前工序对得上才算"卡在这一步上等"。
-		var w: Dictionary = _rc.waiting.get(id, {}) as Dictionary
-		var queued := not w.is_empty() and (iv.is_empty() or str(iv.get("step", "")) == str(w.get("step", "")))
-		if queued:
-			step_lbl.text = "等「%s」" % _doc.res_label(str(w.get("resource", "")))
-			bar.value = 0.0
-		elif iv.is_empty():
+		# **同一片梁的每一条并行分支各占一行**。
+		# 排队按工序分开判：一条在等班组时，另一条仍要显示自己的进度。
+		var active := _doc.active_steps(id, _rc.h)
+		var entries: Array = []
+		for it0 in active:
+			var it := it0 as Dictionary
+			var step := str(it["step"])
+			var dh := bool(it.get("dh", false))
+			var wres := _rc.waiting_resource(id, step, dh)
+			if wres != "":
+				entries.append({"text": "等「%s」" % _doc.res_label(wres), "value": 0.0})
+			else:
+				var p := _doc.interval_progress(it, _rc.h)
+				entries.append({"text": "%s  %.0f%%" % [_step_cn(step, dh), p * 100.0],
+					"value": p})
+		if entries.is_empty():
 			var shipped := _beam_shipped(id)
 			if shipped > 0.0 and _rc.h >= shipped:
-				step_lbl.text = "已装车（%.0f h）" % shipped
+				entries.append({"text": "已装车（%.0f h）" % shipped, "value": 1.0})
 			elif _beam_produced(id) > 0.0 and _rc.h >= _beam_produced(id):
-				step_lbl.text = "在存梁区等架梁"
+				entries.append({"text": "在存梁区等架梁", "value": 1.0})
+			elif _rc.waiting_any(id):
+				# 旧 trace 可能只有 wait 事件、没有 step_start（夹具里就有这种）。
+				var any_res := _rc.waiting_any_resource(id)
+				entries.append({"text": "等「%s」" % _doc.res_label(any_res), "value": 0.0})
 			else:
-				step_lbl.text = "—"
-			bar.value = 1.0
-		else:
-			step_lbl.text = "%s  %.0f%%" % [
-				_step_cn(str(iv["step"]), bool(iv.get("dh", false))),
-				_doc.step_progress(id, _rc.h) * 100.0]
-			bar.value = _doc.step_progress(id, _rc.h)
-		var bucket := beam_bucket(_beam_started(id), not w.is_empty(),
+				entries.append({"text": "—", "value": 1.0})
+		_apply_step_entries(r["lines"] as Array, entries)
+		var bucket := beam_bucket(_beam_started(id), _rc.waiting_any(id),
 			_beam_produced(id), _beam_shipped(id), _rc.h)
 		(buckets[bucket] as Array).append(id)
 		if bucket == BUCKET_ACTIVE:
@@ -1510,7 +1572,8 @@ class StationLayer:
 			draw_rect(Rect2(x, _band_y, w, 24.0), Color(0.42, 0.46, 0.54), false, 1.0, true)
 			draw_string(font, Vector2(x + 5.0, _band_y + 16.0), label,
 				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.78, 0.81, 0.88))
-			var occ := _rc.res_occupants(key)
+			# **按占用槽位画，不按去重名单**：同一片梁并行占两个班组时要亮两格。
+			var occ := _rc.res_occupant_slots(key)
 			for i in cap:
 				var cell := Rect2(x + 62.0 + 26.0 * i + 1.0, _band_y + 3.0, 24.0, 18.0)
 				draw_rect(cell, Color(0.14, 0.15, 0.19), true)

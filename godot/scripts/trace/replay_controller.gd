@@ -23,10 +23,16 @@ var beams: Dictionary = {}
 ## 移动体位置缓存（按 (mover, t) 惰性算，_apply_until 时整体失效）
 var _pos_cache: Dictionary = {}
 
-## 正在排队的梁：beam -> 资源键（wait_queued 记入、wait_served 消掉）。
+## 正在排队的梁：`"beam|step|dh"` -> {beam, step, dh, resources:{res:true}}。
 ## 面板要用它显示"在等什么" —— 否则"等台座"这段（实测可长达 87h）会显示成空白，
 ## 看起来就像"梁又悬空了"。
+##
+## **按工序分开记**，不能只按梁：并行绑扎时一条分支在干活、另一条在等班组，
+## 只按梁记会让"等"盖掉"正在干"，看起来又成了串行。
+## 一个工序可能先后等多个资源，所以 resources 是集合；最后一条服务完才收口。
 var waiting: Dictionary = {}
+## beam -> 当前有几道工序在等（`waiting_any()` 的 O(1) 索引）。
+var _wait_count: Dictionary = {}
 
 var _i := 0
 
@@ -45,6 +51,7 @@ func _reset() -> void:
 	_i = 0
 	beams.clear()
 	waiting.clear()
+	_wait_count.clear()
 	_pos_cache.clear()
 	_hold.clear()
 
@@ -98,10 +105,34 @@ func _apply(e: Dictionary) -> void:
 		"beam_shipped":
 			_beam(str(e.get("beam", "")))["shipped"] = float(e.get("t", 0.0))
 		"wait_queued":
-			waiting[str(e.get("beam", ""))] = {
-				"resource": str(e.get("resource", "")), "step": str(e.get("step", ""))}
+			var wb := str(e.get("beam", ""))
+			var ws := str(e.get("step", ""))
+			var wd := bool(e.get("dh", false))
+			var wkey := _wait_key(wb, ws, wd)
+			var went: Dictionary = waiting.get(wkey, {})
+			if went.is_empty():
+				went = {"beam": wb, "step": ws, "dh": wd, "resources": {}}
+				waiting[wkey] = went
+				_wait_count[wb] = int(_wait_count.get(wb, 0)) + 1
+			(went["resources"] as Dictionary)[str(e.get("resource", ""))] = true
 		"wait_served":
-			waiting.erase(str(e.get("beam", "")))
+			var sb := str(e.get("beam", ""))
+			var sres := str(e.get("resource", ""))
+			var skey := _wait_key(sb, str(e.get("step", "")), bool(e.get("dh", false)))
+			var sent = waiting.get(skey)
+			if sent != null:
+				var sres_map := (sent as Dictionary)["resources"] as Dictionary
+				if sres == "":
+					sres_map.clear()   # 旧 trace 的 wait_served 可能不带 resource
+				else:
+					sres_map.erase(sres)
+				if sres_map.is_empty():
+					waiting.erase(skey)
+					var n := int(_wait_count.get(sb, 0)) - 1
+					if n > 0:
+						_wait_count[sb] = n
+					else:
+						_wait_count.erase(sb)
 		_:
 			pass
 
@@ -113,6 +144,40 @@ func _beam(id: String) -> Dictionary:
 			"produced": -1.0, "shipped": -1.0,
 		}
 	return beams[id] as Dictionary
+
+
+static func _wait_key(beam: String, step: String, dh: bool) -> String:
+	return "%s|%s|%d" % [beam, step, int(dh)]
+
+
+## 该梁该工序此刻在等什么；没在等返回 {}。
+func waiting_for(beam: String, step: String, dh: bool = false) -> Dictionary:
+	return waiting.get(_wait_key(beam, step, dh), {}) as Dictionary
+
+
+## 该梁该工序此刻在等的**第一个**资源键；没在等返回 ""。
+func waiting_resource(beam: String, step: String, dh: bool = false) -> String:
+	var e := waiting_for(beam, step, dh)
+	var rs := e.get("resources", {}) as Dictionary
+	for k in rs:
+		return str(k)
+	return ""
+
+
+## 该梁此刻是否在等任何资源（与具体工序无关的粗查询）。
+func waiting_any(beam: String) -> bool:
+	return int(_wait_count.get(beam, 0)) > 0
+
+
+## 该梁此刻在等的任意一个资源键（旧 trace 只有 wait 事件、没有 step 时兜底用）。
+func waiting_any_resource(beam: String) -> String:
+	for k in waiting:
+		var e := waiting[k] as Dictionary
+		if str(e.get("beam", "")) != beam:
+			continue
+		for rk in (e.get("resources", {}) as Dictionary):
+			return str(rk)
+	return ""
 
 
 func _on_acquire(res: String, beam: String) -> void:
@@ -171,11 +236,25 @@ func current_step(beam: String, t: float) -> Dictionary:
 	return doc.current_step(beam, t)
 
 
-## 该资源在时刻 t 被哪些梁占用
+## 该资源在时刻 t 被哪些梁占用（**按梁去重**：谁占着）。
 func res_occupants(res: String) -> Array:
 	var out: Array = []
 	for b in (_hold.get(res, {}) as Dictionary):
 		out.append(str(b))
+	return out
+
+
+## 该资源的**占用槽位**：同一片梁持有两次就出现两次。
+##
+## `res_occupants()` 答"谁占着"（去重）；占用格要画**几格**必须用这个 ——
+## 并行绑扎的两条分支各自 acquire 一次 `crew_rebar`，cap=2 时两格都该亮，
+## 按去重名单画只会亮一格，看起来像"2 个班组只用了 1 个"。
+func res_occupant_slots(res: String) -> Array:
+	var out: Array = []
+	var m: Dictionary = _hold.get(res, {})
+	for b in m:
+		for _slot in int(m[b]):
+			out.append(str(b))
 	return out
 
 
