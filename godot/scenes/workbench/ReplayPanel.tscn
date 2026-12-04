@@ -37,73 +37,175 @@ tooltip_text = "把本项目里跑过的每一次摆在一起看（跨方案）"
 [node name="Sep" type="HSeparator" parent="Root" unique_id=1763997571]
 layout_mode = 2
 
-[node name="BeamHead" type="Label" parent="Root" unique_id=1229985216]
+[node name="SplitMain" type="VSplitContainer" parent="Root" unique_id=2010000013]
 unique_name_in_owner = true
 layout_mode = 2
-text = "梁 / 当前工序"
+size_flags_vertical = 3
 
-[node name="BeamGroupRow" type="HBoxContainer" parent="Root" unique_id=1842000011]
+[node name="BeamSection" type="VBoxContainer" parent="Root/SplitMain" unique_id=2010000014]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="BeamToggle" type="Button" parent="Root/SplitMain/BeamSection" unique_id=2010000015]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+button_pressed = true
+alignment = 0
+text = "▾  梁 · 在产 0 / 待产 0"
+
+[node name="BeamBody" type="VBoxContainer" parent="Root/SplitMain/BeamSection" unique_id=2010000016]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 2
+
+[node name="BeamGroupRow" type="HBoxContainer" parent="Root/SplitMain/BeamSection/BeamBody" unique_id=1842000011]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="BeamGroupLabel" type="Label" parent="Root/BeamGroupRow" unique_id=1842000012]
+[node name="BeamGroupLabel" type="Label" parent="Root/SplitMain/BeamSection/BeamBody/BeamGroupRow" unique_id=1842000012]
 layout_mode = 2
 text = "梁色按"
 
-[node name="BeamGroup" type="OptionButton" parent="Root/BeamGroupRow" unique_id=1842000013]
+[node name="BeamGroup" type="OptionButton" parent="Root/SplitMain/BeamSection/BeamBody/BeamGroupRow" unique_id=1842000013]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 tooltip_text = "按梁型 / 产线 / 工区给梁上色（多梁型 trace 才有产线与工区）"
 
-[node name="BeamScroll" type="ScrollContainer" parent="Root" unique_id=583833757]
+[node name="BeamScroll" type="ScrollContainer" parent="Root/SplitMain/BeamSection/BeamBody" unique_id=583833757]
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
 
-[node name="BeamBox" type="VBoxContainer" parent="Root/BeamScroll" unique_id=1731235314]
+[node name="BeamSections" type="VBoxContainer" parent="Root/SplitMain/BeamSection/BeamBody/BeamScroll" unique_id=1731235314]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="ActiveHead" type="Label" parent="Root/SplitMain/BeamSection/BeamBody/BeamScroll/BeamSections" unique_id=2010000001]
+unique_name_in_owner = true
+layout_mode = 2
+text = "在产 0"
+
+[node name="ActiveBox" type="VBoxContainer" parent="Root/SplitMain/BeamSection/BeamBody/BeamScroll/BeamSections" unique_id=2010000002]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 2
 
-[node name="Sep2" type="HSeparator" parent="Root" unique_id=1402998156]
+[node name="PendingHead" type="Label" parent="Root/SplitMain/BeamSection/BeamBody/BeamScroll/BeamSections" unique_id=2010000003]
+unique_name_in_owner = true
 layout_mode = 2
+text = "待产 0"
 
-[node name="MonitorHead" type="HBoxContainer" parent="Root" unique_id=1219980643]
+[node name="PendingBox" type="VBoxContainer" parent="Root/SplitMain/BeamSection/BeamBody/BeamScroll/BeamSections" unique_id=2010000004]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="SplitLower" type="VSplitContainer" parent="Root/SplitMain" unique_id=2010000017]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+dragger_visibility = 1
+
+[node name="StorageSection" type="VBoxContainer" parent="Root/SplitMain/SplitLower" unique_id=2010000018]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="StorageToggle" type="Button" parent="Root/SplitMain/SplitLower/StorageSection" unique_id=2010000019]
+unique_name_in_owner = true
+layout_mode = 2
+toggle_mode = true
+alignment = 0
+text = "▸  存梁 0 · 已装车 0"
+
+[node name="StorageBody" type="VBoxContainer" parent="Root/SplitMain/SplitLower/StorageSection" unique_id=2010000020]
+unique_name_in_owner = true
+visible = false
+custom_minimum_size = Vector2(0, 48)
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 2
+
+[node name="StorageScroll" type="ScrollContainer" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody" unique_id=2010000006]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="StorageSections" type="VBoxContainer" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody/StorageScroll" unique_id=2010000007]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="StorageEmpty" type="Label" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody/StorageScroll/StorageSections" unique_id=2010000008]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+text = "还没有梁进入存梁区。"
+
+[node name="StorageBox" type="VBoxContainer" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody/StorageScroll/StorageSections" unique_id=2010000009]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="ShippedHead" type="Label" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody/StorageScroll/StorageSections" unique_id=2010000010]
+unique_name_in_owner = true
+layout_mode = 2
+text = "已装车 0"
+
+[node name="ShippedBox" type="VBoxContainer" parent="Root/SplitMain/SplitLower/StorageSection/StorageBody/StorageScroll/StorageSections" unique_id=2010000011]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="MonitorSection" type="VBoxContainer" parent="Root/SplitMain/SplitLower" unique_id=2010000021]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 6
+
+[node name="MonitorHead" type="HBoxContainer" parent="Root/SplitMain/SplitLower/MonitorSection" unique_id=1219980643]
 layout_mode = 2
 theme_override_constants/separation = 6
 
-[node name="MonitorTitle" type="Label" parent="Root/MonitorHead" unique_id=1988377211]
+[node name="MonitorTitle" type="Label" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorHead" unique_id=1988377211]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 text = "监视器"
 
-[node name="AddMonitorBtn" type="Button" parent="Root/MonitorHead" unique_id=1750164290]
+[node name="AddMonitorBtn" type="Button" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorHead" unique_id=1750164290]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "把选中的指标加成一卡片，跟着回放时钟实时刷新"
 text = "＋ 添加"
 
-[node name="MonitorPick" type="OptionButton" parent="Root" unique_id=1603472905]
+[node name="MonitorPick" type="OptionButton" parent="Root/SplitMain/SplitLower/MonitorSection" unique_id=1603472905]
 unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "选一条要盯的指标（资源多的时候下拉里会比较长）"
 
-[node name="MonitorScroll" type="ScrollContainer" parent="Root" unique_id=2034288117]
+[node name="MonitorScroll" type="ScrollContainer" parent="Root/SplitMain/SplitLower/MonitorSection" unique_id=2034288117]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
 
-[node name="MonitorBox" type="VBoxContainer" parent="Root/MonitorScroll" unique_id=1109274364]
+[node name="MonitorBox" type="VBoxContainer" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorScroll" unique_id=1109274364]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
 theme_override_constants/separation = 6
 
-[node name="MonitorEmpty" type="Label" parent="Root/MonitorScroll/MonitorBox" unique_id=1932544701]
+[node name="MonitorEmpty" type="Label" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorScroll/MonitorBox" unique_id=1932544701]
 unique_name_in_owner = true
 layout_mode = 2
 autowrap_mode = 3

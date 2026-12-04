@@ -22,6 +22,15 @@ extends PanelContainer
 
 
 const SPEEDS := [0.5, 1.0, 2.0, 4.0, 8.0, 20.0, 60.0, 300.0, 1200.0]
+## 梁行属于哪个桶（= 面板里的哪一段）。顺序就是界面上的从上到下。
+const BUCKET_ACTIVE := 0
+const BUCKET_PENDING := 1
+const BUCKET_STORAGE := 2
+const BUCKET_SHIPPED := 3
+## 默认高度分配：梁面板吃掉下方（存梁 + 监视器）之外的全部 —— 下方留 40%。
+const BEAM_DEFAULT_RATIO := 0.6
+## 存梁展开时占下方区域的比例。
+const STORAGE_DEFAULT_RATIO := 0.34
 const BEAM_COLORS := [
 	Color(0.36, 0.65, 0.98), Color(0.98, 0.62, 0.35), Color(0.55, 0.85, 0.45),
 	Color(0.92, 0.45, 0.62), Color(0.72, 0.55, 0.95), Color(0.40, 0.85, 0.85),
@@ -66,7 +75,21 @@ var _playing := false
 var _speed := 1.0
 var _slow_moves := true
 var _beam_rows: Dictionary = {}
+## 建行时的梁号原序。分桶排序靠它做**稳定**的同组次序，
+## 不依赖字典/容器的当前顺序（搬行会把那个顺序改掉）。
+var _beam_order: PackedStringArray = PackedStringArray()
 var _beam_colors: Dictionary = {}
+## 四个桶的数量。折叠头上要一直显示（收起也知道"有几片"），所以在标题刷新时读它。
+var _beam_counts: Array = [0, 0, 0, 0]
+## 折叠头里的"按什么着色"。由 `_update_beam_head()` 算好，`_refresh_beam_heads()` 拼文字。
+var _beam_group_label := "梁型"
+## 用户是否亲手拖过这条分隔条。没拖过时，尺寸一变就按默认比例重摆 ——
+## 否则布局早期那一帧（容器还没分到最终高度）会把默认位置永久锁成几十像素。
+var _beam_dragged := false
+var _storage_dragged := false
+## 两个折叠面板展开时上次的分隔条位置（收起时压到 0，展开时还原）。
+var _beam_open_offset := 0
+var _storage_open_offset := 0
 ## 梁色按什么分组：0=梁型 1=产线 2=工区（v6 trace 才有 line/zone）。
 ## 老 trace 没有 lines/type_registry 时退回"按梁号"，保持原来的观感。
 var _beam_group_mode := 0
@@ -80,7 +103,6 @@ var _speed_opt: OptionButton
 # ── 以下来自 `ReplayPanel.tscn`（几何、层级、文案在那边，编辑器里可拖）。
 # **配色与字号仍在这里给** —— `UiStyle` 的承诺是"一处定义、处处引用"，抄进 .tscn 就作废了。
 @onready var _status: Label = %StatusLabel
-@onready var _beam_box: VBoxContainer = %BeamBox
 @onready var _picker: OptionButton = %Picker
 @onready var _empty: Label = %EmptyLabel
 @onready var _monitor_box: VBoxContainer = %MonitorBox
@@ -89,6 +111,25 @@ var _speed_opt: OptionButton
 @onready var _monitor_pick: OptionButton = %MonitorPick
 @onready var _monitor_add: Button = %AddMonitorBtn
 @onready var _beam_group: OptionButton = %BeamGroup
+## 梁行分两个面板（2026-12-04）：
+##   · 面板一 = 在产 / 待产（还没产出的都在这里，在产永远排最前）
+##   · 面板二 = 存梁 / 已装车（这块会随时间无限堆积，必须与在产隔开）
+@onready var _active_box: VBoxContainer = %ActiveBox
+@onready var _pending_box: VBoxContainer = %PendingBox
+@onready var _storage_box: VBoxContainer = %StorageBox
+@onready var _shipped_box: VBoxContainer = %ShippedBox
+@onready var _active_head: Label = %ActiveHead
+@onready var _pending_head: Label = %PendingHead
+@onready var _shipped_head: Label = %ShippedHead
+@onready var _storage_empty: Label = %StorageEmpty
+## 折叠头 + 正文：头是 Button（`▾/▸ + 摘要`，与左栏同一手），正文收起时整块隐藏。
+@onready var _beam_toggle: Button = %BeamToggle
+@onready var _beam_body: VBoxContainer = %BeamBody
+@onready var _storage_toggle: Button = %StorageToggle
+@onready var _storage_body: VBoxContainer = %StorageBody
+## 三块区域的垂直分隔（上：梁；下：存梁 / 监视器）。**拖分隔条调高**。
+@onready var _split_main: VSplitContainer = %SplitMain
+@onready var _split_lower: VSplitContainer = %SplitLower
 var _trace_paths: PackedStringArray = PackedStringArray()
 ## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
 signal restore_layout_requested(run_dir: String)
@@ -128,9 +169,22 @@ func _bind_ui() -> void:
 	_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 	_status.add_theme_color_override("font_color", UiStyle.MUTED)
 	_status.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	# 分区标题用 `ACCENT`，跟正文灰拉开 —— 它是导航用的
-	for head in [%BeamHead, %MonitorTitle]:
-		(head as Label).add_theme_color_override("font_color", UiStyle.ACCENT)
+	# 折叠头是 Button（`▾/▸ + 摘要`，与左栏/制梁计划同一手）。
+	# 四态颜色都覆盖，否则按下/悬停时会被主题的默认色盖掉。
+	for btn in [%BeamToggle, %StorageToggle]:
+		var b := btn as Button
+		for c in ["font_color", "font_hover_color", "font_pressed_color",
+				"font_hover_pressed_color", "font_focus_color"]:
+			b.add_theme_color_override(c, UiStyle.ACCENT)
+		b.add_theme_font_size_override("font_size", UiStyle.FONT_HEAD)
+	_beam_toggle.toggled.connect(_on_beam_toggled)
+	_storage_toggle.toggled.connect(_on_storage_toggled)
+	# 监视器标题仍是 Label
+	%MonitorTitle.add_theme_color_override("font_color", UiStyle.ACCENT)
+	# 面板内的分段标题（在产/待产/已装车）是**次级**信息，用正文灰 + 小字号
+	for sub in [%ActiveHead, %PendingHead, %ShippedHead, %StorageEmpty]:
+		(sub as Label).add_theme_color_override("font_color", UiStyle.MUTED)
+		(sub as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 	_monitor_empty.add_theme_color_override("font_color", UiStyle.MUTED)
 	_monitor_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 
@@ -155,6 +209,7 @@ func _bind_ui() -> void:
 	# 删掉一张卡之后想加回同一项，重选同一个下标不会再发信号，那时得按按钮。
 	_monitor_pick.item_selected.connect(func(_i: int) -> void: _on_add_monitor())
 	_apply_monitor_empty_state()
+	_refresh_beam_heads()
 
 
 ## 接上底部时间轴 —— **工作台在 `_bind_ui()` 里调一次**。
@@ -202,6 +257,12 @@ func _ready() -> void:
 	# **`visible = false` 停不了 `_process`** —— 不显式关的话，
 	# 模式一里这块面板还会继续推进仿真（`PLAN_ui.md` §7 第 5 条）。
 	set_process(false)
+	# 默认分隔位置随真实尺寸同步（用户拖过之后就停手，见 `_sync_split_defaults`）。
+	_split_main.resized.connect(_sync_split_defaults)
+	_split_lower.resized.connect(_sync_split_defaults)
+	_split_main.dragged.connect(_on_beam_dragged)
+	_split_lower.dragged.connect(_on_storage_dragged)
+	_sync_split_defaults.call_deferred()
 
 
 ## 装上一份 trace（模式三进入时调）。
@@ -227,6 +288,8 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 		_apply_monitor_empty_state()
 		_rebuild_monitor_options()
 		_build_monitor_cards()
+		# 梁行同理：不清的话上一份 trace 的梁会留在面板里，看着像"这份 trace 有梁"
+		_build_beam_rows()
 		_show_empty("还没有可以回放的 trace。
 先在「工艺配置」里跑一次试运行 —— 跑完就有了。")
 		return
@@ -269,6 +332,7 @@ func set_active(on: bool) -> void:
 		timeline.visible = on
 	if on:
 		_refresh()
+		_sync_split_defaults.call_deferred()
 
 
 ## 只在"从没适配过"时用一次。**切模式不许再调它** —— 那会把视角重置掉。
@@ -711,10 +775,13 @@ func _update_riders(carried: Dictionary, placed: Dictionary) -> void:
 
 
 func _build_beam_rows() -> void:
-	for c in _beam_box.get_children():
-		c.queue_free()
+	for box in [_active_box, _pending_box, _storage_box, _shipped_box]:
+		for c in (box as VBoxContainer).get_children():
+			c.queue_free()
 	_beam_rows.clear()
+	_beam_order = PackedStringArray()
 	if _doc == null:
+		_apply_beam_counts([0, 0, 0, 0])
 		return
 	for b0 in _doc.beams:
 		var b := b0 as Dictionary
@@ -751,14 +818,38 @@ func _build_beam_rows() -> void:
 		bar.show_percentage = false
 		line.add_child(bar)
 		row.add_child(line)
-		_beam_box.add_child(row)
-		_beam_rows[id] = {"step": step_lbl, "bar": bar}
+		# 先挂在第一桶，紧接着的 `_update_beam_rows()` 会把它搬到该去的面板
+		_active_box.add_child(row)
+		_beam_rows[id] = {"row": row, "step": step_lbl, "bar": bar}
+		_beam_order.append(id)
+	if _rc != null:
+		_update_beam_rows()
+	else:
+		_apply_beam_counts([0, 0, 0, 0])
+
+
+## 梁此刻属于哪个面板桶。纯函数，headless 测试直接调。
+##
+## 边界与回放账本同一口径：**恰好到达那一刻就算进入**
+##（`t == produced` → 存梁，`t == shipped` → 已装车）。
+static func beam_bucket(started: bool, waiting: bool,
+		produced_t: float, shipped_t: float, t: float) -> int:
+	if shipped_t >= 0.0 and t >= shipped_t:
+		return BUCKET_SHIPPED
+	if produced_t >= 0.0 and t >= produced_t:
+		return BUCKET_STORAGE
+	if started or waiting:
+		return BUCKET_ACTIVE
+	return BUCKET_PENDING
 
 
 func _update_beam_rows() -> void:
 	if _doc == null or _rc == null:
 		return
-	for id in _beam_rows:
+	var buckets: Array = [[], [], [], []]
+	var keys_active: Dictionary = {}
+	var keys_pending: Dictionary = {}
+	for id in _beam_order:
 		var r := _beam_rows[id] as Dictionary
 		var iv := _doc.current_step(id, _rc.h)
 		var step_lbl := r["step"] as Label
@@ -786,6 +877,98 @@ func _update_beam_rows() -> void:
 				_step_cn(str(iv["step"]), bool(iv.get("dh", false))),
 				_doc.step_progress(id, _rc.h) * 100.0]
 			bar.value = _doc.step_progress(id, _rc.h)
+		var bucket := beam_bucket(_beam_started(id), not w.is_empty(),
+			_beam_produced(id), _beam_shipped(id), _rc.h)
+		(buckets[bucket] as Array).append(id)
+		if bucket == BUCKET_ACTIVE:
+			keys_active[id] = _production_start(id)
+		elif bucket == BUCKET_PENDING:
+			keys_pending[id] = _production_start(id)
+	# 在产 / 待产都按**这片梁的生产开始时刻**排（不按梁型、也不按当前工序）：
+	# 当前工序的开始时刻每换一道工序就变，列表会上下游走；整场不变才读得顺。
+	_sort_by_key(buckets[BUCKET_ACTIVE] as Array, keys_active)
+	_sort_by_key(buckets[BUCKET_PENDING] as Array, keys_pending)
+	_apply_beam_sections(buckets)
+	var counts: Array = []
+	for lst in buckets:
+		counts.append((lst as Array).size())
+	_apply_beam_counts(counts)
+
+
+## 已开工 = `step_intervals` 里至少有一段已经开始。
+## 用**预建区间表**而不是增量账本：后者在"上一步刚结束、下一步还没开始"的空档里
+## 会失去 step，把仍在产的梁误判成待产。
+func _beam_started(id: String) -> bool:
+	if _doc == null or _rc == null:
+		return false
+	for it0 in (_doc.step_intervals.get(id, []) as Array):
+		if float((it0 as Dictionary)["start"]) <= _rc.h:
+			return true
+	return false
+
+
+## 这片梁**生产开始**的时刻：首个工序的 `work_start`（排队之后真正开工那一刻）。
+##
+## 排序键用它，不用"当前工序的开始时刻" —— 后者每换一道工序就变，行会上下游走；
+## 生产开始时刻整场不变，列表读起来就是投产顺序。区间表是预建的，待产梁也查得到
+## 预计开工时刻；trace 里没有工序的排最后。
+func _production_start(id: String) -> float:
+	var lst: Array = _doc.step_intervals.get(id, [])
+	if lst.is_empty():
+		return INF
+	var first := lst[0] as Dictionary
+	return float(first.get("work_start", first.get("start", INF)))
+
+
+## 按给定排序键升序，同值按梁号原序 —— 原序用显式下标兜底，
+## **不依赖 `sort_custom` 的稳定性**（Godot 不保证稳定排序）。
+func _sort_by_key(ids: Array, keys: Dictionary) -> void:
+	if ids.size() < 2:
+		return
+	var idx := {}
+	for i in _beam_order.size():
+		idx[_beam_order[i]] = i
+	ids.sort_custom(func(a, b):
+		var sa := float(keys.get(str(a), INF))
+		var sb := float(keys.get(str(b), INF))
+		if sa != sb:
+			return sa < sb
+		return int(idx[str(a)]) < int(idx[str(b)]))
+
+
+## 把每片梁的行搬进它该在的面板，并按顺序放好。
+## **只在该动的时候动** —— 播放中每帧都会调，无谓的 `move_child` 会让滚动位置跳。
+func _apply_beam_sections(buckets: Array) -> void:
+	var boxes: Array = [_active_box, _pending_box, _storage_box, _shipped_box]
+	for bi in boxes.size():
+		var box := boxes[bi] as VBoxContainer
+		var ids: Array = buckets[bi]
+		for i in ids.size():
+			var row := ((_beam_rows[str(ids[i])] as Dictionary)["row"]) as Control
+			if row.get_parent() != box:
+				row.reparent(box, false)
+			if row.get_index() != i:
+				box.move_child(row, i)
+
+
+## 标题上的数量 + 存梁区的空态。
+## **只有 `_doc != null` 时才提示"还没有梁进入存梁区"** —— 没有 trace 时
+## 顶部横幅已经在说"先跑一次试运行"，两处各说一句只会互相打架。
+func _apply_beam_counts(n: Array) -> void:
+	_beam_counts = [int(n[BUCKET_ACTIVE]), int(n[BUCKET_PENDING]),
+		int(n[BUCKET_STORAGE]), int(n[BUCKET_SHIPPED])]
+	var a := int(_beam_counts[BUCKET_ACTIVE])
+	var p := int(_beam_counts[BUCKET_PENDING])
+	var st := int(_beam_counts[BUCKET_STORAGE])
+	var sh := int(_beam_counts[BUCKET_SHIPPED])
+	_active_head.text = "在产 %d" % a
+	_active_head.visible = a > 0
+	_pending_head.text = "待产 %d" % p
+	_pending_head.visible = p > 0
+	_shipped_head.text = "已装车 %d" % sh
+	_shipped_head.visible = sh > 0
+	_storage_empty.visible = _doc != null and st == 0 and sh == 0
+	_refresh_beam_heads()
 
 
 # ---------------------------------------------------------------------------
@@ -1102,15 +1285,93 @@ func _on_beam_group_changed(i: int) -> void:
 
 func _update_beam_head() -> void:
 	var labels := ["梁型", "产线", "工区"]
-	var label: String = str(labels[clampi(_beam_group_mode, 0, labels.size() - 1)])
+	_beam_group_label = str(labels[clampi(_beam_group_mode, 0, labels.size() - 1)])
 	if _doc != null:
 		if _beam_group_mode == 0 and _doc.type_registry.is_empty():
-			label = "梁号"
+			_beam_group_label = "梁号"
 		elif _beam_group_mode == 1 and _doc.lines.is_empty():
-			label = "梁号"
+			_beam_group_label = "梁号"
 		elif _beam_group_mode == 2 and _doc.zones.is_empty():
-			label = "梁号"
-	%BeamHead.text = "梁 / 当前工序（按%s着色）" % label
+			_beam_group_label = "梁号"
+	_refresh_beam_heads()
+
+
+## 两个折叠头的文字：`▾/▸ + 摘要`。
+## **数量折叠时也更新** —— 收起只知道"存梁里已经有多少片"才有意义。
+func _refresh_beam_heads() -> void:
+	if _beam_toggle == null:
+		return
+	var arrow := "▾  " if _beam_toggle.button_pressed else "▸  "
+	_beam_toggle.text = "%s梁 · 在产 %d / 待产 %d（按%s着色）" % [
+		arrow, int(_beam_counts[BUCKET_ACTIVE]), int(_beam_counts[BUCKET_PENDING]),
+		_beam_group_label]
+	var s_arrow := "▾  " if _storage_toggle.button_pressed else "▸  "
+	_storage_toggle.text = "%s存梁 %d · 已装车 %d" % [
+		s_arrow, int(_beam_counts[BUCKET_STORAGE]), int(_beam_counts[BUCKET_SHIPPED])]
+
+
+## 梁面板折叠：正文整块隐藏，分隔条压到标题高度（展开时还原上次位置）。
+## **折叠时把拖拽条也藏起来** —— 否则能拖出一块没有内容的空白。
+func _on_beam_toggled(on: bool) -> void:
+	_beam_body.visible = on
+	_split_main.dragger_visibility = SplitContainer.DRAGGER_VISIBLE if on \
+		else SplitContainer.DRAGGER_HIDDEN
+	if on:
+		_split_main.split_offset = _beam_open_offset
+	else:
+		# 布局早期 offset 可能是 0，别拿它覆盖真正的展开位置
+		if _split_main.split_offset > 0:
+			_beam_open_offset = _split_main.split_offset
+		_split_main.split_offset = 0
+	_refresh_beam_heads()
+
+
+## 存梁面板折叠（**默认就是折叠的**，见 .tscn）。
+func _on_storage_toggled(on: bool) -> void:
+	_storage_body.visible = on
+	_split_lower.dragger_visibility = SplitContainer.DRAGGER_VISIBLE if on \
+		else SplitContainer.DRAGGER_HIDDEN
+	if on:
+		_split_lower.split_offset = _storage_open_offset
+	else:
+		if _split_lower.split_offset > 0:
+			_storage_open_offset = _split_lower.split_offset
+		_split_lower.split_offset = 0
+	_refresh_beam_heads()
+
+
+## 用户亲手拖过 → 记住位置，之后不再按默认比例自动改（免得缩放窗口冲掉）。
+func _on_beam_dragged(offset: int) -> void:
+	if _beam_toggle.button_pressed:
+		_beam_dragged = true
+		_beam_open_offset = offset
+
+
+func _on_storage_dragged(offset: int) -> void:
+	if _storage_toggle.button_pressed:
+		_storage_dragged = true
+		_storage_open_offset = offset
+
+
+## 按当前**真实尺寸**摆默认比例。
+##
+## **每次尺寸变化都跑**，不能只做一次：容器在早期会先给一个很小的中间尺寸
+##（实测 700px 的面板，初始化那一刻只分到 ~190px），一次定终身的话
+## 默认位置会被永久锁成几十像素（用户看到的就是"在产面板高度那么低"）。
+## 用户亲手拖过的那条分隔条不再自动改。
+func _sync_split_defaults() -> void:
+	if _split_main.size.y < 20.0:
+		return
+	_beam_body.visible = _beam_toggle.button_pressed
+	_storage_body.visible = _storage_toggle.button_pressed
+	if not _beam_dragged:
+		# 下方留 40%，**其余全给在产面板**
+		_beam_open_offset = int(roundf(_split_main.size.y * BEAM_DEFAULT_RATIO))
+		_split_main.split_offset = _beam_open_offset if _beam_toggle.button_pressed else 0
+	if not _storage_dragged:
+		_storage_open_offset = int(roundf(_split_lower.size.y * STORAGE_DEFAULT_RATIO))
+		_split_lower.split_offset = _storage_open_offset if _storage_toggle.button_pressed else 0
+	_refresh_beam_heads()
 
 
 func _push_status(msg: String) -> void:
