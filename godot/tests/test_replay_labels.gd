@@ -11,7 +11,7 @@ var _fails: PackedStringArray = []
 func _initialize() -> void:
 	_test_same_row_far_apart()
 	_test_overlap_lifts_one_line()
-	_test_mover_tag()
+	_test_mover_tags()
 	if _fails.is_empty():
 		printerr("REPLAY LABELS OK")
 		quit(0)
@@ -46,12 +46,40 @@ func _test_overlap_lifts_one_line() -> void:
 		"真正重叠的名字才上移一行（实际 y=%.1f）" % (ps[1] as Vector2).y)
 
 
-func _test_mover_tag() -> void:
-	_eq(ReplayPanel.mover_tag("pallet4"), "4#", "pallet4 的号牌")
-	_eq(ReplayPanel.mover_tag("pallet14"), "14#", "pallet14 的号牌")
-	_eq(ReplayPanel.mover_tag("p01a"), "01A#", "p01a 的号牌")
-	_eq(ReplayPanel.mover_tag("gantry"), "", "龙门吊没有编号牌")
-	_eq(ReplayPanel.mover_tag("pallet"), "", "没有尾部数字的 id 不生成号牌")
+func _test_mover_tags() -> void:
+	_eq(ReplayPanel.spec_code(30.0, "box"), "30箱", "30m 箱梁规格代码")
+	_eq(ReplayPanel.spec_code(25.0, "t"), "25T", "25m T 梁规格代码")
+	_eq(ReplayPanel.spec_code(30.0, "double_t"), "30双T", "双 T 规格代码")
+
+	var l := YardLayout.new()
+	l.stations.append(_pallet("pallet4", 30.0, "box"))
+	l.stations.append(_pallet("pallet5", 30.0, "box"))
+	l.stations.append(_pallet("pallet2", 30.0, "t"))
+	# 没有数字后缀的 id 也要有号：按池内顺序。
+	l.stations.append(_pallet("pallet", 40.0, "t"))
+	var tags := ReplayPanel.build_mover_tags(l)
+	_eq(str(tags.get("pallet4", "")), "30箱·1#", "30箱池第 1 台")
+	_eq(str(tags.get("pallet5", "")), "30箱·2#", "30箱池第 2 台")
+	_eq(str(tags.get("pallet2", "")), "30T·1#", "30T 池第 1 台")
+	_eq(str(tags.get("pallet", "")), "40T·1#", "无数字 id 也按池内序号编号")
+
+	# 老布局没有 length/section（TJ2 的 p01a）→ 退回 id 里的编号。
+	var old := YardLayout.new()
+	var p := StationDef.new()
+	p.id = "p01a"
+	p.type = "pallet"
+	p.params = {}
+	old.stations.append(p)
+	var tags2 := ReplayPanel.build_mover_tags(old)
+	_eq(str(tags2.get("p01a", "")), "01A#", "无规格的老布局退回 id 编号")
+
+
+func _pallet(id: String, length_m: float, section: String) -> StationDef:
+	var sd := StationDef.new()
+	sd.id = id
+	sd.type = "pallet"
+	sd.params = {"length_m": length_m, "section": section}
+	return sd
 
 
 func _eq(actual: Variant, expected: Variant, what: String) -> void:

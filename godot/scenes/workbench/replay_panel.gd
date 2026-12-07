@@ -1399,13 +1399,53 @@ static func short_beam_id(id: String) -> String:
 	return id.right(6) if id.length() > 6 else id
 
 
-## 移动台座的**短编号**：`pallet4` → `4#`，`p01a` → `01A#`。
-## 停在模板/养护棚上或载着梁时，框上方那行名字会和工位名打架、以前干脆不画；
-## 现在改在框内右上角画这个小号牌，既不占额外行、也能认出是哪台。
-## 提取不到带数字的尾部（`gantry`、`pallet`）返回 ""，由调用方决定是否退回名字。
-static func mover_tag(mover: String) -> String:
-	# 从**第一个数字**开始取到末尾：pallet4 → 4，p01a → 01a，g1 → 1。
-	# 名字前半段是类型前缀（pallet/p），不是编号；没有数字就不生成号牌。
+## 台座号牌：**规格代码 + 池内编号**（`30箱·1#`）。
+##
+## 规格 = 梁长 + 截面，正好是台座池的划分单位；**不写产线**（台座不绑产线），
+## 也**不写完整梁型**（太长，且同规格的多个梁型共用一池）。
+## 编号按 layout 里同规格台座的声明顺序 1..N —— 每池四台，比全局 14#/15# 好记。
+## 没有 length_m/section 的老布局（如 TJ2 的 p01a）退回 id 里的编号：`01A#`。
+static func build_mover_tags(layout: YardLayout) -> Dictionary:
+	var out: Dictionary = {}
+	if layout == null:
+		return out
+	var groups: Dictionary = {}
+	for s in layout.stations:
+		var sd := s as StationDef
+		if sd.type != "pallet":
+			continue
+		var lm := float(sd.params.get("length_m", 0.0))
+		var sec := str(sd.params.get("section", "")).strip_edges()
+		if lm <= 0.0 or sec == "":
+			var fb := _mover_id_tag(sd.id)
+			if fb != "":
+				out[sd.id] = fb
+			continue
+		var key := "%.4f|%s" % [lm, sec]
+		var arr: Array = groups.get(key, [])
+		arr.append(sd.id)
+		groups[key] = arr
+	for key in groups:
+		var parts := str(key).split("|", true, 1)
+		var code := spec_code(float(parts[0]), str(parts[1]))
+		var ids: Array = groups[key]
+		for i in ids.size():
+			out[str(ids[i])] = "%s·%d#" % [code, i + 1]
+	return out
+
+
+## 规格代码：30.0 + box → 30箱；25.0 + t → 25T；30.0 + double_t → 30双T。
+static func spec_code(length_m: float, section: String) -> String:
+	var l := "%.1f" % length_m
+	if is_equal_approx(length_m, roundf(length_m)):
+		l = "%.0f" % length_m
+	var s := str(section).strip_edges()
+	var cn := str({"box": "箱", "t": "T", "double_t": "双T"}.get(s, s.to_upper()))
+	return l + cn
+
+
+## 老布局兜底：从 id 里第一个数字取到末尾（`p01a` → `01A#`）。
+static func _mover_id_tag(mover: String) -> String:
 	var start := -1
 	for i in mover.length():
 		var ch := mover[i]
@@ -1414,17 +1454,7 @@ static func mover_tag(mover: String) -> String:
 			break
 	if start < 0:
 		return ""
-	var suffix := mover.substr(start)
-	var end := suffix.length()
-	while end > 0 and not _is_id_char(suffix[end - 1]):
-		end -= 1
-	suffix = suffix.substr(0, end)
-	return "%s#" % suffix.to_upper()
-
-
-static func _is_id_char(ch: String) -> bool:
-	return (ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "z") \
-		or (ch >= "A" and ch <= "Z")
+	return "%s#" % mover.substr(start).to_upper()
 
 
 ## 资源名的避让排版：输入每项 `{x, y, w}`（文字矩形的左下基线 x/y 与宽度），
@@ -1874,6 +1904,9 @@ class MoverLayer:
 	## 移动体 -> Array[String]：这台车载着谁。**由主场景每帧算好**（与站点格位同源），
 	## 这里只读 —— 谁"载着"、谁"停在格位里"必须出自同一次计算，否则一片梁会被画两份。
 	var _riders: Dictionary = {}
+	## 移动体 -> 号牌（`30箱·1#`）。由 layout 的规格/声明顺序算一次，见
+	## `ReplayPanel.build_mover_tags()`；没有号牌的（龙门吊）不在表里。
+	var _mover_tags: Dictionary = {}
 	## 龙门吊一条腿里，用来横移到目的地的那一段占整条腿的比例（其余时间横向不动）。
 	## 调大 = 横移更慢更显眼。
 	const GANTRY_TRAVERSE_FRAC := 0.3
@@ -1887,6 +1920,7 @@ class MoverLayer:
 		_beam_meta = beam_meta
 		_wraps = wraps
 		_riders = riders
+		_mover_tags = ReplayPanel.build_mover_tags(layout)
 		queue_redraw()
 
 	func _draw() -> void:
@@ -1973,11 +2007,11 @@ class MoverLayer:
 			draw_rect(Rect2(p - box * 0.5, box), col.darkened(0.45), false, 2.0, true)
 			if not riders.is_empty():
 				_draw_rider(font, p, box, str(riders[0]))
-			# 移动台座：**框内右上角常驻一个小号牌**（`4#`）。
+			# 移动台座：**框内右上角常驻一个号牌**（`30箱·1#`）。
 			# 停在模板/养护棚上时框是半透明的，号牌仍然可见；不再把整行名字画到框上方 ——
 			# 一行名字一进工位就和"模板/养护棚"打架，以前为了避让干脆不画，
 			# 结果认不出是哪台台座。号牌只占一个角，不增加行、不遮挡梁信息。
-			var tag := ReplayPanel.mover_tag(mover_name)
+			var tag := str(_mover_tags.get(mover_name, ""))
 			if tag != "" and box.x >= 120.0:
 				_draw_mover_tag(font, p, box, tag)
 			else:
