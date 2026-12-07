@@ -42,6 +42,9 @@ var _world: Node2D = null
 var _camera: Camera2D = null
 var _station_layer: Node2D = null
 var _mover_layer: Node2D = null
+## 资源名单独一层，**压在所有移动体之上** —— 名字画在框上方，密排布局里会落在
+## 上一行的彩色格位/台座框上，跟站点框同层就会被盖掉。
+var _label_layer: Node2D = null
 ## 底栏（时间轴）—— 它是 `CanvasStage` 的孩子（铺到整个窗口底部），**不归本面板造**。
 ## 由工作台调 `attach_timeline()` 接上来。
 var timeline: ReplayTimeline = null
@@ -59,9 +62,16 @@ var _doc: TraceDoc = null
 var _rc: ReplayController = null
 var _layout: YardLayout = null
 var _rp: RailPath = null
+## 梁号 -> {type_label, type, line, zone}。**画布每帧都要写字**，不能每格去
+## `TraceDoc.beam_info()` 里线性扫（900 片梁 × 每帧上百格 = 卡顿）。读 trace 时建一次。
+var _beam_meta: Dictionary = {}
 var _res_groups: Dictionary = {}   # 工序资源键 -> Array[StationDef]（不含移动体）
 var _band_res: Array = []          # 布局里没有对应站点的工序资源（张拉/压浆/横移台车…）
 var _slot_map: Dictionary = {}     # 站点 id -> Array[String]：该站点各格里的梁（内层类共享此引用）
+## 站点 id -> Array[String]：**账本占着、但梁还没到**的格位（`occupy` 提前拿目标位 /
+## 正被吊着走）。它与 `_slot_map` 同长、同一格下标，二选一：`_slot_map` 只放"梁真在这"
+## 的格位，`_slot_reserved` 放"预留"格位。分开存是为了不把"占用"和"位置"混成一件事。
+var _slot_reserved: Dictionary = {}
 ## 移动体 -> Array[String]：这台车此刻"载着"谁（MoverLayer 涂色 + 印梁号用）。
 ## 由 `_update_slots()` 每帧算一次、原地更新（内层类共享此引用），
 ## 与站点格位同源 —— 否则"一片梁被画两份"这类毛病没地方核。
@@ -284,6 +294,7 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 	if trace_path == "" or not FileAccess.file_exists(trace_path):
 		_doc = null
 		_rc = null
+		_beam_meta.clear()
 		# 监视器那块也要跟着清 —— 不清的话上一份 trace 的卡片会挂在空态上继续画
 		_apply_monitor_empty_state()
 		_rebuild_monitor_options()
@@ -314,6 +325,7 @@ func _ensure_layers(session: WorkbenchMode.CanvasSession) -> void:
 	#（`0.45,0.85,0.55`/"台车线" vs `0.5,0.85,0.6`/"台车"）。
 	_station_layer = session.add_layer_node(StationLayer.new(), YardCanvas.Z_STATIONS)
 	_mover_layer = session.add_layer_node(MoverLayer.new(), YardCanvas.Z_STATIONS + 10)
+	_label_layer = session.add_layer_node(LabelLayer.new(), YardCanvas.Z_STATIONS + 20)
 
 
 ## 离场：图层藏起来、仿真停下。**不销毁。**
@@ -325,7 +337,7 @@ func unbind() -> void:
 ## 进出模式时由工作台调。**`visible` 管不了 `_process`，必须显式开合。**
 func set_active(on: bool) -> void:
 	set_process(on)
-	for n in [_station_layer, _mover_layer]:
+	for n in [_station_layer, _mover_layer, _label_layer]:
 		if n != null:
 			(n as Node2D).visible = on
 	if timeline != null:
@@ -440,6 +452,7 @@ func _load_trace_abs(path: String) -> void:
 		_rp = RailPath.build(_layout)
 		_build_res_groups()
 	_doc = doc
+	_build_beam_meta()
 	_rc = ReplayController.new(doc)
 	_rebuild_beam_colors()
 	_update_beam_head()
@@ -706,6 +719,7 @@ func _refresh() -> void:
 ## 而不是每个台座都画 4 格。
 func _update_slots() -> void:
 	_slot_map.clear()
+	_slot_reserved.clear()
 	_riders.clear()
 	if _rc == null or _layout == null:
 		return
@@ -729,6 +743,7 @@ func _update_slots() -> void:
 		arr.resize(cap)
 		arr.fill("")
 		_slot_map[sd2.id] = arr
+		_slot_reserved[sd2.id] = arr.duplicate()
 	var carried := _rc.carried_by()
 	# **本帧是否已被画进某个格位**（只给 `_update_riders` 判"格位优先"用）。
 	# 注意它**不再是"一片梁只能画一份"的闸门**：并行绑扎时顶/底胎架是两个不同
@@ -743,21 +758,16 @@ func _update_slots() -> void:
 		station_has[sd4.id] = {}
 	for rk3 in res_stations:
 		var occ := _rc.res_occupants(str(rk3))
-		# 正被别的移动体吊着走的梁，不再画在它"名义上还占着"的格位里（否则同一片梁
-		# 会同时出现在台座上和在龙门吊上）。见 `ReplayController.carried_by()`。
-		var shown: Array = []
-		for b in occ:
-			if not carried.has(str(b)):
-				shown.append(b)
 		# 同一个资源键的占用**每片梁只消费一次**：扁平容量池（`storage` 容量 4
 		# 摊到 4 个台座）要继续"一个台座一格"地顺次分配，不能让每个台座都画同一片梁。
 		var used: Dictionary = {}
 		for s3 in (res_stations[rk3] as Array):
 			var sd3 := s3 as StationDef
 			var arr3: Array = _slot_map.get(sd3.id, [])
+			var resv3: Array = _slot_reserved.get(sd3.id, [])
 			var n := int(fill.get(sd3.id, 0))
 			var has: Dictionary = station_has[sd3.id]
-			for b in shown:
+			for b in occ:
 				var bid := str(b)
 				if used.has(bid):
 					continue
@@ -766,25 +776,45 @@ func _update_slots() -> void:
 					# 不能覆盖、也不该在别处再画一次。
 					used[bid] = true
 					continue
-				# **引擎说了位置就听引擎的**（trace v5 的 `load_placed`）。账本说这片梁
-				# 占着本站的工位，可引擎说它此刻在**别的**节点上 —— 就不画在这一格。
-				# 两本账本该一致；不一致的那几帧正是从前画错的地方：台车把骨架运到模板位
-				# 的那一刻账本就已说它占着 `f1f`（`occupy`），而骨架还压在胎架上
-				# （实测 t=16.6119–16.6555，见 godot/TODO.md 第 13 条）。
-				# 引擎**没说**（在车上 / 还不知道）时不否决 —— 扁平池的老模型
-				# （`storage` 容量池摊到 4 个台座）里就此退化成原来的顺序分配。
-				var at_now := _rc.doc.load_node_at(bid, _rc.h)
-				if at_now != "" and at_now != sd3.id:
+				# **两个事实分开看**（trace v5 的 `load_placed`）：
+				#   · 账本 `occ_acquire` = "谁占着这个工位"（可能是提前预留，梁还没到）；
+				#   · `load_node_at` = "梁此刻在哪"（单值）。
+				# 胎架/台座这类**只有数量、没有位置的容量池**不在第二本账里：
+				# 账本说占着，就是它占着 —— 不能拿一个 `at` 节点去否决另一个胎架。
+				# 只有模板/养护/存梁这些"目的地工位"才用位置判断：
+				# 位置说在别处（或正被吊着走）→ 这一格是**预留**，不是"梁已到"。
+				var present := not carried.has(bid)
+				var reserved := false
+				if _is_pool_station(sd3):
+					# 胎架/台座：账本占用就是"梁在这"（容量池没有独立的位置账）。
+					reserved = not present
+				elif _is_position_station(sd3):
+					# 模板/养护/存梁：位置说在别处（或正被吊着走）→ 这一格是预留。
+					var at_now := _rc.doc.load_node_at(bid, _rc.h)
+					if at_now != "" and at_now != sd3.id:
+						present = false
+					reserved = not present
+				else:
+					# 班组/加工区这类：占用的是"人和设备"，不是梁的位置。
+					# 位置对不上就不画（也不预留），否则同一片梁会同时出现在胎架和加工区。
+					var at_now2 := _rc.doc.load_node_at(bid, _rc.h)
+					if at_now2 != "" and at_now2 != sd3.id:
+						present = false
+				if not present and not reserved:
 					continue
 				if n < arr3.size():
-					arr3[n] = bid
+					if present:
+						arr3[n] = bid
+						placed_any[bid] = true
+					else:
+						resv3[n] = bid
 					n += 1
 					used[bid] = true
 					has[bid] = true
-					placed_any[bid] = true
 			fill[sd3.id] = n
 			station_has[sd3.id] = has
 			_slot_map[sd3.id] = arr3
+			_slot_reserved[sd3.id] = resv3
 	_update_riders(carried, placed_any)
 
 
@@ -846,7 +876,18 @@ func _build_beam_rows() -> void:
 		var tl := str(b.get("type_label", b.get("type", "")))
 		var ln := str(b.get("line", ""))
 		var zn := str(b.get("zone", ""))
-		sub.text = ("%s · %s/%s" % [tl, ln, zn]) if (ln != "" or zn != "") else tl
+		# 梁号里已经带着产线（`L01_30m_box-001`）时不再重复写一次产线。
+		var line_in_id := ln != "" and (id.contains(ln + "_") or id.contains(ln + "-"))
+		var tail := ""
+		if line_in_id:
+			tail = zn
+		elif ln != "" and zn != "":
+			tail = "%s/%s" % [ln, zn]
+		elif ln != "":
+			tail = ln
+		else:
+			tail = zn
+		sub.text = ("%s · %s" % [tl, tail]) if tail != "" else tl
 		sub.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 		sub.add_theme_color_override("font_color", UiStyle.MUTED)
 		row.add_child(sub)
@@ -1335,6 +1376,116 @@ static func group_beam_colors(beams: Array, mode: int) -> Dictionary:
 	return out
 
 
+## 容量池：账本说它占着，就是梁真的在它上面（没有单独的"在哪"这本账）。
+## 胎架分顶/底两个站，一片梁可以同时占两个 —— 不能用一个 `at` 节点去否决另一个。
+static func _is_pool_station(sd: StationDef) -> bool:
+	return sd.type == "jigs" or sd.type == "bed"
+
+
+## 目的地区分：模板/养护/存梁的账本会因为 `move.occupy` **提前**占住目标位
+## （梁还在胎架上、甚至还在半空），所以这些工位必须再用 `load_node_at` 判一次
+## “梁到底到没到”。胎架/台座/班组是容量池，没有“在哪”这本账 —— 不适用。
+static func _is_position_station(sd: StationDef) -> bool:
+	return sd.type == "form" or sd.type == "cure" or sd.type == "curing" \
+		or sd.type == "storage"
+
+
+## 梁号里区分个体的那一段：最后一个 '-' 之后（`L01_30m_box-001` → `001`）。
+## 格位/移动体上的字号有限，完整梁号既写不下、也把真正要区分的序号淹了。
+static func short_beam_id(id: String) -> String:
+	var i := id.rfind("-")
+	if i >= 0 and i + 1 < id.length():
+		return id.substr(i + 1)
+	return id.right(6) if id.length() > 6 else id
+
+
+## 移动台座的**短编号**：`pallet4` → `4#`，`p01a` → `01A#`。
+## 停在模板/养护棚上或载着梁时，框上方那行名字会和工位名打架、以前干脆不画；
+## 现在改在框内右上角画这个小号牌，既不占额外行、也能认出是哪台。
+## 提取不到带数字的尾部（`gantry`、`pallet`）返回 ""，由调用方决定是否退回名字。
+static func mover_tag(mover: String) -> String:
+	# 从**第一个数字**开始取到末尾：pallet4 → 4，p01a → 01a，g1 → 1。
+	# 名字前半段是类型前缀（pallet/p），不是编号；没有数字就不生成号牌。
+	var start := -1
+	for i in mover.length():
+		var ch := mover[i]
+		if ch >= "0" and ch <= "9":
+			start = i
+			break
+	if start < 0:
+		return ""
+	var suffix := mover.substr(start)
+	var end := suffix.length()
+	while end > 0 and not _is_id_char(suffix[end - 1]):
+		end -= 1
+	suffix = suffix.substr(0, end)
+	return "%s#" % suffix.to_upper()
+
+
+static func _is_id_char(ch: String) -> bool:
+	return (ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "z") \
+		or (ch >= "A" and ch <= "Z")
+
+
+## 资源名的避让排版：输入每项 `{x, y, w}`（文字矩形的左下基线 x/y 与宽度），
+## 返回**与输入同顺序**的基线位置。
+##
+## **只有文字矩形真的相交才上移**。曾经按 `y/24` 分行、同行动辄抬 N 行，
+## 结果后排的资源名离自己的框隔了好几行空白（养护棚/模板实测）。
+## 同一行但横向隔开的标签必须原地贴着框。
+static func resolve_label_positions(entries: Array) -> Array:
+	var order: Array = []
+	for i in entries.size():
+		var e := entries[i] as Dictionary
+		order.append([float(e["y"]), float(e["x"]), i])
+	order.sort_custom(func(a, b):
+		var ya := float((a as Array)[0])
+		var yb := float((b as Array)[0])
+		if not is_equal_approx(ya, yb):
+			return ya < yb
+		return float((a as Array)[1]) < float((b as Array)[1]))
+	var out: Array = []
+	out.resize(entries.size())
+	var placed: Array[Rect2] = []
+	for o0 in order:
+		var o := o0 as Array
+		var idx := int(o[2])
+		var e := entries[idx] as Dictionary
+		var pos := Vector2(float(e["x"]), float(e["y"]))
+		var rect := Rect2(pos + Vector2(-2.0, -14.0), Vector2(float(e["w"]) + 4.0, 18.0))
+		for _lv in 12:
+			var hit := false
+			for pr in placed:
+				if rect.intersects(pr):
+					hit = true
+					break
+			if not hit:
+				break
+			pos.y -= 18.0
+			rect = Rect2(rect.position + Vector2(0.0, -18.0), rect.size)
+		placed.append(rect)
+		out[idx] = pos
+	return out
+
+
+## 梁号 → 梁型/产线/工区，供画布在格位和移动体上写字。
+## 老 trace 没有这些字段时字典里只有空串，画布会退回只写梁号。
+func _build_beam_meta() -> void:
+	_beam_meta.clear()
+	if _doc == null:
+		return
+	for b0 in _doc.beams:
+		var b := b0 as Dictionary
+		var id := str(b.get("id", ""))
+		if id == "":
+			continue
+		_beam_meta[id] = {
+			"type_label": str(b.get("type_label", b.get("type", ""))),
+			"line": str(b.get("line", "")),
+			"zone": str(b.get("zone", "")),
+		}
+
+
 func _rebuild_beam_colors() -> void:
 	_beam_colors.clear()
 	if _doc == null:
@@ -1465,8 +1616,11 @@ func _rebuild_static() -> void:
 	if _layout == null:
 		return
 	_band_y = _content_bounds().end.y + 60.0
-	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _beam_colors, _band_res, _band_y)
-	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _wrap_pairs(), _riders)
+	(_station_layer as StationLayer).set_data(_layout, _rc, _slot_map, _slot_reserved,
+		_beam_colors, _beam_meta, _band_res, _band_y)
+	(_mover_layer as MoverLayer).set_data(_layout, _rp, _rc, _beam_colors, _beam_meta,
+		_wrap_pairs(), _riders)
+	(_label_layer as LabelLayer).set_data(_layout)
 	_update_slots()
 
 
@@ -1535,16 +1689,23 @@ class StationLayer:
 	var _layout: YardLayout
 	var _rc: ReplayController
 	var _slots: Dictionary = {}     # 站点 id -> Array[String]（与主场景共享引用）
+	## 站点 id -> Array[String]：账本占着、梁还没到的格位（与 `_slots` 同长同下标）
+	var _reserved: Dictionary = {}
 	var _colors: Dictionary = {}
+	## 梁号 -> {type_label, line, zone}（主场景建一次，这里只读）
+	var _beam_meta: Dictionary = {}
 	var _band: Array = []           # 无对应站点的工序资源键
 	var _band_y := 0.0              # 设备带的 y（放在内容包围盒下方，不再用固定值压住场地）
 
-	func set_data(layout: YardLayout, rc: ReplayController, slots: Dictionary, colors: Dictionary,
+	func set_data(layout: YardLayout, rc: ReplayController, slots: Dictionary,
+			reserved: Dictionary, colors: Dictionary, beam_meta: Dictionary,
 			band: Array, band_y: float) -> void:
 		_layout = layout
 		_rc = rc
 		_slots = slots
+		_reserved = reserved
 		_colors = colors
+		_beam_meta = beam_meta
 		_band = band
 		_band_y = band_y
 		queue_redraw()
@@ -1554,7 +1715,6 @@ class StationLayer:
 			return
 		var font := MsdfFonts.get_font()
 		var sc := _layout.scale_m_per_px
-		var label_row := {}
 		for s in _layout.stations:
 			var sd := s as StationDef
 			if sd.type == "mover" or sd.type == "pallet":
@@ -1565,13 +1725,6 @@ class StationLayer:
 			draw_rect(r, Color(0.20, 0.22, 0.28, 0.95), true)
 			draw_rect(r, Color(0.46, 0.50, 0.58), false, 1.5, true)
 			_draw_slots(font, sd, r)
-			# 标签画在框上方；同一行已有标签则再抬一行（避免互相压住）
-			var row := int(roundf(p.y / 24.0))
-			var lv := int(label_row.get(row, 0))
-			label_row[row] = lv + 1
-			var lbl := sd.label if sd.label != "" else sd.id
-			draw_string(font, Vector2(r.position.x, r.position.y - 4.0 - lv * 13.0), lbl,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.82, 0.85, 0.92))
 		_draw_band(font)
 
 	## 设备带：张拉/压浆/浇筑/胎架/横移台车这些布局里没有独立站点的工序资源，
@@ -1592,8 +1745,8 @@ class StationLayer:
 			var w := 26.0 * float(cap) + 76.0
 			draw_rect(Rect2(x, _band_y, w, 24.0), Color(0.20, 0.22, 0.27, 0.95), true)
 			draw_rect(Rect2(x, _band_y, w, 24.0), Color(0.42, 0.46, 0.54), false, 1.0, true)
-			draw_string(font, Vector2(x + 5.0, _band_y + 16.0), label,
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(0.78, 0.81, 0.88))
+			draw_string(font, Vector2(x + 5.0, _band_y + 17.0), label,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(0.82, 0.85, 0.92))
 			# **按占用槽位画，不按去重名单**：同一片梁并行占两个班组时要亮两格。
 			var occ := _rc.res_occupant_slots(key)
 			for i in cap:
@@ -1605,18 +1758,107 @@ class StationLayer:
 
 	func _draw_slots(font: Font, sd: StationDef, r: Rect2) -> void:
 		var occ: Array = _slots.get(sd.id, [])
+		var resv: Array = _reserved.get(sd.id, [])
 		var cap := maxi(occ.size(), 1)
 		var sw := r.size.x / float(cap)
 		for i in cap:
 			var cell := Rect2(r.position.x + sw * i + 1.0, r.position.y + 1.0, sw - 2.0, r.size.y - 2.0)
 			draw_rect(cell, Color(0.14, 0.15, 0.19), true)
-			if i < occ.size() and str(occ[i]) != "":
-				draw_rect(cell, _bcolor(str(occ[i])), true)
-				draw_string(font, cell.position + Vector2(1.0, minf(cell.size.y - 2.0, 12.0)),
-					str(occ[i]).right(4), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.1, 0.1, 0.12))
+			var present := i < occ.size() and str(occ[i]) != ""
+			var pending := not present and i < resv.size() and str(resv[i]) != ""
+			var bid := str(occ[i]) if present else (str(resv[i]) if pending else "")
+			if bid == "":
+				continue
+			if pending:
+				# 预留：账本说占着，但梁还没到。低透明度 + 描边，把"占着"和"梁在上面"分开。
+				var col := _bcolor(bid)
+				col.a = 0.26
+				draw_rect(cell, col, true)
+				draw_rect(cell, _bcolor(bid).darkened(0.1), false, 1.0, true)
+				_draw_beam_label(font, cell, bid, true)
+			else:
+				draw_rect(cell, _bcolor(bid), true)
+				_draw_beam_label(font, cell, bid, false)
+
+	## 格位里这片梁写什么：**梁号最大**（001/002 要一眼分开），上面梁型，下面产线/工区。
+	## 老 trace 没有梁型时退回梁号；格子太窄时只写能放下的那一行 —— 宁可少写也不糊成一团。
+	## 梁号只用短号（`short_beam_id`）：完整梁号里带着产线编号，再写一行 `L01/Z1` 就重复了。
+	func _draw_beam_label(font: Font, cell: Rect2, id: String, pending := false) -> void:
+		var meta: Dictionary = _beam_meta.get(id, {}) as Dictionary
+		var tl := str(meta.get("type_label", ""))
+		var line := str(meta.get("line", ""))
+		var zone := str(meta.get("zone", ""))
+		var short := ReplayPanel.short_beam_id(id)
+		var x := cell.position.x + 2.0
+		var w := cell.size.x - 4.0
+		var y := cell.position.y
+		var ink := Color(0.06, 0.06, 0.08)
+		if pending:
+			draw_string(font, Vector2(x, y + 14.0), "预留 %s" % short,
+				HORIZONTAL_ALIGNMENT_LEFT, w, 13, ink)
+			return
+		# 窄格（多个槽位挤在一个站里）：放不下多行，只写梁号
+		if cell.size.x < 46.0:
+			draw_string(font, Vector2(x, y + 12.0), short,
+				HORIZONTAL_ALIGNMENT_LEFT, w, 12, ink)
+			return
+		var big := cell.size.x >= 76.0 and cell.size.y >= 52.0
+		var fs_type := 15 if big else 12
+		var fs_num := 26 if (cell.size.x >= 76.0 and cell.size.y >= 58.0) else 15
+		var fs_sub := 11 if cell.size.y >= 52.0 else 9
+		if tl != "":
+			y += float(fs_type) + 1.0
+			draw_string(font, Vector2(x, y), tl, HORIZONTAL_ALIGNMENT_LEFT, w, fs_type, ink)
+		# 梁号是这一格里唯一用来区分 001/002 的东西 —— 字号比梁型更大。
+		y += float(fs_num) + 1.0
+		draw_string(font, Vector2(x, y), short, HORIZONTAL_ALIGNMENT_LEFT, w, fs_num, ink)
+		if (line != "" or zone != "") and cell.size.y >= 52.0:
+			y += float(fs_sub) + 1.0
+			var sub := line if zone == "" else (zone if line == "" else "%s/%s" % [line, zone])
+			draw_string(font, Vector2(x, y), sub, HORIZONTAL_ALIGNMENT_LEFT, w, fs_sub, ink)
 
 	func _bcolor(id: String) -> Color:
 		return _colors.get(id, Color(0.6, 0.62, 0.68)) as Color
+
+
+class LabelLayer:
+	extends Node2D
+	## 资源名：画在框上方，字号/颜色与编辑器布局态一致（`station_node.gd`：15px 白）。
+	##
+	## 单独一层（高于移动体）的原因：名字落在框外上方，密排布局里那一块往往是
+	## **上一行的彩色格位或台座框** —— 跟站点框同层时会被后画的内容盖掉。
+	## 底衬同样是为了这个：白字压在浅绿/浅橙的梁色上几乎读不出来。
+	var _layout: YardLayout
+
+	func set_data(layout: YardLayout) -> void:
+		_layout = layout
+		queue_redraw()
+
+	func _draw() -> void:
+		if _layout == null:
+			return
+		var font := MsdfFonts.get_font()
+		var entries: Array = []
+		for s in _layout.stations:
+			var sd := s as StationDef
+			if sd.type == "mover" or sd.type == "pallet":
+				continue
+			var p := RailPath.station_pos(sd, _layout)
+			var sz := StationNode.geom_size(sd, _layout.scale_m_per_px)
+			var r := Rect2(p - sz * 0.5, sz)
+			var text := sd.label if sd.label != "" else sd.id
+			var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+			entries.append({"x": r.position.x, "y": r.position.y - 8.0,
+				"text": text, "w": tw})
+		var positions := ReplayPanel.resolve_label_positions(entries)
+		for i in entries.size():
+			var e := entries[i] as Dictionary
+			var pos := positions[i] as Vector2
+			var rect := Rect2(pos + Vector2(-2.0, -14.0),
+				Vector2(float(e["w"]) + 4.0, 18.0))
+			draw_rect(rect, Color(0.07, 0.08, 0.11, 0.72), true)
+			draw_string(font, pos, str(e["text"]),
+				HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
 
 
 class MoverLayer:
@@ -1626,6 +1868,8 @@ class MoverLayer:
 	var _rp: RailPath
 	var _rc: ReplayController
 	var _colors: Dictionary = {}
+	## 梁号 -> {type_label, line, zone}：车上载的梁也要写清梁型（与格位同一份表）
+	var _beam_meta: Dictionary = {}
 	var _wraps: Dictionary = {}     # 轨道名 -> [闭环边起点, 闭环边终点]
 	## 移动体 -> Array[String]：这台车载着谁。**由主场景每帧算好**（与站点格位同源），
 	## 这里只读 —— 谁"载着"、谁"停在格位里"必须出自同一次计算，否则一片梁会被画两份。
@@ -1635,11 +1879,12 @@ class MoverLayer:
 	const GANTRY_TRAVERSE_FRAC := 0.3
 
 	func set_data(layout: YardLayout, rp: RailPath, rc: ReplayController, colors: Dictionary,
-			wraps: Dictionary, riders: Dictionary) -> void:
+			beam_meta: Dictionary, wraps: Dictionary, riders: Dictionary) -> void:
 		_layout = layout
 		_rp = rp
 		_rc = rc
 		_colors = colors
+		_beam_meta = beam_meta
 		_wraps = wraps
 		_riders = riders
 		queue_redraw()
@@ -1648,6 +1893,17 @@ class MoverLayer:
 		if _rc == null or _rp == null:
 			return
 		var font := MsdfFonts.get_font()
+		# 固定资源框：**停靠在资源里的台座不再画自己的名字** —— 它长期停在模板/养护棚上，
+		# 名字会正好压在刚加大的资源名和梁型上（实测截图）。走行中/缓冲中的台座照旧有名字。
+		var station_rects: Array[Rect2] = []
+		if _layout != null:
+			for s0 in _layout.stations:
+				var sd0 := s0 as StationDef
+				if sd0.type == "mover" or sd0.type == "pallet":
+					continue
+				var sp0 := RailPath.station_pos(sd0, _layout)
+				var ssz0 := StationNode.geom_size(sd0, _layout.scale_m_per_px)
+				station_rects.append(Rect2(sp0 - ssz0 * 0.5, ssz0))
 		# 先算位置：同一位置有多台移动体时要错开画 —— 模型的 start 常常是同一个节点
 		# （如两台台座都从环的第一个节点出发），不错开就只看得见叠在最上面的那台
 		var items: Array = []
@@ -1706,13 +1962,30 @@ class MoverLayer:
 				col = _bcolor(str(riders[0]))
 			elif float(info["u"]) > 0.0 and float(info["u"]) < 1.0:
 				col = col.lightened(0.3)
-			draw_rect(Rect2(p - box * 0.5, box), col, true)
+			# **停在工位上的空台座不能把工位框整个盖住**：模板/养护棚和台座同尺寸、同位置，
+			# 不透明填充会把下面的梁色/梁型/梁号挡得干干净净（实测"模板上什么信息都没有"）。
+			# 停靠且不载梁时只画淡填充 + 描边，工位格位仍看得见。
+			var parked := not is_gantry and _inside_any(station_rects, p)
+			var fill_col := col
+			if parked and riders.is_empty():
+				fill_col = Color(col.r, col.g, col.b, 0.18)
+			draw_rect(Rect2(p - box * 0.5, box), fill_col, true)
 			draw_rect(Rect2(p - box * 0.5, box), col.darkened(0.45), false, 2.0, true)
 			if not riders.is_empty():
-				draw_string(font, p + Vector2(-box.x * 0.5 + 3.0, box.y * 0.5 - 5.0),
-					str(riders[0]), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.1, 0.1, 0.12))
-			draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 4.0), _label_of(mover_name),
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(0.85, 0.88, 0.95))
+				_draw_rider(font, p, box, str(riders[0]))
+			# 移动台座：**框内右上角常驻一个小号牌**（`4#`）。
+			# 停在模板/养护棚上时框是半透明的，号牌仍然可见；不再把整行名字画到框上方 ——
+			# 一行名字一进工位就和"模板/养护棚"打架，以前为了避让干脆不画，
+			# 结果认不出是哪台台座。号牌只占一个角，不增加行、不遮挡梁信息。
+			var tag := ReplayPanel.mover_tag(mover_name)
+			if tag != "" and box.x >= 120.0:
+				_draw_mover_tag(font, p, box, tag)
+			else:
+				# 龙门吊/无编号的移动体仍按旧口径：框上方写布局名。
+				var carries := not _rc.res_occupants(mover_name).is_empty()
+				if is_gantry or (not carries and not _inside_any(station_rects, p)):
+					draw_string(font, p + Vector2(-box.x * 0.5, -box.y * 0.5 - 7.0), _label_of(mover_name),
+						HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color.WHITE)
 
 		## 龙门吊在 t 时刻的车体位置（世界像素）。
 		## **大车**沿龙门吊轨中心线走（两端取工位在轨上的投影点）；
@@ -1765,7 +2038,48 @@ class MoverLayer:
 				return _rp.path_via_return(from, to)
 		return _rp.path(from, to, kind)
 
-		## 用布局里给移动体起的名字（1#移动台座 / 龙门吊），而不是内部 id（p1/p2/g1）
+		## 车上载的梁：**大字写梁号**，上面梁型。框太小（龙门吊 38×24）时只写短梁号。
+	func _draw_rider(font: Font, p: Vector2, box: Vector2, id: String) -> void:
+		var ink := Color(0.06, 0.06, 0.08)
+		var left := p.x - box.x * 0.5 + 3.0
+		var w := box.x - 6.0
+		var short := ReplayPanel.short_beam_id(id)
+		if box.x >= 60.0:
+			var meta: Dictionary = _beam_meta.get(id, {}) as Dictionary
+			var tl := str(meta.get("type_label", ""))
+			var top := p.y - box.y * 0.5
+			if tl != "":
+				draw_string(font, Vector2(left, top + 22.0), tl,
+					HORIZONTAL_ALIGNMENT_LEFT, w, 15, ink)
+				draw_string(font, Vector2(left, top + 44.0), short,
+					HORIZONTAL_ALIGNMENT_LEFT, w, 20, ink)
+			else:
+				draw_string(font, Vector2(left, top + 24.0), short,
+					HORIZONTAL_ALIGNMENT_LEFT, w, 20, ink)
+		else:
+			draw_string(font, Vector2(left, p.y + box.y * 0.5 - 4.0), short,
+				HORIZONTAL_ALIGNMENT_LEFT, w, 11, ink)
+
+	## 移动台座的短号牌：框内右上角，小字号 + 深色底。
+	## 不占额外行，停在模板上也看得见 —— 这是"哪台台座在模板上"的唯一入口。
+	func _draw_mover_tag(font: Font, p: Vector2, box: Vector2, text: String) -> void:
+		var fs := 13
+		var pad := 3.0
+		var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		var h := 17.0
+		var rect := Rect2(p.x + box.x * 0.5 - tw - pad * 2.0 - 3.0,
+			p.y - box.y * 0.5 + 2.0, tw + pad * 2.0, h)
+		draw_rect(rect, Color(0.07, 0.08, 0.11, 0.78), true)
+		draw_string(font, Vector2(rect.position.x + pad, rect.position.y + 13.0), text,
+			HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(0.9, 0.93, 1.0))
+
+	func _inside_any(rects: Array[Rect2], p: Vector2) -> bool:
+		for r in rects:
+			if r.has_point(p):
+				return true
+		return false
+
+	## 用布局里给移动体起的名字（1#移动台座 / 龙门吊），而不是内部 id（p1/p2/g1）
 	func _label_of(mover: String) -> String:
 		if _layout != null:
 			for s in _layout.stations:

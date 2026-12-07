@@ -28,6 +28,8 @@ func _initialize() -> void:
 	await _test_beam_rows_two_bars()
 	await _test_one_branch_waits_other_runs()
 	await _test_slots_two_jigs_and_two_crews()
+	await _test_position_station_reserved()
+	_test_short_beam_id()
 	if _fails.is_empty():
 		printerr("REPLAY PARALLEL OK")
 		quit(0)
@@ -258,6 +260,77 @@ func _test_slots_two_jigs_and_two_crews() -> void:
 
 
 # ---------------------------------------------------------------------------
+# ⑥ 目的地工位：账本提前占住、梁还没到 → 画"预留"，不是"梁已到"
+# ---------------------------------------------------------------------------
+
+func _test_position_station_reserved() -> void:
+	var doc := TraceDoc.from_dict({
+		"meta": {
+			"version": TraceDoc.MIN_VERSION, "horizon_h": 20.0,
+			"beams": [{"id": "P-001", "type": "X"}],
+			"resources": {
+				"top_jig_30_box": {"cap": 1, "label": "顶板胎架"},
+				"form4": {"cap": 1, "label": "模板"},
+			},
+			"tracks": {}, "movers": {},
+		},
+		"events": [
+			{"t": 0.0, "type": "occ_acquire", "resource": "top_jig_30_box", "beam": "P-001"},
+			{"t": 0.0, "type": "load_placed", "load": "P-001", "kind": "beam", "node": "jigs3"},
+			# t=2 台车/骨架搬运开始，目标位 form4 已被 occupy 提前占住；
+			# 骨架此刻还在胎架上（load_node 仍是 jigs3）。
+			{"t": 2.0, "type": "occ_acquire", "resource": "form4", "beam": "P-001"},
+			# t=4 骨架落到 form4，同时胎架释放。
+			{"t": 4.0, "type": "load_detached", "load": "P-001", "kind": "beam", "node": "form4"},
+			{"t": 4.0, "type": "occ_release", "resource": "top_jig_30_box", "beam": "P-001"},
+		],
+	})
+	var rc := ReplayController.new(doc)
+	var panel: ReplayPanel = await _make_panel(doc, rc)
+	var l := YardLayout.new()
+	var jig := StationDef.new()
+	jig.id = "jigs3"
+	jig.type = "jigs"
+	jig.params = {"part": "top", "length_m": 30.0, "section": "box"}
+	l.stations.append(jig)
+	var form := StationDef.new()
+	form.id = "form4"
+	form.type = "form"
+	l.stations.append(form)
+	panel.set("_layout", l)
+	panel.call("_build_res_groups")
+
+	rc.seek(3.0)
+	panel.call("_update_slots")
+	var slots := panel.get("_slot_map") as Dictionary
+	var resv := panel.get("_slot_reserved") as Dictionary
+	_ok((slots.get("jigs3", []) as Array).has("P-001"),
+		"t=3 骨架还在胎架：胎架格位要画（实际 %s）" % str(slots.get("jigs3", [])))
+	_eq(str((slots.get("form4", []) as Array)[0]), "",
+		"t=3 骨架还没到模板：form4 的梁格位必须空着")
+	_eq(str((resv.get("form4", []) as Array)[0]), "P-001",
+		"t=3 form4 已被账本占住：应显示预留，而不是空白")
+
+	rc.seek(5.0)
+	panel.call("_update_slots")
+	slots = panel.get("_slot_map") as Dictionary
+	resv = panel.get("_slot_reserved") as Dictionary
+	_eq(str((slots.get("form4", []) as Array)[0]), "P-001",
+		"t=5 骨架已落到 form4：应正常画梁")
+	_eq(str((resv.get("form4", []) as Array)[0]), "",
+		"t=5 不再是预留")
+
+	panel.queue_free()
+	await process_frame
+
+
+func _test_short_beam_id() -> void:
+	_eq(ReplayPanel.short_beam_id("L01_30m_box-001"), "001", "完整梁号应取短号")
+	_eq(ReplayPanel.short_beam_id("P-001"), "001", "短梁号原样返回序号")
+	_eq(ReplayPanel.short_beam_id("B32"), "B32", "没有 '-' 的短号保持原样")
+
+
+# ---------------------------------------------------------------------------
 # 夹具
 # ---------------------------------------------------------------------------
 
@@ -280,6 +353,9 @@ func _parallel_doc() -> TraceDoc:
 			{"t": 0.0, "type": "occ_acquire", "resource": "crew_rebar", "beam": "P-001"},
 			{"t": 0.0, "type": "occ_acquire", "resource": "top_jig_30_box", "beam": "P-001"},
 			{"t": 0.0, "type": "occ_acquire", "resource": "bottom_jig_30_box", "beam": "P-001"},
+			# 生成器两条并行分支都写 `at = 'jigs3'`（只有顶板胎架有节点）。
+			# 底板胎架仍必须按账本画出来 — 见 `_test_slots_two_jigs_and_two_crews`。
+			{"t": 0.0, "type": "load_placed", "load": "P-001", "kind": "beam", "node": "jigs3"},
 			{"t": 4.0, "type": "occ_release", "resource": "bottom_jig_30_box", "beam": "P-001"},
 			{"t": 4.0, "type": "occ_release", "resource": "crew_rebar", "beam": "P-001"},
 			{"t": 4.0, "type": "beam_step_end", "beam": "P-001", "step": "bind_bottom"},
