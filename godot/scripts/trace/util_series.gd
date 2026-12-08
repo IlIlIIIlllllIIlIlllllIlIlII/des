@@ -6,6 +6,9 @@ extends RefCounted
 ## 之所以不塞进 `TraceDoc`：下采样**参数化于卡片像素宽度**，那是视图参数，
 ## 而 `TraceDoc` 头注释写明"只做数据层，不含任何绘制"。
 ##
+## 曲线用 `occupancy_series_bin_max()`（每列取最大值），不用
+## `occupancy_series()` 的瞬时采样 —— 后者会让尖峰随卡片宽度消失。
+##
 ## 数据来源是 `TraceDoc.occ_intervals`（逐资源占用区间，全量预建）——
 ## 不是 `ReplayController._hold`：那个每次 `seek()` 从 0 重建，**没有历史**，
 ## 曲线一拖时间轴就断了。
@@ -43,14 +46,17 @@ static func mean_utilization_raw(doc: TraceDoc, key: String) -> float:
 	return busy / (cap * w)
 
 
-## 利用率随时间：`n + 1` 个采样点，值 = 该时刻**占用数 / 容量**，已 clamp 到 [0,1]。
+## 利用率随时间的**瞬时值**：`n + 1` 个采样点，值 = 该时刻**占用数 / 容量**。
 ##
 ## x 域是 **[0, doc.horizon_h]**（时间轴，不是统计窗口）—— 曲线画的是整场回放，
 ## 与底部时间轴滑块同一把尺子；两个窗口的差别由卡片文案与"统计窗口末"竖线说清。
 ##
 ## 用**归并扫描**（区间摊成 +1/−1 事件、排一次序、单遍走），不是对每个采样点线性查
-## `occ_count_at`（那是 O(n·区间数)）。本函数只在卡片建立 / 尺寸变化时跑，
-## 但扫描写法只多几行，且给"窗口变宽要重采样"留了余量。
+## `occ_count_at`（那是 O(n·区间数)）。本函数只在卡片建立 / 尺寸变化时跑。
+##
+## ⚠ **画曲线不要用这个函数** —— 它只取采样时刻的瞬时值，比采样间隔还窄的脉冲
+## 会整条漏掉（同一份数据，卡片窄时 3 个尖峰、拉宽后 7 个）。画图用
+## `occupancy_series_bin_max()`；本函数保留给"明确要瞬时值"的消费方与测试。
 static func occupancy_series(doc: TraceDoc, key: String, n: int) -> PackedFloat32Array:
 	n = maxi(n, 1)
 	var out := PackedFloat32Array()
@@ -70,6 +76,38 @@ static func occupancy_series(doc: TraceDoc, key: String, n: int) -> PackedFloat3
 			cur += int((ev[j] as Array)[1])
 			j += 1
 		out[i] = clampf(float(cur) / cap, 0.0, 1.0)
+	return out
+
+
+## 画曲线用的序列：同样 `n + 1` 个点，但每个点取**该列时间区间内出现过的最大占用**
+## （不是右端点的瞬时值）。
+##
+## 为什么不能直接用 `occupancy_series()`：曲线一像素一个采样点，卡片窄时每列对应
+## 的时间跨度很大；一个比列宽还短的尖峰如果正好落在两个采样点之间，就会整条消失 ——
+## 同一份数据表现出来是"窄卡片 3 个尖峰、拉宽后 7 个"。取列最大值后，尖峰在窄卡片
+## 上会被压成一两像素，但**不会丢**；拉宽只是把同一批尖峰画得更细。
+##
+## 仍然是 O(采样点数 + 事件数)，绘制端的折线点数不变（一像素一个点）。
+static func occupancy_series_bin_max(doc: TraceDoc, key: String, n: int) -> PackedFloat32Array:
+	n = maxi(n, 1)
+	var out := PackedFloat32Array()
+	out.resize(n + 1)
+	if doc == null:
+		return out
+	var horizon := maxf(doc.horizon_h, 1e-9)
+	var cap := float(maxi(doc.res_cap(key), 1))
+	var ev := _events(doc, key)
+	var j := 0
+	var cur := 0
+	for i in n + 1:
+		var t := horizon * float(i) / float(n)
+		# 列内最大值：起点是上一列结束时的值，然后取列内每个事件之后的值。
+		var col_max := cur
+		while j < ev.size() and float((ev[j] as Array)[0]) <= t:
+			cur += int((ev[j] as Array)[1])
+			col_max = maxi(col_max, cur)
+			j += 1
+		out[i] = clampf(float(col_max) / cap, 0.0, 1.0)
 	return out
 
 

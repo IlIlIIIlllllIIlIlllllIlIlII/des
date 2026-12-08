@@ -39,6 +39,10 @@ class WaitRecord:
     step: Optional[str]
     t_request: float
     t_acquire: Optional[float] = None
+    # 多候选位里没被选中的那条队：engine 当场撤销，**不是被服务**。
+    # trace 要发 `wait_cancelled`，否则回放会把这条候选永远当成"还在等"。
+    # 统计上看作没等到（`t_acquire is None`），不计入等待时长。
+    t_cancel: Optional[float] = None
     # 空驶腿（轨道段的等待也一样）：**凡是带腿名的记录都得说清空不空** ——
     # 否则同一条腿上，占用事件说 `dh:true`、等待事件什么都不说，
     # 消费端按"缺省=载运"读就自相矛盾。见 OccRecord.dh。
@@ -178,6 +182,16 @@ class StatsCollector:
         wq = self._open_waits.get((resource, beam_id))
         if wq:
             wq.popleft().t_acquire = t_served
+
+    def on_wait_cancel(self, resource: str, beam_id: str, t_cancel: float) -> None:
+        """排队被**撤销**（多候选位里没被选中的那些）：不是拿到名额，也不是没等到。
+
+        必须和 `on_wait_served` 分开：trace 里两者的语义不一样 ——
+        前者让回放把候选从等待集合里拿掉，后者表示这一步已经可以开工。
+        """
+        wq = self._open_waits.get((resource, beam_id))
+        if wq:
+            wq.popleft().t_cancel = t_cancel
 
     def on_acquire(self, resource: str, beam_id: str, t_acquire: float,
                    step: Optional[str] = None,

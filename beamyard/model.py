@@ -2127,8 +2127,12 @@ class SimulationEngine:
                     chosen = (node, rq)
                 else:
                     res.release(rq)
+                    # 撤销的候选也要收口：否则 trace 里只有 wait_queued、没有结束事件，
+                    # 回放会把这条候选永远当成"还在等"（旧版 UI 的假等待就是这么来的）。
+                    collector.on_wait_cancel(node, beam, env.now)
             else:
                 rq.cancel()
+                collector.on_wait_cancel(node, beam, env.now)
         node, rq = chosen
         collector.on_wait_served(node, beam, env.now)
         return node, rq
@@ -2169,8 +2173,12 @@ class SimulationEngine:
                     chosen = (node, rq)
                 else:
                     res.release(rq)
+                    # 撤销的候选也要收口：否则 trace 里只有 wait_queued、没有结束事件，
+                    # 回放会把这条候选永远当成"还在等"（旧版 UI 的假等待就是这么来的）。
+                    collector.on_wait_cancel(node, beam, env.now)
             else:
                 rq.cancel()
+                collector.on_wait_cancel(node, beam, env.now)
         node, rq = chosen
         collector.on_wait_served(node, beam, env.now)
         return node, rq

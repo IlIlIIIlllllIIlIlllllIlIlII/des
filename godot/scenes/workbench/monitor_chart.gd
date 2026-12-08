@@ -131,8 +131,10 @@ func _rebuild() -> void:
 	_built_for = size
 	if _kind != "curve" or _doc == null:
 		return
-	var w := maxi(int(size.x), 2)          # 一个采样点一像素
-	_values = UtilSeries.occupancy_series(_doc, _key, w)
+	# 一个采样点一像素；**取每列最大值**，不用瞬时值 —— 否则窄卡片会把
+	# 比一列还短的尖峰整条采没（同一份数据 3 个尖峰 vs 7 个）。
+	var w := maxi(int(size.x), 2)
+	_values = UtilSeries.occupancy_series_bin_max(_doc, _key, w)
 	_pts = UtilSeries.to_points(_values, _plot_rect())
 	var n := _pts.size()
 	if n < 2:                              # draw_polyline 少于 2 点会报错

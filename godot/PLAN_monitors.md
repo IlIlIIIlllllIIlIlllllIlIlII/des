@@ -89,6 +89,9 @@
 - 当前读数仍走 `doc.occ_count_at()`（**不走** `ReplayController.res_occupants()`，
   段键会永远显示 0，见 `TODO.md` §34.2c）；
 - 图表仍是"整条曲线 + 前缀顶点色 + 游标"；本次不新增曲线交互、不做滚动平均。
+- **2026-12-08 补**：曲线采样从"每列瞬时值"改成"每列最大占用"
+  （`occupancy_series_bin_max`），否则尖峰会随卡片宽度消失（见 §6 反馈修正第 6 条）。
+  卡片内容与精确读数不变。
 
 ### D5 · 限制在画布暴露区域内
 
@@ -325,13 +328,20 @@ bottom = ReplayTimeline 顶边 - 边距
    `Layer` 是**非容器**，`PanelContainer` 看不到里面 `VBox` 的最小尺寸。
    修法：`_sync_min_size()` 把 `VBox.get_combined_minimum_size()` 转给 `Layer`，
    并跟随 `minimum_size_changed`；`ChartScroll` 自身也给 132 的高度下限。
+6. **曲线形状随卡片宽度变化（窄时 3 个尖峰、拉宽后 7 个）。** 根因：一像素一个
+   采样点，取的是**采样时刻的瞬时值**；比一列还短的脉冲落在采样点之间就整条丢了。
+   修法：`UtilSeries.occupancy_series_bin_max()`，每列取该时间区间内的最大占用；
+   `MonitorChart._rebuild()` 切过去。精确读数仍走 `occ_count_at()`，不受影响。
 
-牙：`test_monitor_layer.gd` 现在直接断言
+牙：`test_monitor_layer.gd` 断言
 ① 缩放手柄尺寸 ≤ 20×20（不是整张卡）；
 ② 拉高卡片后 `%Chart` 的高度跟着变；
 ③ 柱状卡默认高度 ≤ 340 且 `ChartScroll` 是可滚动状态；
 ④ 拖 `%Grip` 和拖 `%Title` 都能移动卡片；
 ⑤ 缩小到极限时卡片高度不低于 `get_combined_minimum_size()`，标题栏仍在卡内。
+`test_replay_monitors.gd` 新增 `_spike_doc()`（0.1h 脉冲）断言
+⑥ 1h 点采样会漏掉它、`occupancy_series_bin_max` 保留；
+⑦ 20px 宽的图表仍能采到该尖峰。
 截图 `shot_监视器-两张.png` 可见柱状卡的滚动条。
 
 ## 7. 会静默出错的地方

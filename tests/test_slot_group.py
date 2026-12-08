@@ -10,6 +10,7 @@ import pytest
 from beamyard.config import RunConfig, ScenarioParams, StepDef, TrackDef, MoverDef
 from beamyard.data import BeamItem
 from beamyard.model import ModelConfigError, SimulationEngine
+from beamyard.trace import build_trace
 
 # 龙门吊环：cure → bed1 → bed2 → bed3 → cure
 _POS = ("cure", "bed1", "bed2", "bed3")
@@ -155,3 +156,32 @@ def test_slot_group_roundtrip_toml(tmp_path):
     # 回读后还能跑
     out = SimulationEngine(cfg2).run_replication(0)
     assert len(out.beam_times) == 1
+
+
+def test_multi_candidate_cancels_unchosen_waits():
+    """候选位组：只服务一个，其余必须发 `wait_cancelled`，不能一直挂着。
+
+    现场问题：同一片梁同时排 cure4/cure5，引擎选 cure5 后撤销 cure4，
+    但 trace 里 cure4 只有 wait_queued、没有结束事件 —— 回放会一直显示它在等棚。
+    """
+    cfg = _slot_cfg(n_beams=1)
+    out = SimulationEngine(cfg).run_replication(0)
+    # 只看候选位本身；同一步里还有轨道段的等待（loop:cure-bed1…），不在此列。
+    waits = [w for w in out.waits
+             if w.beam_id == "B32-001" and w.step == "to_bed" and w.resource in _BEDS]
+    assert len(waits) == len(_BEDS), f"三个候选都该排过队，实际 {len(waits)}"
+    served = [w for w in waits if w.t_acquire is not None]
+    canceled = [w for w in waits if w.t_cancel is not None]
+    assert len(served) == 1, f"只该有一个候选被服务，实际 {len(served)}"
+    assert len(canceled) == len(_BEDS) - 1, \
+        f"其余候选都该被撤销，实际 {len(canceled)}"
+    assert {w.resource for w in canceled} == set(_BEDS) - {served[0].resource}
+    # 每一条排过队的记录都必须收口（要么 served，要么 cancelled）——
+    # 留一条开着，回放就会把"撤销"当成"还在等"。
+    assert all(w.t_acquire is not None or w.t_cancel is not None for w in waits)
+
+    events = build_trace(cfg, out)["events"]
+    cancelled_ev = [e for e in events if e["type"] == "wait_cancelled"]
+    assert len(cancelled_ev) == len(_BEDS) - 1
+    assert {e["resource"] for e in cancelled_ev} == {w.resource for w in canceled}
+    assert all(e.get("step") == "to_bed" for e in cancelled_ev)

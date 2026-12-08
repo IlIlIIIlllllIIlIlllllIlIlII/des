@@ -2472,3 +2472,34 @@ beam_id, beam_type, qty, release_time, due_h[, install_h]
   （`first_reachable` move 键、第一个可达空位、等挡路站）；TJ2 重新标定用户暂不管。
 - **回放里的跨线台座重定位仍表现为瞬移**：仿真数字不受影响；若要更真实，
   需补 0h 移动事件或按龙门吊轨迹画。
+
+---
+
+## 37. 回放等待账本：多候选位撤销后一直"还在等"（2026-12-08）
+
+**现场**：t=9890.6，`L01_30m_box-106` 停在模板位，UI 显示"等养护棚"，
+而养护棚 `cure4` 正被 `L01_30m_box-134` 占着。106 其实在 t=7913 已被服务
+`cure5`，真正卡住它的是台车（`pallet_to_cure` 到 36,308 h 才开始）。
+
+**根因**：`_reserve_target` / `_reserve_line_board_target` 在多候选位时同时排所有队；
+选中一个后对其余 `cancel/release`，但 monitor 没有"撤销"回调，trace 只给**被选中的**
+发 `wait_served`，被撤销的候选只有 `wait_queued`。回放 `waiting_any()` 因此永远为真，
+把一条已经不存在的等待当成当前状态。
+
+**修法**：
+
+- 后端：`WaitRecord.t_cancel` + `Monitor.on_wait_cancel`；两个多候选点对未批准/未选中的
+  候选调用它；`trace.py` 发 `wait_cancelled`（与 `wait_served` 同序）。
+- 回放：处理 `wait_cancelled`（只拿掉该资源）；**旧 trace 兜底**——`wait_served`
+  时把同 label 的其他候选一并拿掉（cure4/cure5 都是"养护棚"；不同 label 的
+  `浇筑工位 + 混凝土班组` 仍各自保留）。
+- 牙：`godot/tests/test_wait_ledger.gd`（旧 trace 兜底 / 新事件 / 多资源必达 /
+  只撤销不扫 / 不带 resource 的 served）；`tests/test_slot_group.py::
+  test_multi_candidate_cancels_unchosen_waits`。
+- 真 trace 验证：106/135 在 t=9890.6 / 9960 的 `waiting_any` 均为 false。
+
+> **2026-12-08 追查（模型层，⏸ 已搁置，暂不实施）**：106 在模板位停 28,460 h
+> 的真实原因是 L01 单轨环把两座养护棚串列（`form4 → cure4 → pallet6 → cure5`），
+> 长程请求被后续 `cure4` 短程搬运饿死；显示层的假等待只是表象。
+> **本节只收盘显示层，模型层不修**；诊断与候选修法留档在
+> `docs/L01_CURE_STARVATION.md`，等将来排期再动 `model.py`。

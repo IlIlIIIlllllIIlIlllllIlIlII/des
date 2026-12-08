@@ -270,6 +270,20 @@ func _test_utilization_hand_computed(doc: TraceDoc) -> void:
 # ⑥ 曲线序列 + 峰值
 # ---------------------------------------------------------------------------
 
+## 一个**比采样间隔还窄**的脉冲：t=10.1 取、10.2 放，时间轴 20h。
+## 窄卡片按 1h 一列采样时，它正好落在两个采样点之间 —— 点采样会整条漏掉。
+func _spike_doc() -> TraceDoc:
+	return TraceDoc.from_dict({
+		"meta": {"version": 6, "horizon_h": 20.0,
+			"resources": {"s": {"cap": 1, "label": "尖峰"}},
+			"tracks": {}, "movers": {}, "beams": []},
+		"events": [
+			{"t": 10.1, "type": "occ_acquire", "resource": "s", "beam": "b1"},
+			{"t": 10.2, "type": "occ_release", "resource": "s", "beam": "b1"},
+		],
+	})
+
+
 func _test_series(doc: TraceDoc) -> void:
 	# a 在 [0,200] 上、每 1h 一个采样点：只有 t ∈ [0,10) ∪ [10,20) 是 1，其余 0。
 	var s := UtilSeries.occupancy_series(doc, "a", 200)
@@ -296,6 +310,23 @@ func _test_series(doc: TraceDoc) -> void:
 	var pts := UtilSeries.to_points(PackedFloat32Array([1.0, 0.0]), Rect2(0, 0, 10, 100))
 	_expect(pts.size() == 2 and absf(pts[0].y) < 1e-6 and absf(pts[1].y - 100.0) < 1e-6,
 		"顶点 y 映射反了：满值该在顶（y=0）、空值该在底（y=100）")
+
+	# ★ 窄脉冲：点采样会漏、按列取最大值不会。
+	#   用户看到的"卡片窄时 3 个尖峰、拉宽后 7 个"就是这条根因。
+	var spike := _spike_doc()
+	var old := UtilSeries.occupancy_series(spike, "s", 20)   # 20 段 / 20h = 1h 一列
+	var bm := UtilSeries.occupancy_series_bin_max(spike, "s", 20)
+	_expect(absf(old[11]) < 1e-6,
+		"1h 点采样该漏掉 0.1h 的尖峰（这正是曲线形状随宽度变的根因）")
+	_expect(absf(bm[11] - 1.0) < 1e-6,
+		"按列取最大值之后尖峰不许丢，实得 %.3f" % bm[11])
+	# 更细的列也要能看见（不同列没关系，关键是**不消失**）
+	var bm2 := UtilSeries.occupancy_series_bin_max(spike, "s", 200)
+	var hits := 0
+	for v in bm2:
+		if v > 0.5:
+			hits += 1
+	_expect(hits >= 1, "更细的分辨率下尖峰仍该出现")
 
 
 # ---------------------------------------------------------------------------
@@ -380,6 +411,19 @@ func _test_chart_sizing(doc: TraceDoc) -> void:
 			still_lit += 1
 	_expect(still_lit == 0,
 		"游标往回拖之后有 %d 个点**没擦掉**（前缀是按增量刷的，写反了就只亮不灭）" % still_lit)
+
+	# ★ 窄宽度也不许把尖峰采没：图表必须用 bin_max，不是瞬时采样。
+	var ch2 := MonitorChart.new()
+	ch2.show_curve(_spike_doc(), "s", "尖峰")
+	ch2.size = Vector2(20.0, 132.0)      # 20 列 / 20h = 1h 一列，尖峰只有 0.1h
+	ch2.call("_ensure_built")
+	var spike_vals: PackedFloat32Array = ch2.get("_values")
+	var spike_hit := false
+	for v in spike_vals:
+		if v > 0.5:
+			spike_hit = true
+	_expect(spike_hit, "窄图表把 0.1h 的尖峰采没了 —— 图表用回瞬时采样了？")
+	ch2.free()
 	ch.free()
 
 

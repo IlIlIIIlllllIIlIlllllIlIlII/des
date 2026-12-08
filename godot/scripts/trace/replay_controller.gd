@@ -116,23 +116,14 @@ func _apply(e: Dictionary) -> void:
 				_wait_count[wb] = int(_wait_count.get(wb, 0)) + 1
 			(went["resources"] as Dictionary)[str(e.get("resource", ""))] = true
 		"wait_served":
-			var sb := str(e.get("beam", ""))
-			var sres := str(e.get("resource", ""))
-			var skey := _wait_key(sb, str(e.get("step", "")), bool(e.get("dh", false)))
-			var sent = waiting.get(skey)
-			if sent != null:
-				var sres_map := (sent as Dictionary)["resources"] as Dictionary
-				if sres == "":
-					sres_map.clear()   # 旧 trace 的 wait_served 可能不带 resource
-				else:
-					sres_map.erase(sres)
-				if sres_map.is_empty():
-					waiting.erase(skey)
-					var n := int(_wait_count.get(sb, 0)) - 1
-					if n > 0:
-						_wait_count[sb] = n
-					else:
-						_wait_count.erase(sb)
+			# 旧 trace 没有 `wait_cancelled`：多候选位只给被选中的发 wait_served，
+			# 其余候选必须按"同 label"一并拿掉，否则它会永远留在等待集合里。
+			_drop_wait(str(e.get("beam", "")), str(e.get("step", "")),
+				bool(e.get("dh", false)), str(e.get("resource", "")), true)
+		"wait_cancelled":
+			# 新 trace 明确撤销了哪条候选：只拿掉它，不做推断。
+			_drop_wait(str(e.get("beam", "")), str(e.get("step", "")),
+				bool(e.get("dh", false)), str(e.get("resource", "")), false)
 		_:
 			pass
 
@@ -148,6 +139,38 @@ func _beam(id: String) -> Dictionary:
 
 static func _wait_key(beam: String, step: String, dh: bool) -> String:
 	return "%s|%s|%d" % [beam, step, int(dh)]
+
+
+## 从等待组里拿掉一个资源；组空了就整条收口并减 `_wait_count`。
+##
+## `same_pool` = true（`wait_served`）：连同**同 label** 的其他候选一起拿掉。
+## 这是给旧 trace 的兜底 —— 多候选位（cure4/cure5，label 都是"养护棚"）
+## 只给被选中的发 wait_served；不一起拿掉，`waiting_any()` 会永远为真。
+## 不同 label 的资源（浇筑工位 + 混凝土班组）仍然各自保留，必须都服务完。
+##
+## `same_pool` = false（`wait_cancelled`）：新 trace 明确说撤销谁，只拿它。
+func _drop_wait(beam: String, step: String, dh: bool, res: String, same_pool: bool) -> void:
+	var key := _wait_key(beam, step, dh)
+	var sent = waiting.get(key)
+	if sent == null:
+		return
+	var rs := (sent as Dictionary)["resources"] as Dictionary
+	if res == "":
+		rs.clear()                       # 旧 trace 的 wait_served 可能不带 resource
+	elif same_pool:
+		var label := doc.res_label(res)
+		for rk in rs.keys():
+			if str(rk) == res or doc.res_label(str(rk)) == label:
+				rs.erase(rk)
+	else:
+		rs.erase(res)
+	if rs.is_empty():
+		waiting.erase(key)
+		var n := int(_wait_count.get(beam, 0)) - 1
+		if n > 0:
+			_wait_count[beam] = n
+		else:
+			_wait_count.erase(beam)
 
 
 ## 该梁该工序此刻在等什么；没在等返回 {}。

@@ -24,7 +24,8 @@ __all__ = ["export_trace", "build_trace"]
 _EVENT_ORDER = {
     "beam_step_start": 1, "occ_acquire": 2, "load_detached": 3, "load_placed": 3,
     "load_attached": 4,
-    "wait_queued": 5, "wait_served": 6, "occ_release": 7, "beam_step_end": 8,
+    "wait_queued": 5, "wait_cancelled": 6, "wait_served": 6,
+    "occ_release": 7, "beam_step_end": 8,
     "beam_produced": 9, "beam_shipped": 10,
     # 0h 位移的位置快照（见 monitor.MoverPosEvent）。同刻在 occ/load 之后落定，
     # 回放读到的是"动作做完之后"的权威位置。
@@ -217,6 +218,10 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
             step=w.step, **kw)
         if w.t_acquire is not None:
             add(w.t_acquire, "wait_served", resource=w.resource, beam=w.beam_id,
+                step=w.step, **kw)
+        if w.t_cancel is not None:
+            # 多候选位里没被选中的那些：明确撤销，回放不能把它当成"还在等"。
+            add(w.t_cancel, "wait_cancelled", resource=w.resource, beam=w.beam_id,
                 step=w.step, **kw)
     # 荷载三种时刻：挂 / 脱 / 停在某节点（见 godot/TODO.md 第 13 条）。
     # 字段按"有才写"的口径，与轨道段那三个字段一致：attach 带取件点，
