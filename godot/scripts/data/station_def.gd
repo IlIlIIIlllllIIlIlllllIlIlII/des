@@ -40,6 +40,24 @@ func pos_m(scale_m_per_px: float) -> Vector2:
 	return pos_px * scale_m_per_px
 
 
+## 画面上显示的名字：`label` 为空时按站型给中文兜底，不再露出节点 id。
+## 回放/画布/资源标签都读这一处，避免同一个工位在不同面板显示两种名字。
+func display_label() -> String:
+	if label != "":
+		return label
+	match type:
+		"tension": return "张拉压浆工位"
+		"cure", "curing": return "养护棚"
+		"form": return "模板"
+		"pallet": return "移动台座"
+		"jigs": return "胎架"
+		"storage": return "存梁台座"
+		"truck": return "装车台"
+		"mover": return "龙门吊"
+		"rebar": return "钢筋加工"
+	return id
+
+
 func to_dict() -> Dictionary:
 	var d := {"id": id, "type": type, "pos_px": [pos_px.x, pos_px.y], "label": label}
 	if rail != "":

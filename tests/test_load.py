@@ -327,6 +327,60 @@ def test_at_is_written_when_work_starts_not_when_queuing(demo):
         f"胎架占用时刻 {sorted(got_jig.values())}")
 
 
+def _place_hold_cfg() -> RunConfig:
+    """两片梁共用 A 这个位置：第一片绑完还停在 A，第二片不能同时进 A。
+
+    资源（jig）和位置（A）故意不同步：`bind` 一结束就释放 jig，但骨架要等
+    `wait` 之后才被龙门吊吊走。旧实现只看 jig 资源，第二片会在 t=1 就宣告
+    "我在 A"，和第一片重叠；这里锁住**位置占用独立于资源占用**。
+    """
+    return RunConfig(
+        scenario=ScenarioParams(
+            replications=1, collect_detail=True, completion_event="ship",
+            extra_resources={"jig": 1, "crew": 2, "hold": 2}),
+        routes={"B32": (
+            StepDef("bind", 1.0, acquire=("jig", "crew"), at="A"),
+            StepDef("wait", 1.0, acquire=("hold",)),
+            StepDef("hoist", 0.0,
+                    move={"mover": "g", "from_bound": True, "to": "B"}),
+        )},
+        tracks={"t1": TrackDef(kind="path", positions=("A", "B"),
+                               edges={"A-B": 1.0})},
+        movers={"g": MoverDef(track="t1", start="B", speed=1.0)},
+        demand=(
+            BeamItem("B32-001", "B32", release_time=0.0),
+            BeamItem("B32-002", "B32", release_time=0.0),
+        ),
+    )
+
+
+def test_at_place_is_not_reusable_until_the_load_is_hoisted():
+    """`at` 的位置要占到荷载真的被吊走，而不是占用的资源一释放就腾出来。
+
+    两边独立取值：一边读 `placed` 事件（位置声明），一边读 `attach` 事件
+    （第一片梁真的上了龙门吊）。第二片的 `placed` 不能早于第一片的 `attach`，
+    否则同一张胎架上会同时有两片梁 —— 回放里就会出现"一片看得见、一片凭空消失"。
+    """
+    out = SimulationEngine(_place_hold_cfg()).run_replication(0)
+    placed = {}
+    for e in out.loads:
+        if e.action == "placed" and e.node == "A":
+            placed[e.load_id] = min(placed.get(e.load_id, float("inf")), e.t)
+    hauled = {}
+    for e in out.loads:
+        if e.action == "attach":
+            hauled[e.load_id] = min(hauled.get(e.load_id, float("inf")), e.t)
+
+    assert set(placed) == {"B32-001", "B32-002"}, (
+        f"两片梁都应在 A 声明过位置，实际 {placed}")
+    assert "B32-001" in hauled and "B32-002" in hauled, (
+        f"两片梁都该被吊走，实际 {hauled}")
+    assert placed["B32-002"] >= hauled["B32-001"] - 1e-9, (
+        f"第二片在 {placed['B32-002']:.3f}h 就放到 A，"
+        f"可第一片到 {hauled['B32-001']:.3f}h 才被吊走 —— "
+        f"同一个位置不能同时停两片梁")
+
+
 @pytest.mark.parametrize("kwargs, why", [
     ({"move": {"mover": "g", "to": "B"}}, "move"),
     ({"parallel": ("a",)}, "parallel"),

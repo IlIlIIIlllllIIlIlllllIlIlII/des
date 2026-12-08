@@ -45,6 +45,21 @@ __all__ = [
 # 现场空闲或已无梁等待时受理，永不抢梁的槽。类型与梁请求保持同构 (float, int)。
 _FAIL_PRIORITY = (float("inf"), 10**9)
 
+# 线上槽位合并容差（米）：相邻节点之间的轨道边长 <= 它，就视为**同一个物理位置**。
+# 生成器给“模板/养护与移动台座同位”的边写 0.01m；xx 的 L03 `cure3` 与
+# `pallet8` 是 0.5m。测试夹具用 1.0m 的边，不会被误并。
+_SLOT_MERGE_TOL_M = 0.6
+
+
+def _edge_len_m(td, a: str, b: str) -> float:
+    """轨道上 a→b 的边长（米）；没有这条边返回 +inf（当作不相邻/不合并）。"""
+    ed = getattr(td, "edges", {}) or {}
+    if f"{a}-{b}" in ed:
+        return float(ed[f"{a}-{b}"])
+    if f"{b}-{a}" in ed:
+        return float(ed[f"{b}-{a}"])
+    return float("inf")
+
 
 class ModelConfigError(ValueError):
     """配置/工序链定义错误（在运行前被静态检查捕获）。"""
@@ -144,9 +159,9 @@ class Load:
     两边都存迟早会漂开 —— 这正是"载体一开走、荷载位置就过期"的来源。
 
     注意它只覆盖**有位置的载体**（轨道移动体 + 轨道上的节点）。`jig`/`bed` 这类
-    只有数量、没有"在哪"的容量池不在内 —— 所以"梁在胎架上等台座"那段时间，
-    这里两个字段都是 None。那**不等于悬空**：悬空由 `tests/test_no_floating.py`
-    按占用账本判，口径比这里宽（把 `jig` 这类也算载体）。
+    只有数量、没有"在哪"的容量池本身不在内；但只要工序用 `StepDef.at` 声明的
+    节点（如 `jigs3`），`node` 就有值，并由 **`_place_owner` 独立占用**到荷载真的
+    被吊走 —— 胎架资源提前释放不会把位置一起释放。
     """
 
     id: str
@@ -197,6 +212,12 @@ class SimulationEngine:
         self._mover_stats = {}
         # 荷载表：引擎里唯一一份"被搬的东西"的状态（每复现重建，见 run_replication）
         self._loads: dict[str, Load] = {}
+        # `StepDef.at` 声明的**位置占用**：node -> load_id。
+        # 与资源占用分开记：胎架资源在绑扎完就释放，骨架却还停在胎架上等龙门吊；
+        # 资源账本说"空出来了"不等于位置空出来了。位置只在荷载真的离开时释放
+        # （`_attach` 上车，或 `at` 改到另一个节点）。
+        self._place_owner: dict[str, str] = {}
+        self._place_waiters: dict[str, list] = {}
         # 台座停车区：{台座: 停车区资源键}；空 = 旧模型（不建模停车）
         self._pallet_parking: dict[str, str] = {}
         # 线上循环模型（pallet_return_mode = "line_buffer"）的静态计划。
@@ -208,10 +229,22 @@ class SimulationEngine:
         self._line_start_node: dict[str, str] = {}
         self._line_end_node: dict[str, str] = {}
         self._line_slots: dict[str, list[str]] = {}
+        # 槽位是**物理位置**，不是节点名：同一个位置可能有多个别名
+        # （`cure` 与 `pallet14` 都是 60m）。`_line_slot_aliases[lid]` 是
+        # 每个槽位的节点集合；`_line_node_slot[lid]` 是节点 → 槽位下标。
+        self._line_slot_aliases: dict[str, list[list[str]]] = {}
+        self._line_node_slot: dict[str, dict[str, int]] = {}
         self._line_local_pallets: dict[str, list[str]] = {}
         self._start_pallet_plan: dict[str, str] = {}
         self._pallet_line: dict[str, str] = {}
         self._pallet_initial_state: dict[str, str] = {}
+        # 运行时槽位预留：载梁台座在走行期间先把整段路径占住，
+        # 免得空台座被推到它要去的格位上（每复现重建）。
+        self._slot_reserved: dict[tuple[str, int], str] = {}
+        # 产线剩余待产梁数 / 是否已进入“线头优先排空台座”阶段。
+        # 只有 beam_types 能把需求映射到产线时才启用；老配置保持旧行为。
+        self._line_remaining: dict[str, int] = {}
+        self._line_staging: dict[str, bool] = {}
         # 缓冲连续位置（每复现重建；构造期先建空表，便于直接调用内部方法的单测）
         self._pallet_buffer_intervals: dict[str, list[dict]] = {}
         self._pallet_offset: dict[str, dict] = {}
@@ -482,6 +515,8 @@ class SimulationEngine:
         self._line_start_node = {}
         self._line_end_node = {}
         self._line_slots = {}
+        self._line_slot_aliases = {}
+        self._line_node_slot = {}
         self._line_local_pallets = {}
         self._start_pallet_plan = {}
         self._pallet_line = {}
@@ -492,6 +527,22 @@ class SimulationEngine:
             lid = str(lid)
             for sid in ln.stations:
                 self._station_line[str(sid)] = lid
+
+        # 产线上的**停靠站**：模板/养护/张拉等。它们不一定有台座起始点
+        # （如 xx L02 的 cure2 在 45m，没有 pallet 站），但载梁台座要开过去；
+        # 不进槽位的话，`_clear_range` 的 from 映射到 -1，中间的空台座不会被推，
+        # 回放里就变成载梁台座从 2/3/4# 身上穿过去。
+        # 路由里的 move to/from 节点就是这些停靠点的权威来源。
+        stop_nodes: set[str] = set()
+        for route in self.cfg.routes.values():
+            for st in route:
+                mv = getattr(st, "move", {}) or {}
+                for key in ("to", "from"):
+                    val = mv.get(key)
+                    if isinstance(val, str):
+                        stop_nodes.add(val)
+                    elif val:
+                        stop_nodes.update(str(x) for x in val)
 
         for lid, ln in self.cfg.lines.items():
             lid = str(lid)
@@ -506,11 +557,59 @@ class SimulationEngine:
                     errs.append(
                         f"产线 {lid}: 台座池 {ln.pallet_pool!r} 的台座找不到轨道")
                 continue
-            positions = [str(n) for n in self.cfg.tracks[track].positions]
+            td = self.cfg.tracks[track]
+            positions = [str(n) for n in td.positions]
             local_starts = {str(self.cfg.movers[m].start) for m in local}
-            slots = [n for n in positions if n in local_starts]
+
+            # 槽位 = **物理位置**，不是节点名。生成器把“模板/养护与台座同位”
+            # 的轨道边写成 0.01m（L03 是 0.5m）；用一个小的并查集把这类节点
+            # 并进同一个槽位。找不到台座起始点的位置（纯模板/养护）不单独
+            # 当停车格 —— 空台座只能停在有 pallet 站的位置。
+            n_pos = len(positions)
+            parent = list(range(n_pos))
+
+            def _find(i: int) -> int:
+                while parent[i] != i:
+                    parent[i] = parent[parent[i]]
+                    i = parent[i]
+                return i
+
+            def _union(i: int, j: int) -> None:
+                ri, rj = _find(i), _find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+            for i in range(n_pos):
+                j = (i + 1) % n_pos
+                if str(getattr(td, "kind", "")) != "ring" and j == 0:
+                    continue
+                if _edge_len_m(td, positions[i], positions[j]) <= _SLOT_MERGE_TOL_M:
+                    _union(i, j)
+            groups: dict[int, list[int]] = {}
+            for i in range(n_pos):
+                groups.setdefault(_find(i), []).append(i)
+            slots: list[str] = []
+            slot_aliases: list[list[str]] = []
+            node_slot: dict[str, int] = {}
+            for root in sorted(groups, key=lambda r: min(groups[r])):
+                aliases = [positions[i] for i in sorted(groups[root])]
+                rep = next((a for a in aliases if a in local_starts), "")
+                # 模板/养护/张拉等停靠站没有台座起始点，但也是物理停靠位 —— 不能丢。
+                is_stop = any(a in stop_nodes for a in aliases)
+                if rep == "" and not is_stop:
+                    continue
+                if rep == "":
+                    rep = aliases[0]
+                idx = len(slots)
+                slots.append(rep)
+                slot_aliases.append(aliases)
+                for a in aliases:
+                    node_slot[a] = idx
+
             self._line_track[lid] = track
             self._line_slots[lid] = slots
+            self._line_slot_aliases[lid] = slot_aliases
+            self._line_node_slot[lid] = node_slot
             if slots:
                 self._line_start_node[lid] = slots[0]
                 self._line_end_node[lid] = slots[-1]
@@ -523,10 +622,29 @@ class SimulationEngine:
             self._line_local_pallets[lid] = local
             for m in local:
                 self._pallet_line[m] = lid
+
+            # 一个物理槽位只能停一台台座；两台起始点落在同一槽位是布局错误。
+            seen_slots: dict[int, str] = {}
+            for m in local:
+                si = node_slot.get(str(self.cfg.movers[m].start), -1)
+                if si < 0:
+                    continue
+                if si in seen_slots:
+                    errs.append(
+                        f"产线 {lid}: 台座 {seen_slots[si]} 与 {m} 的初始位置"
+                        f"在同一个物理槽位（{slots[si]}）")
+                else:
+                    seen_slots[si] = m
+
             start_pallet = next(
                 (m for m in local
                  if str(self.cfg.movers[m].start) == self._line_start_node[lid]),
                 "")
+            if start_pallet == "" and slots:
+                start_pallet = next(
+                    (m for m in local
+                     if node_slot.get(str(self.cfg.movers[m].start), -1) == 0),
+                    "")
             self._start_pallet_plan[lid] = start_pallet
             for m in local:
                 self._pallet_initial_state[m] = (
@@ -631,6 +749,10 @@ class SimulationEngine:
         "谁载着它"可以直接读出来，不必 fold。
         """
         frm = self.load_place(load.id)
+        # 上了车 = 离开 `at` 声明的那个位置。胎架资源早一步释放不影响这里：
+        # 位置只在荷载真被吊走时释放，否则下一个骨架会被放到同一张胎架上。
+        if load.carrier is None and load.node is not None:
+            self._place_release(load.id, load.node)
         if load.carrier is not None and load.carrier != carrier:
             collector.on_load_detached(load.id, load.kind, frm, t)
         load.carrier = carrier
@@ -644,6 +766,39 @@ class SimulationEngine:
         load.node = node
         load.since = t
         collector.on_load_detached(load.id, load.kind, node, t)
+
+    def _place_release(self, load_id: str, node: str) -> None:
+        """荷载离开 `node`：释放位置，并唤醒等在这个位置上的梁。
+
+        资源账本（`occ_release`）**不**调用这里 —— 胎架绑扎完释放资源时，骨架
+        还在胎架上；只有 `_attach`（被吊走）或 `at` 改到别的节点才释放位置。
+        """
+        if self._place_owner.get(node) != load_id:
+            return
+        self._place_owner.pop(node, None)
+        for ev in self._place_waiters.pop(node, []):
+            if not ev.triggered:
+                ev.succeed()
+
+    def _place_acquire(self, env, load_id: str, node: str):
+        """等 `node` 位置空出来，再记到本梁名下（同一片梁可重入）。
+
+        这一步是**可等待的**：资源已经拿到、但上一片梁还停在同一个胎架上时，
+        新梁必须先等它被吊走。位置占用和资源占用是两本账，不能因为 jig 资源
+        提前释放就把同一个位置再发一次。
+        """
+        while True:
+            holder = self._place_owner.get(node)
+            if holder is None or holder == load_id:
+                break
+            ev = env.event()
+            self._place_waiters.setdefault(node, []).append(ev)
+            yield ev
+        # 同一片梁从 A 挪到 B：先把它在 A 的位置还掉（`at` 改声明）。
+        for other, owner in list(self._place_owner.items()):
+            if owner == load_id and other != node:
+                self._place_release(load_id, other)
+        self._place_owner[node] = load_id
 
     def _mark_load_at(self, load_id: str, node: str, t: float,
                       collector: StatsCollector) -> None:
@@ -664,6 +819,9 @@ class SimulationEngine:
           被画成"梁已经在模板上" —— 见 godot/TODO.md 第 13 条。
           载体的语义不受影响：attach/detach 仍严格交替，`placed` 是另一种事件，
           不参与那套交替（`tests/test_load.py` 第 1 条按 action 过滤后照断）。
+        - **位置占用独立于资源占用**：`at` 的位置由 `_place_acquire` 先等到空，
+          才写到这里；`_place_owner` 一直占到 `_attach`（被吊走）。资源账本
+          （jig 等容量池）提前释放**不会**释放位置。
         - `_loads` 里没登记的荷载直接忽略 —— 配置在描述一件引擎还不知道的东西，
           这里没有报错的立场（`load_place` 同样查不到就返回 None）。
         """
@@ -679,6 +837,11 @@ class SimulationEngine:
             return
         if load.node == node:
             return              # 位置没变：同一条陈述重复出现时不重复报事件
+        holder = self._place_owner.get(node)
+        if holder not in (None, load.id):
+            raise ModelConfigError(
+                f"[{load.id}] 工序声明它在 {node!r}，但这个位置还占着 {holder!r} —— "
+                f"`at` 的位置占用应该在 `_place_acquire` 里等空出来")
         load.node = node
         load.since = t
         collector.on_load_placed(load.id, load.kind, node, t)
@@ -894,11 +1057,29 @@ class SimulationEngine:
         # （carrier 与 node 都是 None）—— 但那是"还没开工"，不是"悬空"，
         # 两者由"有没有过 attach/detach"区分，见 tests/test_load.py。
         self._loads = {d.beam_id: Load(id=d.beam_id) for d in self.cfg.demand}
+        # `at` 位置占用：每复现重建。资源释放不释放位置，见 __init__ 注释。
+        self._place_owner = {}
+        self._place_waiters = {}
         # 停车区：每复现重建。没有 `_pallet_parking` = 旧模型，下面全是空表。
         self._pallet_state: dict[str, str] = {}
         self._pallet_claim_ev: dict[str, object] = {}
         self._pallet_return_ev: dict[str, object] = {}
         self._pallet_changed = env.event()
+        # 每条线还剩多少片梁待产：用 beam_types 的 line 归属统计。
+        # 剩余数 < 本线初始台座数 → 有富余台座，可以开始“线头优先排”。
+        self._line_remaining = {}
+        self._line_staging = {}
+        for item in self.cfg.demand:
+            bt = self.cfg.beam_types.get(str(item.beam_type))
+            lid = str(getattr(bt, "line", "")) if bt is not None else ""
+            if lid == "" or not self._line_local_pallets.get(lid):
+                continue
+            self._line_remaining[lid] = int(
+                self._line_remaining.get(lid, 0)) + 1
+        for lid, r in self._line_remaining.items():
+            n = len(self._line_local_pallets.get(lid, []))
+            if n > 0 and r < n:
+                self._line_staging[lid] = True
         caps = self._caps
         resources: dict[str, simpy.Resource] = {}
         for key, cap in caps.items():
@@ -1068,50 +1249,338 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     def _init_line_buffer(self, env, collector: StatsCollector) -> None:
         self._pallet_at_start = dict(self._start_pallet_plan)
+        self._slot_reserved = {}
         for p, st in self._pallet_initial_state.items():
             self._pallet_state[p] = st
+        # 只把**没有挂到产线上**的台座（老式池）直接送进缓冲。
+        # 线上的 ahead 台座 t=0 不动 —— 它们只在后面有人要腾位置时才前进。
         for p, st in self._pallet_initial_state.items():
-            if st == "ahead":
-                env.process(self._ahead_agent(env, p, collector))
+            if st == "ahead" and p not in self._pallet_line:
+                env.process(self._enter_buffer(env, p, collector))
 
-    def _ahead_agent(self, env, p: str, collector: StatsCollector):
-        """前方空闲台座：沿本线槽位单向逐格前进（0h），到末端进返回缓冲。
+    # --- 槽位：按物理位置，不按节点名 -------------------------------------
+    def _slot_index(self, lid: str, node: str) -> int:
+        return int(self._line_node_slot.get(lid, {}).get(str(node), -1))
 
-        下一格被占就等 `_pallet_changed`；**不倒退**，也不被新梁直接领用。
+    def _slot_occupant(self, lid: str, idx: int, exclude: str = "") -> str:
+        """这个槽位此刻被谁占着；预留也算。缓冲中的台座不占线。"""
+        reserved = self._slot_reserved.get((lid, idx), "")
+        if reserved and reserved != exclude:
+            return str(reserved)
+        for q, st in self._pallet_state.items():
+            qs = str(q)
+            if qs == exclude or st == "buffered":
+                continue
+            if st not in ("start_idle", "ahead", "in_use", "ending"):
+                continue
+            if self._slot_index(lid, self._mover_pos.get(qs, "")) == idx:
+                return qs
+        return ""
+
+    def _slot_pushable(self, p: str) -> bool:
+        """只有空闲的 ahead 台座会被推走；ending 自己在前进，in_use/start_idle 是阻塞。"""
+        return self._pallet_state.get(p) == "ahead"
+
+    # --- 富余台座：线头优先排 ---------------------------------------------
+    def _staging_limit(self, lid: str) -> int:
+        """可放空台座的最后一个槽位下标。
+
+        产线**还有梁要产**时，最后一个是张拉/工作位，不能被空台座堵住；
+        富余台座只排到这里之前。整条线做完（剩余=0）才允许用满。
         """
-        lid = self._pallet_line.get(p, "")
-        slots = self._line_slots.get(lid, ())
+        n = len(self._line_slots.get(lid, []))
+        if n == 0:
+            return -1
+        if int(self._line_remaining.get(lid, 0)) > 0:
+            return n - 2
+        return n - 1
+
+    def _can_insert_at_head(self, lid: str, exclude: str = "") -> bool:
+        """线头能不能塞进一台空台座：从 0 起找第一个空位，前面的必须全是空台座。"""
+        limit = self._staging_limit(lid)
+        if limit < 0:
+            return False
+        slots = self._line_slots.get(lid, [])
+        free = -1
+        for i in range(0, limit + 1):
+            if self._slot_occupant(lid, i, exclude) == "":
+                free = i
+                break
+        if free < 0:
+            return False
+        for j in range(0, free):
+            q = self._slot_occupant(lid, j, exclude)
+            if q == "":
+                continue
+            if self._pallet_state.get(q) not in ("start_idle", "ahead"):
+                return False
+        return True
+
+    def _insert_at_head(self, p: str, lid: str, env, collector,
+                        from_buffer: bool = False) -> bool:
+        """把 p 放到线头；原线头空台座向线尾方向让一格（只让空台座）。"""
+        if not self._line_staging.get(lid):
+            return False
+        if not self._can_insert_at_head(lid, exclude=p):
+            return False
+        slots = self._line_slots.get(lid, [])
+        limit = self._staging_limit(lid)
+        free = -1
+        for i in range(0, limit + 1):
+            if self._slot_occupant(lid, i, p) == "":
+                free = i
+                break
+        if free < 0:
+            return False
+        # 从高往低挪：free-1 → free，…，0 → 1；只推空台座。
+        for j in range(free - 1, -1, -1):
+            q = self._slot_occupant(lid, j, p)
+            if q == "":
+                continue
+            self._place_pallet_on_line(q, lid, slots[j + 1], env.now,
+                                       collector, "stage_push")
+            self._pallet_state[q] = "ahead"
+        # p 从缓冲里拿走（如果是缓冲台座），释放它的米数。
+        if from_buffer:
+            key = str(self._pallet_parking.get(p, ""))
+            qbuf = self._pallet_buffer.get(key)
+            if qbuf is not None and p in qbuf:
+                qbuf.remove(p)
+            space = self._pallet_buffer_space.get(key)
+            if space is not None:
+                space.put(float(self._pallet_len.get(p, 0.0)))
+            self._free_buffer_offset(p)
+        self._pallet_line[p] = lid
+        self._pallet_state[p] = ("start_idle"
+                                 if int(self._line_remaining.get(lid, 0)) > 0
+                                 else "ahead")
+        if self._pallet_state[p] == "start_idle":
+            self._pallet_at_start[lid] = p
+        else:
+            self._pallet_at_start[lid] = ""
+        self._place_pallet_on_line(p, lid, slots[0], env.now, collector,
+                                   "stage_head")
+        self._notify_pallet(env)
+        return True
+
+    def _stage_line_head(self, lid: str, env, collector) -> None:
+        """富余/完工后，把本线在缓冲里的空台座按“线头优先”搬回线上。"""
+        if not self._line_staging.get(lid):
+            return
+        key = self._parking_key_for_zone(
+            str(self.cfg.lines[lid].zone) if lid in self.cfg.lines else "")
+        q = self._pallet_buffer.get(key)
+        if q is None:
+            return
         while True:
-            cur = self._mover_pos.get(p)
-            if cur not in slots:
-                break                      # 不在槽位上（老式池/配置偏移）→ 直接回收
-            i = slots.index(cur)
-            if i == len(slots) - 1:
-                break                      # 已到末端
-            nxt = slots[i + 1]
-            if self._slot_taken(nxt, p):
+            pick = ""
+            for p in list(q):
+                if str(self._pallet_line.get(p, "")) != lid:
+                    continue
+                if not self._buffered_pallet_ok(lid, str(p)):
+                    continue
+                pick = str(p)
+                break
+            if pick == "":
+                break
+            if not self._insert_at_head(pick, lid, env, collector,
+                                        from_buffer=True):
+                break
+            self._notify_pallet(env)
+
+    def _try_stage_returning(self, p: str, lid: str, env, collector) -> bool:
+        """卸梁后的空台座：如果本线在整理阶段，直接回线头，不进缓冲。"""
+        if not self._line_staging.get(lid):
+            return False
+        return self._insert_at_head(p, lid, env, collector, from_buffer=False)
+
+    def _note_beam_done(self, item: BeamItem, env, collector) -> None:
+        """一篇梁产完：剩余量减一；降到少于线上台座数就开始“线头优先排”。"""
+        bt = self.cfg.beam_types.get(str(item.beam_type))
+        lid = str(getattr(bt, "line", "")) if bt is not None else ""
+        if lid == "" or lid not in self._line_remaining:
+            return
+        n = max(0, int(self._line_remaining.get(lid, 0)) - 1)
+        self._line_remaining[lid] = n
+        if not self._line_staging.get(lid):
+            cap = len(self._line_local_pallets.get(lid, []))
+            if cap > 0 and n < cap:
+                self._line_staging[lid] = True
+        self._stage_line_head(lid, env, collector)
+
+    def _move_to_slot(self, env, p: str, lid: str, idx: int,
+                      reason: str, collector: StatsCollector) -> None:
+        node = self._line_slots[lid][idx]
+        self._place_pallet_on_line(p, lid, node, env.now, collector, reason)
+        self._notify_pallet(env)
+
+    def _reserve_range(self, lid: str, lo: int, hi: int, requester: str) -> None:
+        for i in range(lo + 1, hi + 1):
+            self._slot_reserved[(lid, i)] = requester
+
+    def _release_range(self, lid: str, lo: int, hi: int, requester: str) -> None:
+        for i in range(lo + 1, hi + 1):
+            if self._slot_reserved.get((lid, i)) == requester:
+                self._slot_reserved.pop((lid, i), None)
+
+    def _kick_to_buffer(self, env, p: str, collector: StatsCollector) -> None:
+        """把线尾的 ahead 台座送去缓冲（0h）；缓冲满时它停在末端等。"""
+        if self._pallet_state.get(p) in ("buffered", "ending"):
+            return
+        env.process(self._enter_buffer(env, p, collector))
+
+    def _clear_last_slot(self, env, lid: str, requester: str,
+                         collector: StatsCollector):
+        """当前不在槽位上的空台座要回末端时，先把末端腾出来。
+
+        末端已经有 `ending` 在等缓冲时直接返回 —— 允许叠着等（末端是排队区）。
+        """
+        slots = self._line_slots.get(lid, [])
+        if not slots:
+            return
+        last = len(slots) - 1
+        while True:
+            q = self._slot_occupant(lid, last, requester)
+            if q == "":
+                return
+            # 已经在末端等缓冲的空台座可以**叠着等**（旧模型也是这样）：
+            # 否则缓冲一满，最后一个格位就被它长期占死，后面的载梁台座永远进不来。
+            if self._pallet_state.get(q) == "ending":
+                return
+            if not self._slot_pushable(q):
                 yield self._pallet_changed
                 continue
-            yield env.timeout(0)           # 台座移动时间接口（首版 0h）
-            if self._slot_taken(nxt, p):
-                continue
-            self._place_pallet_on_line(p, lid, nxt, env.now, collector, "ahead")
-            self._notify_pallet(env)
-        yield from self._enter_buffer(env, p, collector)
+            self._kick_to_buffer(env, q, collector)
+            yield self._pallet_changed
 
-    def _slot_taken(self, node: str, me: str) -> bool:
-        """这个产线槽位此刻是否有人。**缓冲中的台座不算占位** —— 它已在返回轨上。"""
-        for q, st in self._pallet_state.items():
-            if q == me or st == "buffered":
+    def _can_stack_at_end(self, lid: str, hi: int, requester: str) -> bool:
+        """hi 之后的空台座能不能直接让到末端排队（后面没有载梁台座挡路）。
+
+        `ending`（回程中）和 `ahead`（空闲待命）都算空台座；`in_use` /
+        `start_idle` 是载梁/占位，不能让空车从它头上越过去。
+        """
+        slots = self._line_slots.get(lid, [])
+        for j in range(hi + 1, len(slots)):
+            q = self._slot_occupant(lid, j, requester)
+            if q == "":
                 continue
-            if st in ("start_idle", "ahead", "in_use", "ending") \
-                    and self._mover_pos.get(q) == node:
-                return True
-        return False
+            if self._pallet_state.get(q) not in ("ahead", "ending"):
+                return False
+        return True
+
+    def _stack_at_end(self, env, p: str, lid: str,
+                      collector: StatsCollector) -> None:
+        """把一台空台座让到末端排队（末端允许多台叠着等缓冲）。"""
+        n = len(self._line_slots[lid])
+        st = self._pallet_state.get(p)
+        self._move_to_slot(env, p, lid, n - 1,
+                           "ending" if st == "ending" else "push", collector)
+        if st == "ahead":
+            # ahead 没有自己的回程进程；送到末端后要正式排进缓冲队列。
+            self._kick_to_buffer(env, p, collector)
+
+    def _clear_range(self, env, lid: str, from_idx: int, to_idx: int,
+                     requester: str, collector: StatsCollector):
+        """把 (from_idx, to_idx] 清空，并给 requester 预留整段路径。
+
+        空台座（`ahead` / `ending`）按 no-overtaking 整块前移；`in_use` /
+        `start_idle` 是阻塞，等 `_pallet_changed` 再看。缓冲满时，空台座可以
+        直接叠到末端排队（末端允许多台），避免把 cure 位长期堵死。
+        """
+        slots = self._line_slots.get(lid, [])
+        if from_idx < 0 or to_idx < 0 or to_idx <= from_idx or to_idx >= len(slots):
+            return
+        n = len(slots)
+        while True:
+            hi = -1
+            occ = ""
+            for i in range(to_idx, from_idx, -1):
+                q = self._slot_occupant(lid, i, requester)
+                if q:
+                    hi, occ = i, q
+                    break
+            if hi < 0:
+                break
+            if not self._slot_pushable(occ):
+                # 缓冲满时，空台座（回程 `ending` / 待命 `ahead`）可以叠到末端
+                # 排队：否则它会把 cure 位长期堵死，而缓冲里可能全是别的规格、
+                # 没人来领。只允许后面没有载梁台座的情况，避免“空车超过载梁车”。
+                if (self._pallet_state.get(occ) in ("ahead", "ending")
+                        and hi < n - 1
+                        and self._can_stack_at_end(lid, hi, requester)):
+                    self._stack_at_end(env, occ, lid, collector)
+                    continue
+                yield self._pallet_changed
+                continue
+            free = -1
+            for j in range(hi + 1, n):
+                if self._slot_occupant(lid, j, requester) == "":
+                    free = j
+                    break
+            if free < 0:
+                # 右边没有空位，但这个空台座可以直接叠到末端排队（末端允许多台）。
+                if (hi < n - 1 and self._can_stack_at_end(lid, hi, requester)):
+                    self._stack_at_end(env, occ, lid, collector)
+                    continue
+                tail = self._slot_occupant(lid, n - 1, requester)
+                if tail != "" and self._slot_pushable(tail):
+                    self._kick_to_buffer(env, tail, collector)
+                yield self._pallet_changed
+                continue
+            # 把 [hi, free-1] 整块右移一格（从高往低，保证不倒车/不超车）。
+            blocked = False
+            for j in range(free - 1, hi - 1, -1):
+                q = self._slot_occupant(lid, j, requester)
+                if q != "" and not self._slot_pushable(q):
+                    blocked = True
+                    break
+            if blocked:
+                yield self._pallet_changed
+                continue
+            for j in range(free - 1, hi - 1, -1):
+                q = self._slot_occupant(lid, j, requester)
+                if q == "" or q == requester:
+                    continue
+                self._move_to_slot(env, q, lid, j + 1, "push", collector)
+        self._reserve_range(lid, from_idx, to_idx, requester)
+
+    def _advance_empty(self, env, p: str, collector: StatsCollector):
+        """卸梁后的空台座沿本线向前走（0h），每格先腾位置；到末端进缓冲。"""
+        lid = self._pallet_line.get(p, "")
+        slots = self._line_slots.get(lid, [])
+        if not lid or not slots:
+            yield from self._enter_buffer(env, p, collector)
+            return
+        self._pallet_state[p] = "ending"
+        self._notify_pallet(env)   # 状态变了：可能有人正等这个位置腾出来
+        while self._pallet_state.get(p) == "ending":
+            cur = self._slot_index(lid, self._mover_pos.get(p, ""))
+            if cur < 0:
+                yield from self._clear_last_slot(env, lid, p, collector)
+                break
+            if cur >= len(slots) - 1:
+                break
+            nxt = cur + 1
+            yield from self._clear_range(env, lid, cur, nxt, p, collector)
+            if self._pallet_state.get(p) != "ending":
+                self._release_range(lid, cur, nxt, p)
+                return
+            self._move_to_slot(env, p, lid, nxt, "ending", collector)
+            self._release_range(lid, cur, nxt, p)
+        if self._pallet_state.get(p) != "ending":
+            return
+        yield from self._enter_buffer(env, p, collector)
+        # 这台让位后可能空出了线头/线上槽位：再试一次把缓冲里的本线台座排上来。
+        if lid != "":
+            self._stage_line_head(lid, env, collector)
 
     def _enter_buffer(self, env, p: str, collector: StatsCollector):
         """末端 → 返回轨缓冲：按米占位，满了就等；状态先记 `ending`。"""
         if self._pallet_state.get(p) == "buffered":
+            return
+        lid_stage = self._pallet_line.get(p, "")
+        if lid_stage != "" and self._try_stage_returning(p, lid_stage, env, collector):
+            # 富余/完工阶段：空台座直接回线头，不进共享缓冲。
             return
         key = str(self._pallet_parking.get(p, ""))
         space = self._pallet_buffer_space.get(key)
@@ -1146,6 +1615,9 @@ class SimulationEngine:
         self._pallet_buffer.setdefault(key, []).append(p)
         self._emit_buffer_pos(p, key, off, env.now, collector)
         self._notify_pallet(env)
+        # 刚进缓冲的台座如果本线已在整理阶段、且线上还有位置，立刻回线头。
+        if lid_stage != "":
+            self._stage_line_head(lid_stage, env, collector)
 
     def _alloc_buffer_offset(self, key: str, length: float) -> float:
         """在返回缓冲里找第一个放得下的空档；返回从入场端算起的米数。
@@ -1178,7 +1650,9 @@ class SimulationEngine:
                          collector: StatsCollector) -> None:
         node = self._mover_pos.get(p, "")
         track = self._track_of(p) if p in self.cfg.movers else ""
-        collector.on_mover_pos(p, node, t, track, "buffer", key, offset_m)
+        # 带上车长：offset 是车头（区间起点），回放要把它换成车心。
+        collector.on_mover_pos(p, node, t, track, "buffer", key, offset_m,
+                               length_m=float(self._pallet_len.get(p, 0.0)))
 
     def _line_and_node_for_to(self, to_spec) -> tuple[str, str]:
         """目标位 → (所属产线, 命中节点)。多候选时取第一个能挂到产线上的。"""
@@ -1278,8 +1752,8 @@ class SimulationEngine:
                     end_p = self._ending_pallet_for(lid)
                     if end_p != "":
                         self._pallet_state[end_p] = "in_use"
-                        self._place_pallet_on_line(end_p, lid, target, env.now,
-                                                   collector, "ending_claim")
+                        # 先不落位：form 位置可能还被上一片梁占着。位置由
+                        # `pallet_to_form` 的 0h 腿在拿到 form 资源之后再落。
                         self._notify_pallet(env)
                         return end_p
                     # 本线有自己台座就等它回缓冲；没有本地台座的线才允许用队头。
@@ -1292,7 +1766,7 @@ class SimulationEngine:
                         space.put(float(self._pallet_len.get(p, 0.0)))
                     self._free_buffer_offset(p)
                     self._pallet_state[p] = "in_use"
-                    self._place_pallet_on_line(p, lid, target, env.now, collector, "claim")
+                    # 先不落位；等 form 资源拿到后由 0h 腿落位。
                     self._notify_pallet(env)
                     return p
             else:
@@ -1300,8 +1774,7 @@ class SimulationEngine:
                 end_p2 = self._ending_pallet_for(lid)
                 if end_p2 != "":
                     self._pallet_state[end_p2] = "in_use"
-                    self._place_pallet_on_line(end_p2, lid, target, env.now,
-                                               collector, "ending_claim")
+                    # 先不落位；等 form 资源拿到后由 0h 腿落位。
                     self._notify_pallet(env)
                     return end_p2
             yield self._pallet_changed
@@ -1320,29 +1793,34 @@ class SimulationEngine:
 
     def _relocate_empty_pallet(self, mover: str, to_spec, t: float,
                                collector: StatsCollector) -> None:
-        """把空台座"搬"到目标候选位所在的那条轨（0h，由龙门吊完成）。
+        """把空台座的**运行时轨道**切到目标线；**不挪位置**。
 
-        目标位通常是一组模板位；它们全在**本片梁那条前进线**的环上。改的是运行时
-        `_mover_track` + `_mover_pos`，**不动 `cfg.movers[...].track`** —— 配置是静态输入，
-        回放读 trace（`mover_pos` 会带上生效轨道）。找不到目标轨（配置错）就保持原样，
-        后面的轨道闸门会报出来。
+        目标位通常是一组模板位；`pallet_to_form` 的 form 资源可能还被上一片梁
+        占着。位置必须等 form 资源拿到后、由 0h 腿再落，否则台座会提前压在
+        模板位上（002 拆模、003 等模板班组时两个资源叠在 form4）。
+        这里只改 `_mover_track` / `_pallet_line`，不动 `cfg.movers[...].track`。
         """
         cands = ([str(to_spec)] if isinstance(to_spec, str)
                  else [str(x) for x in (to_spec or ())])
         if not cands:
             return
+        # 跨线/同区借来的空台座，从此按**目标线**的槽位向前回收；
+        # 否则它卸梁后会按 home 线的槽位找位置（xx 实测会走错线）。
+        lid_to, _node = self._line_and_node_for_to(cands)
+        if lid_to != "":
+            self._pallet_line[mover] = lid_to
         fallback = None
         for tid, td in self.cfg.tracks.items():
             hits = [n for n in cands if n in td.positions]
             if not hits:
                 continue
             if td.kind == "ring":
-                self._set_mover_pos(mover, hits[0], t, collector, "relocate", tid)
+                self._mover_track[mover] = tid
                 return
             if fallback is None:
-                fallback = (tid, hits[0])
+                fallback = tid
         if fallback is not None:
-            self._set_mover_pos(mover, fallback[1], t, collector, "relocate", fallback[0])
+            self._mover_track[mover] = fallback
 
     def _claim_pallet(self, mover: str, env) -> None:
         """从停车区领走一台台座（车位在代理进程里释放，这里是纯状态切换）。"""
@@ -1360,9 +1838,10 @@ class SimulationEngine:
             return
         if self._line_buffer_mode:
             # 线上循环：卸梁后只能向前到末端，再进返回缓冲；不倒退。
+            # 逐格前进：下一格有人就先让那台往前腾（0h），没有就原地等。
             if self._pallet_state.get(mover) == "buffered":
                 return
-            env.process(self._enter_buffer(env, mover, collector))
+            env.process(self._advance_empty(env, mover, collector))
             return
         self._pallet_state[mover] = "returning"
         ev = self._pallet_return_ev.get(mover)
@@ -1418,6 +1897,7 @@ class SimulationEngine:
         if produce_time is None:
             produce_time = ship_time
         collector.on_beam_done(beam, produce_time, ship_time)
+        self._note_beam_done(item, env, collector)
 
     # ------------------------------------------------------------------
     # 单步执行体（主路线与并行子路线共用；资源状态经 held 进出）
@@ -1483,6 +1963,11 @@ class SimulationEngine:
         #      时刻取 `env.now`（真拿到资源那一刻），不是 `t_start`（含排队的请求时刻），
         #      否则事件流会把"等了 135h 才轮到我"写成"我从 t=0 就在胎架上"。
         if step.at:
+            ld = self._loads.get(beam)
+            # 已经在载体上时，`_mark_load_at` 只核对载体位置，不占位置账；
+            # 没上车才需要等目标位置空出来。
+            if ld is None or ld.carrier is None:
+                yield from self._place_acquire(env, beam, step.at)
             self._mark_load_at(beam, step.at, env.now, collector)
 
         # 3) 工序节拍（wait_until="install"：等待到该梁架梁时刻，install_h 缺省视为 0）
@@ -1648,6 +2133,48 @@ class SimulationEngine:
         collector.on_wait_served(node, beam, env.now)
         return node, rq
 
+    def _reserve_line_board_target(self, env, resources, collector, to_spec,
+                                   beam, step, item):
+        """`pallet_to_form`：**先占模板位，再领台座**。
+
+        原来先领台座、后抢 form：form 还被上一片梁占着时，台座已经被放到
+        form 上，回放里两个资源重叠。这里先等 form 空闲，台座保持原状态
+        （线头/缓冲/线尾），拿到 form 后才领、再 0h 落位。
+        """
+        cands = ([to_spec] if isinstance(to_spec, str)
+                 else [str(x) for x in (to_spec or ())])
+        if not cands:
+            return "", None
+        if not bool(step.move.get("occupy")):
+            return cands[0], None
+        usable = [str(n) for n in cands if str(n) in resources]
+        if not usable:
+            return cands[0], None
+        if len(usable) == 1:
+            node = usable[0]
+            collector.on_wait_start(node, beam, step.name, env.now)
+            rq = self._req(resources, node, item)
+            yield rq
+            collector.on_wait_served(node, beam, env.now)
+            return node, rq
+        pending = []
+        for node in usable:
+            collector.on_wait_start(node, beam, step.name, env.now)
+            pending.append((node, resources[node], self._req(resources, node, item)))
+        yield env.any_of([rq for _n, _r, rq in pending])
+        chosen = None
+        for node, res, rq in pending:
+            if rq.triggered:
+                if chosen is None:
+                    chosen = (node, rq)
+                else:
+                    res.release(rq)
+            else:
+                rq.cancel()
+        node, rq = chosen
+        collector.on_wait_served(node, beam, env.now)
+        return node, rq
+
     def _exec_move(self, env, item, step, resources, collector, held, bound):
         """纯移动步：独占移动体 → 逐腿逐边占段走行 → 到位。
 
@@ -1715,8 +2242,21 @@ class SimulationEngine:
         #     对龙门吊这是**必须**的：存梁位靠"装车"（`to_truck`）腾出来，而装车又要用龙门吊 ——
         #     若先独占龙门吊再排队等台座，就没人腾得出台座（死锁）。
         #     池要现派车时目标位依赖抽到的那台车，只能等派完车、出发前再占（见 ②）。
+        # `pallet_to_form`：**先等模板位空闲，再领台座**。
+        # 否则 form 还被上一片梁占着时，领到的台座会提前压在模板位上，
+        # 回放里就是"002 拆模、003 等模板班组，两个资源叠在 form4"。
+        board_pre = (self._line_buffer_mode and pool is not None and want_bind
+                     and bool(step.move.get("empty_by_gantry")))
+        board_to = ""
+        board_occ = None
+        if board_pre:
+            board_to, board_occ = yield from self._reserve_line_board_target(
+                env, resources, collector, to_spec, beam, step, item)
+
         occ_rq = None
         to = ""
+        if board_pre:
+            to, occ_rq = board_to, board_occ
         claimed_transient = False
 
         # 线上循环模型：pallet_to_form（`empty_by_gantry`）从「本线起始位 → 返回缓冲」
@@ -1811,7 +2351,8 @@ class SimulationEngine:
         #     顺序不能反：存梁位靠"装车"（`to_truck`）腾出来，而装车又要用龙门吊；
         #     若先独占龙门吊再排队等台座，四个台座全被等装车的梁占着、龙门吊又被等台座的梁
         #     占着，谁也动不了（实测就是这么死锁的）。
-        if isinstance(to_spec, str) or pool is None or mv_name in bound:
+        if (not board_pre
+                and (isinstance(to_spec, str) or pool is None or mv_name in bound)):
             to, occ_rq = yield from self._reserve_target(
                 env, resources, collector, mv_name, to_spec, beam, step, item)
 
@@ -1882,9 +2423,27 @@ class SimulationEngine:
             # 腿名报**裸步名**，"空不空"由 `dh` 这个**字段**说 —— 不再把物理事实编码进
             # 字符串、再让回放 `contains("@")` 解析回来（godot/TODO.md 第 13 条第 2 步）。
             dh = leg.kind == LEG_DEADHEAD
+            # 线上单轨：这条腿要走过的槽位（from, to]，先让空台座腾开再走，
+            # 并把整段路径预留住，免得走行途中又被别的空台座塞回来。
+            move_lid = ""
+            move_lo = move_hi = -1
+            if str(mv_name) in self._pallet_line:
+                target_lid = self._station_line.get(str(leg.to), "")
+                if target_lid != "":
+                    cur_node = self._mover_pos.get(mv_name, "")
+                    fi = self._slot_index(target_lid, cur_node)
+                    ti = self._slot_index(target_lid, str(leg.to))
+                    if ti >= 0:
+                        lo = fi if fi >= 0 else ti - 1
+                        if ti > lo:
+                            yield from self._clear_range(
+                                env, target_lid, lo, ti, str(mv_name), collector)
+                            move_lid, move_lo, move_hi = target_lid, lo, ti
             if zero_empty and dh:
                 t_leg = env.now
                 self._set_mover_pos(mv_name, leg.to, env.now, collector, "empty_gantry")
+                if move_lid:
+                    self._release_range(move_lid, move_lo, move_hi, str(mv_name))
                 collector.on_step(beam, step.name, t_leg, env.now, dh=True)
                 continue
             # 载运腿开头 = **挂钩/上车那一刻**（取件点）。已在车上（如台车从模板位
@@ -1911,15 +2470,29 @@ class SimulationEngine:
                 resources[ek].release(rq)
                 collector.on_release(ek, beam, t_rel)
                 self._mover_pos[mv_name] = b
+                if str(mv_name) in self._pallet_line:
+                    # 载梁台座走过一格：原先被它占着的槽位空出来了，
+                    # 等位置的台座要能被唤醒（否则会在 `_pallet_changed` 上死等）。
+                    self._notify_pallet(env)
+                    lid_mv = str(self._pallet_line.get(str(mv_name), ""))
+                    if lid_mv != "":
+                        self._stage_line_head(lid_mv, env, collector)
                 s = self._mover_stats.setdefault(mv_name, [0, 0.0, 0.0])
                 s[1] += length_m          # 累计米
                 s[2] += length_m / speed_h  # 累计小时
             if leg_edges:  # 该腿实际走了路才算一趟
                 self._mover_stats[mv_name][0] += 1
+            if move_lid:
+                self._release_range(move_lid, move_lo, move_hi, str(mv_name))
             collector.on_step(beam, step.name, t_leg, env.now, dh=dh)
 
         # ④ 到位：只有"本步临时取的"才释放（绑定的那台要留给后续 move 用）
         self._mover_pos[mv_name] = to
+        if str(mv_name) in self._pallet_line:
+            self._notify_pallet(env)   # 让等这个槽位空出来的台座重新检查
+            lid_mv2 = str(self._pallet_line.get(str(mv_name), ""))
+            if lid_mv2 != "":
+                self._stage_line_head(lid_mv2, env, collector)
 
         # ④' 荷载落下 / 补挂。这台车往后还带不带它，判据就一个 —— **移动体留不留**：
         #   · 留（`bind` 的池车、或复用本梁早先绑定的那台）：荷载一直跟着它走

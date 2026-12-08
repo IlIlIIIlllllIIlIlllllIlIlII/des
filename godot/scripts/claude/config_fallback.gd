@@ -771,7 +771,7 @@ static func _build_scenario(layout: YardLayout, plan: DemandPlan, warnings: Arra
 	# 老式（非台车）工序链仍是 `acquire storage/form/...` 的扁平池，不能改成 0。
 	var per_site := has_pallet and GeneratorUtil.has_gantry(layout)
 	if per_site:
-		for stype in ["storage", "form", "cure", "bed"]:
+		for stype in ["storage", "form", "cure", "tension", "bed"]:
 			for sid in _station_ids_by_type(layout, stype):
 				var key := str(sid)
 				s.extra_resources[key] = 1
@@ -850,7 +850,7 @@ static func _station_label(layout: YardLayout, id: String) -> String:
 	for s in layout.stations:
 		var sd := s as StationDef
 		if sd.id == id:
-			return sd.label if sd.label != "" else id
+			return sd.display_label()
 	return ""
 
 
@@ -1042,6 +1042,7 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 		var jig_specs := {}
 		var cures: Array = []
 		var cure_specs := {}
+		var tensions: Array = []
 		var beds: Array = []
 		var bed_specs := {}
 		var pallets: Array = []
@@ -1092,6 +1093,9 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 					cures.append(sd.id)
 					# 养护棚只看梁长，不看截面（棚子不区分箱/T）。
 					cure_specs[sd.id] = {"length_m": _station_length(sd)}
+				"tension":
+					# 张拉压浆工位：每条线一个；台座载梁从养护棚开到这里。
+					tensions.append(sd.id)
 				"bed":
 					beds.append(sd.id)
 					bed_specs[sd.id] = {
@@ -1186,6 +1190,7 @@ static func line_contexts(layout: YardLayout) -> Dictionary:
 			"line_spec_mixed": spec_mixed,
 			"line_molds": line_molds,
 			"cures": cures, "cure_specs": cure_specs,
+			"tensions": tensions,
 			"beds": beds, "bed_specs": bed_specs,
 			"stations": stations, "storage": storage, "storage_specs": storage_specs,
 			"truck": trucks, "truck_specs": truck_specs,
@@ -1409,9 +1414,81 @@ static func line_context_accepts_type(ctx: Dictionary, t: BeamTypeDef) -> bool:
 		var ids: Array = ctx.get(str(slot[0]), [])
 		if ids.is_empty():
 			continue
-		if _specs_for_type(ids, ctx.get(str(slot[1]), {}), t).is_empty():
+		# 存梁台座与承梁工位都按梁长/截面**精确匹配**（`_storage_ids_for_type`
+		# 现在就是 `_specs_for_type` 的别名）。工艺面板和生成器的硬错同一口径。
+		var compatible: Array = []
+		if str(slot[0]) == "storage":
+			compatible = _storage_ids_for_type(ids, ctx.get(str(slot[1]), {}), t)
+		else:
+			compatible = _specs_for_type(ids, ctx.get(str(slot[1]), {}), t)
+		if compatible.is_empty():
 			return false
 	return true
+
+
+## 产线为什么装不下这个梁型：逐条返回人话原因（面板红字/悬停提示用）。
+## 与 `line_context_accepts_type()` 同口径；后者只答 true/false，这里答"卡在哪"。
+static func line_context_reject_reasons(ctx: Dictionary, t: BeamTypeDef) -> PackedStringArray:
+	var out := PackedStringArray()
+	if ctx.is_empty() or t == null:
+		out.append("产线上下文为空")
+		return out
+	var sec := t.section.strip_edges()
+	var tm := t.mold.strip_edges()
+	if sec == "" or not SPEC_SECTIONS.has(sec):
+		out.append("梁型缺截面或截面非法")
+	if t.length_m <= 0.0:
+		out.append("梁型缺梁长")
+	if not SPEC_TYPE_MOLDS.has(tm):
+		out.append("梁型边中写法非法")
+	if not out.is_empty():
+		return out
+	if bool(ctx.get("line_spec_mixed", false)):
+		out.append("本线模板位规格不一致（梁长/截面/边中有混）")
+	if not bool(ctx.get("line_has_length_spec", false)):
+		out.append("本线模板位没声明梁长/截面，无法判断可产")
+	if not is_equal_approx(float(ctx.get("line_length_m", 0.0)), t.length_m):
+		out.append("线梁长 %.0fm ≠ 梁型 %.0fm"
+			% [float(ctx.get("line_length_m", 0.0)), t.length_m])
+	if str(ctx.get("line_section", "")) != sec:
+		out.append("线截面 %s ≠ 梁型 %s"
+			% [str(ctx.get("line_section", "")), sec])
+	if _forms_for_type(ctx, t).is_empty():
+		out.append("没有兼容模板位（梁长/截面/边中/模板种类不匹配）")
+	var need := "%.0fm/%s" % [t.length_m, sec]
+	for slot in [["storage", "storage_specs", "存梁台座"],
+			["cures", "cure_specs", "养护位"],
+			["beds", "bed_specs", "制梁台座"],
+			["truck", "truck_specs", "装车台"]]:
+		var ids: Array = ctx.get(str(slot[0]), [])
+		if ids.is_empty():
+			continue
+		var specs: Dictionary = ctx.get(str(slot[1]), {})
+		var compatible: Array = []
+		if str(slot[0]) == "storage":
+			compatible = _storage_ids_for_type(ids, specs, t)
+		else:
+			compatible = _specs_for_type(ids, specs, t)
+		if compatible.is_empty():
+			out.append("%s不匹配：现有 [%s]；梁型需要 %s"
+				% [str(slot[2]), _spec_texts(ids, specs), need])
+	return out
+
+
+## 把若干站位的规格写成简短人话：`storage=40m/t; o2=30m/box`。
+static func _spec_texts(ids: Array, specs: Dictionary) -> String:
+	var parts := PackedStringArray()
+	for sid in ids:
+		var sp: Dictionary = specs.get(str(sid), {})
+		var sl := float(sp.get("length_m", 0.0))
+		var ss := str(sp.get("section", ""))
+		var one := str(sid)
+		if sl > 0.0:
+			one += " %.0fm" % sl
+		if ss != "":
+			one += "/" + ss
+		parts.append(one)
+	return "; ".join(parts)
 
 
 ## 某个梁型可产的全部产线（升序）。界面只调这一个，不许自己再推一套匹配。
@@ -1504,20 +1581,11 @@ static func _specs_for_type(ids: Array, specs: Dictionary, t: BeamTypeDef) -> Ar
 	return out
 
 
-## 存梁位与"承梁工位"不同：它是一片场地/台座，长的能放短的，截面也不挑。
-## 只用梁长做上界（台座没写梁长 = 通用位）。用精确相等会把"一个 40m 存梁台座
-## 放 30m/25m 梁"判成不兼容，xx 的单存梁站因此生成不出配置。
+## 存梁台座也按**梁长/截面精确匹配**（用户 2026-12-07 定）：30m 梁不能放
+## 40m 的存梁台座，也不能混截面。未写规格的存梁位仍是通用位。
+## 历史注释里"长的能放短的"是旧口径，已废弃 —— 布局必须按规格准备存梁台座。
 static func _storage_ids_for_type(ids: Array, specs: Dictionary, t: BeamTypeDef) -> Array:
-	var out: Array = []
-	for sid in ids:
-		var sp: Dictionary = specs.get(sid, {})
-		var sl := float(sp.get("length_m", 0.0))
-		if sl <= 0.0:
-			out.append(sid)          # 通用位
-			continue
-		if t.length_m <= 0.0 or sl + 1e-6 >= t.length_m:
-			out.append(sid)
-	return out
+	return _specs_for_type(ids, specs, t)
 
 
 static func _storage_for_type(ctx: Dictionary, t: BeamTypeDef) -> Array:
@@ -2017,6 +2085,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var steps: Array = []
 	var form_ids: Array = ctx.get("forms", []) as Array
 	var cure_ids: Array = ctx.get("cures", []) as Array
+	var tension_ids: Array = ctx.get("tensions", []) as Array
 	var storage_ids: Array = ctx.get("storage", []) as Array
 	var truck_ids: Array = ctx.get("truck", []) as Array
 	var pool_name := str(ctx.get("pallet_pool", ""))
@@ -2029,6 +2098,7 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var line_id := str(ctx.get("line_id", "?"))
 	var form_id := str(form_ids[0]) if not form_ids.is_empty() else ""
 	var cure_id := str(cure_ids[0]) if not cure_ids.is_empty() else ""
+	var tension_id := str(tension_ids[0]) if not tension_ids.is_empty() else ""
 	var storage_id := str(storage_ids[0]) if not storage_ids.is_empty() else ""
 	var truck_id := str(truck_ids[0]) if not truck_ids.is_empty() else ""
 	var has_storage := not storage_ids.is_empty()
@@ -2165,24 +2235,37 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 				_:
 					pass
 
-	# 5) 返程线：蒸养 → 张拉 → 压浆
+	# 5) 蒸养 → （本线有张拉压浆工位时）台座载梁开过去 → 张拉 → 压浆
 	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
 	steps.append(_fixed_step("cure", float(process_default("cure")[1])))
+	var tension_used := false
+	if not tension_ids.is_empty() and layout.pallet_return_mode == "line_buffer":
+		# 先把养护位腾出来，再去占张拉位；张拉/压浆都在台座上做，台座继续绑着。
+		var lc0 := RouteStep.new()
+		lc0.name = "leave_cure"
+		lc0.release_slot = true
+		steps.append(lc0)
+		# 不写 from：台座此刻就在本线某个养护位上，载梁直接开去张拉位。
+		steps.append(_line_pool_move_step("pallet_to_tension", [], tension_ids,
+			false, true, pool_name))
+		tension_used = true
 	steps.append(_tri_step("tension", process_default("tension"),
 		_with_crew(["tension_jack"], ctx, "tension"), []))
 	steps.append(_tri_step("grout", process_default("grout"),
 		_with_crew(["grout_machine"], ctx, "grout"), []))
-	# 梁被吊走 → 腾出养护棚（否则那座棚一直占着，后面的梁排不进来）
-	var lc := RouteStep.new()
-	lc.name = "leave_cure"
-	lc.release_slot = true
-	steps.append(lc)
+	if not tension_used:
+		# 没有张拉工位：保持旧行为 —— 梁被吊走后腾出养护棚。
+		var lc := RouteStep.new()
+		lc.name = "leave_cure"
+		lc.release_slot = true
+		steps.append(lc)
 
 	# 6) 龙门吊卸到存梁（「move」= 产成语义：入存梁区）
 	if use_slots:
 		steps.append(_slot_move_step("move", storage_ids, gantry_pool))
 	elif gantry_pool != "" and has_storage:
-		steps.append(_move_step("move", cure_id, storage_id, gantry_pool))
+		var lift_from := tension_id if tension_used else cure_id
+		steps.append(_move_step("move", lift_from, storage_id, gantry_pool))
 	var ps := RouteStep.new()
 	ps.name = "place_storage"
 	# 梁已落到存梁位 → 台座可以放走了（存梁位留着）。
@@ -2195,6 +2278,12 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 		ps.hold = ["storage"]
 	ps.release = ["bed"]
 	steps.append(ps)
+	if tension_used:
+		# 梁已吊走；张拉位这时才腾出来，台座在 place_storage 里已 release_bound。
+		var lt := RouteStep.new()
+		lt.name = "leave_tension"
+		lt.release_slot = true
+		steps.append(lt)
 
 	# 7) 头换向：空台车从返程线末端回到正线首端（紧随卸梁，别被 wait_install 拖后）
 	#    新模型里空台座由龙门吊 0h 搬到下一片梁的模板位（在 `pallet_to_form` 上），

@@ -364,11 +364,15 @@ static func polyline_length(pts: PackedVector2Array) -> float:
 
 
 ## 返回缓冲里的连续位置：buffer = `parking_<zone>`（或裸 zone），
-## offset_m 从**线尾入场端**算起。找不到返回轨返回 `Vector2.INF`，调用方退回节点锚点。
+## offset_m 是**台座车头**从线尾入场端算起的米数（模型里的区间起点）。
+## `length_m` 是这台车沿轨长度；给了它才把点换算成**车体中心**，
+## 即 `偏移 + 半车长`，否则第一台会有一半画到轨道外、长短车之间忽缝忽叠。
+## 找不到返回轨返回 `Vector2.INF`，调用方退回节点锚点。
 ##
 ## 后端只发 offset（米），不关心布局怎么画；这里把 zone 映射到 layout 的
 ## `role='return'` 轨，并按"离本区前进线线尾更近"的那一端作为起点。
-static func buffer_point(layout: YardLayout, buffer: String, offset_m: float) -> Vector2:
+static func buffer_point(layout: YardLayout, buffer: String, offset_m: float,
+		length_m: float = 0.0) -> Vector2:
 	if layout == null:
 		return Vector2.INF
 	var zone := buffer
@@ -409,7 +413,17 @@ static func buffer_point(layout: YardLayout, buffer: String, offset_m: float) ->
 		other = a
 	var dir := (other - entry).normalized()
 	var len_px := a.distance_to(b)
-	var off_px := clampf(offset_m / maxf(layout.scale_m_per_px, 1e-3), 0.0, len_px)
+	var scale := maxf(layout.scale_m_per_px, 1e-3)
+	var len_m := len_px * scale
+	# offset 是**车头**（区间起点），框画在中心上：中心 = offset + 半车长。
+	# 再夹在轨道内，第一台就不会探出入场端，最后一台也不会越过另一端。
+	var half := maxf(length_m, 0.0) * 0.5
+	var center_m := offset_m + half
+	if length_m > 0.0:
+		var lo := minf(half, len_m * 0.5)
+		var hi := maxf(len_m - half, len_m * 0.5)
+		center_m = clampf(center_m, lo, hi)
+	var off_px := clampf(center_m / scale, 0.0, len_px)
 	return entry + dir * off_px
 
 

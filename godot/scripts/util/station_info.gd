@@ -8,7 +8,8 @@ extends RefCounted
 ##   pallet → 截面 · 长度
 ##   storage→ 截面 · 长度
 ## 没填也要写“截面 不区分 / 未配置长度”，否则用户会忘记自己没配。
-## 其它资源（龙门吊/钢筋/养护/装车/设备）没有梁规格概念，退回速度或 id。
+## 张拉压浆工位只按梁长（画框大小），没有截面/边中。
+## 其它资源（龙门吊/钢筋/装车/设备）没有梁规格概念，退回速度或 id。
 
 const SECTIONS := {
 	"box": "小箱梁",
@@ -28,9 +29,9 @@ const PARTS := {
 }
 
 const SPEC_TYPES := ["form", "jigs", "pallet", "storage",
-	"cure", "curing", "truck", "bed"]
-## 养护棚只按梁长区分，没有截面。
-const LENGTH_ONLY_TYPES := ["cure", "curing"]
+	"cure", "curing", "tension", "truck", "bed"]
+## 养护棚、张拉压浆工位只按梁长区分，没有截面。
+const LENGTH_ONLY_TYPES := ["cure", "curing", "tension"]
 
 
 static func spec_line(sd: StationDef) -> String:

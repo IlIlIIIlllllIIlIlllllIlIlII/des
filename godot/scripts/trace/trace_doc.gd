@@ -48,8 +48,8 @@ var mover_segs: Dictionary = {}
 ## 所以"连续的、同名 step、同一片梁**且同一个 dh**"就是一条腿（v3 起腿名是裸步名，
 ## 空驶腿与载运腿同名，不带 dh 会把它们并成一条）。
 var mover_legs: Dictionary = {}
-## 移动体瞬时位置快照：mover -> [{node, t, track}]（按 t 升序）。
-## 只由 0h 位移产生（空台座调度、ahead 前进、回缓冲、跨线重定位）。
+## 移动体瞬时位置快照：mover -> [{node, t, track, buffer, offset_m, length_m}]（按 t 升序）。
+## 只由 0h 位移产生（空台座调度、按需腾位、回缓冲、跨线重定位）。
 ## **不是运动描述**：`mover_at()` 的口径是"仍在段内 → 段插值；否则 → 最近的快照"。
 ## 以后这些位移改成真实走行时，段事件自然接管，这里可以继续发或停发。
 ## 老 trace 没有这类事件，表为空，回放保持旧行为。
@@ -256,14 +256,16 @@ func _build_mover_positions() -> void:
 		var track := str(e.get("track", ""))
 		var buf := str(e.get("buffer", ""))
 		var off := float(e.get("offset_m", -1.0))
+		var lm := float(e.get("length_m", 0.0))
 		var last = lst.back() if not lst.is_empty() else null
 		if last != null and str((last as Dictionary)["node"]) == node \
 				and str((last as Dictionary)["track"]) == track \
 				and str((last as Dictionary).get("buffer", "")) == buf \
-				and absf(float((last as Dictionary).get("offset_m", -1.0)) - off) < 1e-9:
+				and absf(float((last as Dictionary).get("offset_m", -1.0)) - off) < 1e-9 \
+				and absf(float((last as Dictionary).get("length_m", 0.0)) - lm) < 1e-9:
 			continue
 		lst.append({"node": node, "t": float(e.get("t", 0.0)), "track": track,
-			"buffer": buf, "offset_m": off})
+			"buffer": buf, "offset_m": off, "length_m": lm})
 	# 事件已按 t 稳定排序；这里再兜一层，防止同 t 的快照顺序被后端改掉。
 	for mv2 in mover_positions:
 		(mover_positions[mv2] as Array).sort_custom(
@@ -534,8 +536,8 @@ func mover_at(mover_name: String, t: float) -> Dictionary:
 		var p := p0 as Dictionary
 		if float(p["t"]) > t + 1e-9:
 			break
-		# 开局时刻的 0h 位移（ahead 台座级联进缓冲）不覆盖第一帧：
-		# 回放停在 t=0 时应看到布局的初始分布，而不是"刚开局就全挤在线尾"。
+		# 开局时刻的 0h 位移（老式池台座进缓冲、跨线重定位等）不覆盖第一帧：
+		# 回放停在 t=0 时应看到布局的初始分布。
 		# 段事件（真实走行）仍优先于这条规则。
 		if t <= 0.0 and float(p["t"]) <= 0.0:
 			continue
@@ -566,9 +568,10 @@ func mover_at(mover_name: String, t: float) -> Dictionary:
 			at = last_track
 		return {"from": str(anchor["node"]), "to": "", "u": 0.0, "dh": false,
 			"track": at, "buffer": str(anchor.get("buffer", "")),
-			"offset_m": float(anchor.get("offset_m", -1.0))}
+			"offset_m": float(anchor.get("offset_m", -1.0)),
+			"length_m": float(anchor.get("length_m", 0.0))}
 	return {"from": last_node, "to": "", "u": 0.0, "dh": false,
-		"track": last_track, "buffer": "", "offset_m": -1.0}
+		"track": last_track, "buffer": "", "offset_m": -1.0, "length_m": 0.0}
 
 
 ## 移动体在 t 时刻**生效的轨道**（跨线重定位后与 meta.movers.track 不同）。

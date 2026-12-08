@@ -979,12 +979,13 @@ func _resource_label(key: String) -> String:
 		"grout_machine": return "压浆设备"
 		"bed": return "移动台座"
 		"curing_shed": return "养护棚"
-	# 布局里真实的站：用它自己的中文名。
+	# 布局里真实的站：用它自己的中文名；label 为空时按站型兜底，
+	# 不能直接露出节点 id（张拉压浆工位尤其明显）。
 	if _layout_snap != null:
 		for s0 in _layout_snap.stations:
 			var sd := s0 as StationDef
-			if sd.id == k and sd.label.strip_edges() != "":
-				return sd.label.strip_edges()
+			if sd.id == k:
+				return sd.display_label()
 	# 按规格全场共享的胎架没有独立站，key 是合成的（`jig_25_box` 等）。
 	var jig := _jig_label_from_key(k)
 	if jig != "":
@@ -1338,9 +1339,38 @@ func _refresh_flow_status() -> void:
 			missing += 1
 	if missing > 0:
 		txt += " · 缺胎架 %d 条（展开产线看提示）" % missing
+	# 不可产梁型：红线的 tooltip 已有逐条原因，这里再摘一条到状态栏，
+	# 免得用户不知道要悬停。
+	var red := 0
+	var first_reason := ""
+	for t0 in _types:
+		var t := t0 as BeamTypeDef
+		if not _spec_complete(t):
+			continue
+		var ok := false
+		for lid in _line_ctxs:
+			if ConfigFallback.line_context_accepts_type(
+					_line_ctxs[lid] as Dictionary, t):
+				ok = true
+				break
+		if ok:
+			continue
+		red += 1
+		if first_reason == "":
+			var rs := ConfigFallback.line_context_reject_reasons(
+				_line_ctxs.get(str(t.line), {}) as Dictionary, t)
+			if not rs.is_empty():
+				first_reason = "%s：%s" % [_type_label(t.key), str(rs[0])]
+	if red > 0:
+		# 原因放最前面、用错误色 —— 不让用户先点运行才知道为什么红。
+		var red_txt := "⚠ 不可产 %d 条：%s" % [
+			red, first_reason if first_reason != "" else "悬停红线看每条线的具体原因"]
+		txt = red_txt + "\n" + txt
 	if not errs.is_empty():
 		txt += " · 错误 %d 条：%s" % [errs.size(), str(errs[0])]
 	_flow_status.text = txt
+	_flow_status.add_theme_color_override("font_color",
+		UiStyle.ERR if red > 0 else UiStyle.MUTED)
 
 
 func _muted(text: String) -> Label:
@@ -2013,11 +2043,33 @@ func _line_view(t: BeamTypeDef) -> Dictionary:
 		var want := "%s %sm" % [_label_of(SECTIONS, t.section), _num(t.length_m)]
 		if t.mold != "":
 			want += "（%s）" % _label_of(MOLDS, t.mold)
+		# **红要红得明白**：逐条列出每条线卡在哪（梁长/截面/模板/存梁台座…
+		# ），不再只写"线规格/模板位/工位对不上"。悬停即可看到。
+		var why := PackedStringArray()
+		var lids: Array = _line_ctxs.keys()
+		lids.sort()
+		var bound_badge := ""
+		var first_badge := ""
+		for lid in lids:
+			var rs := ConfigFallback.line_context_reject_reasons(
+				_line_ctxs[lid] as Dictionary, t)
+			if rs.is_empty():
+				continue
+			why.append("%s：%s" % [str(lid), "；".join(rs)])
+			var badge := _short_reason(rs)
+			if first_badge == "":
+				first_badge = badge
+			if str(lid) == str(t.line):
+				bound_badge = badge
+		var detail := "\n".join(why)
+		var badge2 := bound_badge if bound_badge != "" else first_badge
 		if str(t.line) != "":
-			return {"text": "%s ✗" % t.line, "color": UiStyle.ERR,
-				"tip": "当前绑定 %s 装不下 %s（线规格/模板位/工位对不上）" % [t.line, want]}
+			# 红格子上直接带一个短原因（台座/养护/模板/线规格…），
+			# 不用悬停也知道卡在哪；完整原因仍在 tooltip。
+			return {"text": "%s ✗%s" % [t.line, badge2], "color": UiStyle.ERR,
+				"tip": "当前绑定 %s 装不下 %s\n%s" % [t.line, want, detail]}
 		return {"text": "无匹配", "color": UiStyle.ERR,
-			"tip": "没有产线能产 %s（截面/梁长/边中/模板位必须完全一致）" % want}
+			"tip": "没有产线能产 %s\n%s" % [want, detail]}
 	if ids.size() == 1:
 		return {"text": str(ids[0]), "color": UiStyle.OK,
 			"tip": "唯一匹配：已自动写入产线 %s（保存后生效）" % str(ids[0])}
@@ -2028,6 +2080,28 @@ func _line_view(t: BeamTypeDef) -> Dictionary:
 				% [ids.size(), all, t.line]}
 	return {"text": _short_ids(ids), "color": UiStyle.WARN,
 		"tip": "匹配 %d 条：%s；多条匹配不自动挑，先在布局里统一产线规格" % [ids.size(), all]}
+
+
+## 红线格子里的短原因标签（完整原因在 tooltip）。
+func _short_reason(reasons: PackedStringArray) -> String:
+	if reasons.is_empty():
+		return ""
+	var s := str(reasons[0])
+	if s.contains("存梁"):
+		return "台座"
+	if s.contains("养护"):
+		return "养护"
+	if s.contains("模板"):
+		return "模板"
+	if s.contains("线梁长") or s.contains("线截面") or s.contains("线规格"):
+		return "线规格"
+	if s.contains("制梁"):
+		return "制梁"
+	if s.contains("装车"):
+		return "装车"
+	if s.contains("边中"):
+		return "边中"
+	return "不匹配"
 
 
 func _join_ids(ids: Array) -> String:

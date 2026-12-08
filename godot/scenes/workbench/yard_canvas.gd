@@ -599,7 +599,7 @@ class ScreenLabelLayer:
 			entries.append({
 				"sd": sd, "sp": sp, "half": half, "prio": prio,
 				"moving": sd.type in ["pallet", "mover"],
-				"title": sd.label if sd.label != "" else sd.id,
+				"title": sd.display_label(),
 				"sub": StationInfo.spec_line(sd),
 			})
 		entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:

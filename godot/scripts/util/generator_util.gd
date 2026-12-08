@@ -375,7 +375,8 @@ static func build_tracks_from_rails(layout: YardLayout) -> void:
 		_build_raceway(layout)
 		_write_back_rail_station_pos(layout)   # 后置条件，见该函数的注释
 		return
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs", "bed"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "tension",
+		"load", "jigs", "bed"]
 	layout.tracks.clear()
 	layout.movers.clear()
 	layout.mover_pools.clear()
@@ -793,7 +794,8 @@ static func _build_raceway(layout: YardLayout) -> void:
 
 
 static func _build_non_pallet_rings(layout: YardLayout) -> void:
-	const SERVED := ["storage", "truck", "rebar", "form", "cure", "load", "jigs", "bed"]
+	const SERVED := ["storage", "truck", "rebar", "form", "cure", "tension",
+		"load", "jigs", "bed"]
 	# 每个工区几条龙门吊轨 —— 决定池名是否要带轨 id（本版约定每区一条，多条由 zone_errors 报）
 	var sole_zone := _sole_layout_zone(layout)
 	var rails_by_zone := {}

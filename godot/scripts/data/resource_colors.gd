@@ -6,8 +6,8 @@ extends RefCounted
 ## 用途：画布站点的颜色 + 左侧资源面板按钮的颜色，两处共用这一张表。
 ##
 ## 键 = 资源种类：
-##   form / jigs / jigs_top / jigs_bottom / rebar / cure / curing / storage /
-##   truck / mover / pallet / bed / equipment
+##   form / jigs / jigs_top / jigs_bottom / rebar / cure / curing / tension /
+##   storage / truck / mover / pallet / bed / equipment
 ##
 ## 文件格式（颜色用 `#RRGGBB`）：
 ## ```json
@@ -31,6 +31,7 @@ const DEFAULTS := {
 	"rebar": Color(0.55, 0.55, 0.60),
 	"cure": Color(0.45, 0.75, 0.85),
 	"curing": Color(0.45, 0.75, 0.85),
+	"tension": Color(0.85, 0.55, 0.30),
 	"storage": Color(0.65, 0.70, 0.35),
 	"truck": Color(0.90, 0.60, 0.25),
 	"mover": Color(0.90, 0.35, 0.35),

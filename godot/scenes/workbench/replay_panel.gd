@@ -549,6 +549,7 @@ func _res_keys_for_type(sd: StationDef) -> Array:
 		# 老式模型仍是扁平的 form_sets / curing_shed 容量池（由 _update_slots 按容量分摊到各站）
 		"form": return [sd.id, "form"]
 		"cure", "curing": return [sd.id, "curing_shed"]
+		"tension": return [sd.id]
 		# 台车模型下每个存梁台座注册成独立 cap-1 资源（键 = 站点 id）→ 精确对应到各自的格位；
 		# 老式模型仍是扁平的 storage 容量池（由 _update_slots 按容量分摊到各台座）
 		"storage": return [sd.id, "storage"]
@@ -745,6 +746,14 @@ func _update_slots() -> void:
 		_slot_map[sd2.id] = arr
 		_slot_reserved[sd2.id] = arr.duplicate()
 	var carried := _rc.carried_by()
+	# 哪些节点有**位置账**（trace 里出现过 `load_placed`）。
+	# 有位置账的胎架/台座站，以 `load_node_at` 为准：只占着资源、还在等位置的梁
+	# 不能画成"已经在胎架上"（010 t=623.9–686.8 就是这种：先拿 top_jig_25_t，
+	# 但 009 还占着 jigs5，位置要等到 686.8 才拿到）。
+	var placed_nodes: Dictionary = {}
+	for lid0 in _rc.doc.load_nodes:
+		for r0 in (_rc.doc.load_nodes[lid0] as Array):
+			placed_nodes[str((r0 as Dictionary)["node"])] = true
 	# **本帧是否已被画进某个格位**（只给 `_update_riders` 判"格位优先"用）。
 	# 注意它**不再是"一片梁只能画一份"的闸门**：并行绑扎时顶/底胎架是两个不同
 	# 资源键、两个不同站，同一片梁本来就该各画一份。真正要防的是"同一个站里
@@ -786,8 +795,16 @@ func _update_slots() -> void:
 				var present := not carried.has(bid)
 				var reserved := false
 				if _is_pool_station(sd3):
-					# 胎架/台座：账本占用就是"梁在这"（容量池没有独立的位置账）。
-					reserved = not present
+					# 胎架/台座：资源占用仍是"梁在这"的一个来源（并行顶/底两个资源
+					# 各画一份）；但 jig 资源可能在骨架被吊走前就释放了，下面会再按
+					# `load_node_at` 补画 —— **资源释放 ≠ 位置释放**。
+					# 如果这个站有位置账，则反过来以位置为准：只占资源、还在等位置的
+					# 梁不画（否则 009 还停在 jigs5、010 刚拿到资源就会被画成重叠）。
+					if placed_nodes.has(sd3.id):
+						present = _rc.doc.load_node_at(bid, _rc.h) == sd3.id
+						reserved = false
+					else:
+						reserved = not present
 				elif _is_position_station(sd3):
 					# 模板/养护/存梁：位置说在别处（或正被吊着走）→ 这一格是预留。
 					var at_now := _rc.doc.load_node_at(bid, _rc.h)
@@ -815,6 +832,49 @@ func _update_slots() -> void:
 			station_has[sd3.id] = has
 			_slot_map[sd3.id] = arr3
 			_slot_reserved[sd3.id] = resv3
+	# 胎架/台座是容量池：**资源释放 ≠ 位置释放**。
+	# 绑扎完只释放 jig 资源，骨架还停在 `at` 声明的节点上等龙门吊；回放若只看
+	# 资源占用，这段梁会凭空消失。这里按 `load_node_at` 把仍停着的梁补画出来。
+	# 同一节点出现多片梁（位置被重复占用）时**扩格并排画**，让重叠看得见，
+	# 而不是让后一片把前一片遮掉。
+	var at_node: Dictionary = {}
+	for b0 in _rc.doc.beams:
+		var bid0 := str((b0 as Dictionary).get("id", ""))
+		if bid0 == "":
+			continue
+		var node0 := _rc.doc.load_node_at(bid0, _rc.h)
+		if node0 == "":
+			continue
+		var lst0: Array = at_node.get(node0, [])
+		lst0.append(bid0)
+		at_node[node0] = lst0
+	for s5 in _layout.stations:
+		var sd5 := s5 as StationDef
+		if not _is_pool_station(sd5):
+			continue
+		var here: Array = at_node.get(sd5.id, [])
+		if here.is_empty():
+			continue
+		var arr5: Array = _slot_map.get(sd5.id, [])
+		var resv5: Array = _slot_reserved.get(sd5.id, [])
+		var has5: Dictionary = station_has[sd5.id]
+		var n5 := int(fill.get(sd5.id, 0))
+		for b1 in here:
+			var bid5 := str(b1)
+			if has5.has(bid5):
+				continue
+			while arr5.size() <= n5:
+				arr5.append("")
+			while resv5.size() <= n5:
+				resv5.append("")
+			arr5[n5] = bid5
+			n5 += 1
+			has5[bid5] = true
+			placed_any[bid5] = true
+		fill[sd5.id] = n5
+		station_has[sd5.id] = has5
+		_slot_map[sd5.id] = arr5
+		_slot_reserved[sd5.id] = resv5
 	_update_riders(carried, placed_any)
 
 
@@ -1321,7 +1381,8 @@ const STEP_CN := {
 	"mount_pallet": "登车", "pallet_to_form": "台座就位", "pallet_to_cure": "转养护棚",
 	"formwork": "装模", "pour": "浇筑", "wait_initial": "初凝", "strip": "拆模",
 	"release_form": "拆模完", "cure": "蒸养", "tension": "张拉", "grout": "压浆",
-	"leave_cure": "出养护棚", "move": "移梁入存梁", "place_storage": "落存梁位",
+	"pallet_to_tension": "转张拉位", "leave_cure": "出养护棚",
+	"leave_tension": "出张拉位", "move": "移梁入存梁", "place_storage": "落存梁位",
 	"wait_install": "等架梁", "leave_storage": "出存梁区", "to_truck": "装车",
 	"xfer_tail": "尾端换向", "xfer_head": "头端换向",
 	"rebar_parallel": "绑扎(并行)",
@@ -1376,7 +1437,8 @@ static func group_beam_colors(beams: Array, mode: int) -> Dictionary:
 	return out
 
 
-## 容量池：账本说它占着，就是梁真的在它上面（没有单独的"在哪"这本账）。
+## 容量池：资源账本说它占着，是"梁在这"的一个来源；但 jig 资源可能在骨架
+## 被吊走前就释放，所以 `_update_slots` 还会按 `load_node_at` 补画。
 ## 胎架分顶/底两个站，一片梁可以同时占两个 —— 不能用一个 `at` 节点去否决另一个。
 static func _is_pool_station(sd: StationDef) -> bool:
 	return sd.type == "jigs" or sd.type == "bed"
@@ -1387,7 +1449,7 @@ static func _is_pool_station(sd: StationDef) -> bool:
 ## “梁到底到没到”。胎架/台座/班组是容量池，没有“在哪”这本账 —— 不适用。
 static func _is_position_station(sd: StationDef) -> bool:
 	return sd.type == "form" or sd.type == "cure" or sd.type == "curing" \
-		or sd.type == "storage"
+		or sd.type == "tension" or sd.type == "storage"
 
 
 ## 梁号里区分个体的那一段：最后一个 '-' 之后（`L01_30m_box-001` → `001`）。
@@ -1409,11 +1471,28 @@ static func build_mover_tags(layout: YardLayout) -> Dictionary:
 	var out: Dictionary = {}
 	if layout == null:
 		return out
+	# 池内编号按**沿轨位置**排：先看它在哪条前进线（layout.rails 的声明顺序），
+	# 再看 offset_m。不能只用全局 offset —— 同规格池可能跨多条线共池，
+	# 全局 offset 会把不同线的台座交错编号。老布局没有 rail/offset 时，
+	# 所有键相同，退回原来的声明顺序。
+	var by_id: Dictionary = {}
+	for s0 in layout.stations:
+		var sd0 := s0 as StationDef
+		by_id[sd0.id] = sd0
+	var rail_rank: Dictionary = {}
+	var rr := 0
+	for r0 in layout.rails:
+		var rd := r0 as Dictionary
+		if str(rd.get("kind", "")) == "pallet" and str(rd.get("role", "")) == "forward":
+			rail_rank[str(rd.get("id", ""))] = rr
+			rr += 1
 	var groups: Dictionary = {}
+	var decl: Dictionary = {}
 	for s in layout.stations:
 		var sd := s as StationDef
 		if sd.type != "pallet":
 			continue
+		decl[sd.id] = decl.size()
 		var lm := float(sd.params.get("length_m", 0.0))
 		var sec := str(sd.params.get("section", "")).strip_edges()
 		if lm <= 0.0 or sec == "":
@@ -1429,6 +1508,18 @@ static func build_mover_tags(layout: YardLayout) -> Dictionary:
 		var parts := str(key).split("|", true, 1)
 		var code := spec_code(float(parts[0]), str(parts[1]))
 		var ids: Array = groups[key]
+		ids.sort_custom(func(a, b):
+			var sa := by_id.get(a) as StationDef
+			var sb := by_id.get(b) as StationDef
+			var ra := int(rail_rank.get(sa.rail, 1 << 30)) if sa != null else 1 << 30
+			var rb := int(rail_rank.get(sb.rail, 1 << 30)) if sb != null else 1 << 30
+			if ra != rb:
+				return ra < rb
+			var oa := sa.offset_m if sa != null else 0.0
+			var ob := sb.offset_m if sb != null else 0.0
+			if not is_equal_approx(oa, ob):
+				return oa < ob
+			return int(decl.get(a, 0)) < int(decl.get(b, 0)))
 		for i in ids.size():
 			out[str(ids[i])] = "%s·%d#" % [code, i + 1]
 	return out
@@ -1876,7 +1967,7 @@ class LabelLayer:
 			var p := RailPath.station_pos(sd, _layout)
 			var sz := StationNode.geom_size(sd, _layout.scale_m_per_px)
 			var r := Rect2(p - sz * 0.5, sz)
-			var text := sd.label if sd.label != "" else sd.id
+			var text := sd.display_label()
 			var tw := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 			entries.append({"x": r.position.x, "y": r.position.y - 8.0,
 				"text": text, "w": tw})
@@ -1949,10 +2040,23 @@ class MoverLayer:
 			var to := str(info["to"])
 			var buf := str(info.get("buffer", ""))
 			var buf_off := float(info.get("offset_m", -1.0))
+			# 框按**它自己的平面尺寸**画（与站点框同一套换算），不然台座只有一个小点。
+			# 先在这里算好：缓冲位置要拿“沿轨长度”把车头 offset 换成车心。
+			var box := Vector2(38, 24) if kind == "gantry" else Vector2(30, 18)
+			if _layout != null:
+				for s in _layout.stations:
+					var sd := s as StationDef
+					if sd.id == mover_name:
+						box = StationNode.geom_size(sd, _layout.scale_m_per_px)
+						break
 			var p := Vector2.ZERO
 			if kind != "gantry" and buf != "" and buf_off >= 0.0:
 				# 返回缓冲：沿返回轨的连续位置排开（多台 buffered 不再叠在线尾）。
-				p = RailPath.buffer_point(_layout, buf, buf_off)
+				# `offset_m` 是车头；引擎新 trace 会带 `length_m`，老 trace 用框的长边兜底。
+				var lm := float(info.get("length_m", 0.0))
+				if lm <= 0.0 and _layout != null:
+					lm = maxf(box.x, box.y) * _layout.scale_m_per_px
+				p = RailPath.buffer_point(_layout, buf, buf_off, lm)
 				if p == Vector2.INF:
 					p = _rp.anchor_of(str(info["from"]), kind)
 			elif kind == "gantry":
@@ -1969,21 +2073,15 @@ class MoverLayer:
 			var key := "%d|%d" % [int(roundf(p.x / 10.0)), int(roundf(p.y / 10.0))]
 			var n := int(slots.get(key, 0))
 			slots[key] = n + 1
-			items.append({"name": mover_name, "kind": kind, "info": info, "p": p, "n": n})
+			items.append({"name": mover_name, "kind": kind, "info": info,
+				"p": p, "n": n, "box": box})
 		for it0 in items:
 			var it := it0 as Dictionary
 			var mover_name := str(it["name"])
 			var kind := str(it["kind"])
 			var info := it["info"] as Dictionary
 			var is_gantry := kind == "gantry"
-			# 框按**它自己的平面尺寸**画（与站点框同一套换算），不然台座只有一个小点
-			var box := Vector2(38, 24) if is_gantry else Vector2(30, 18)
-			if _layout != null:
-				for s in _layout.stations:
-					var sd := s as StationDef
-					if sd.id == mover_name:
-						box = StationNode.geom_size(sd, _layout.scale_m_per_px)
-						break
+			var box: Vector2 = it["box"]
 			# 同一位置的移动体**按整框高错开**（错得太少会被 96px 宽的框盖住，看着还是叠的）
 			var p := (it["p"] as Vector2) + Vector2(0.0, float(it["n"]) * (box.y + 6.0))
 			var col := Color(0.45, 0.68, 1.0) if is_gantry else Color(0.45, 0.88, 0.55)
@@ -2119,7 +2217,7 @@ class MoverLayer:
 			for s in _layout.stations:
 				var sd := s as StationDef
 				if sd.id == mover:
-					return sd.label if sd.label != "" else mover
+					return sd.display_label()
 		return mover
 
 	func _bcolor(id: String) -> Color:

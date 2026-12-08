@@ -138,7 +138,7 @@ func _draw() -> void:
 	# 中文名标签画在矩形上方；MSDF 距离场固定字号，缩放不发糊（不再 ×1/zoom 压缩）
 	if draw_labels:
 		var font := MsdfFonts.get_font()
-		var title := def.label if def.label != "" else def.id
+		var title := def.display_label()
 		var tpos := Vector2(rect.position.x + 2.0, rect.position.y - 8.0)
 		var sub := str(def.id)
 		if def.type == "mover" or def.type == "pallet":

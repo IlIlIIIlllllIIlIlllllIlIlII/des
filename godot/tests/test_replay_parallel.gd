@@ -29,6 +29,8 @@ func _initialize() -> void:
 	await _test_one_branch_waits_other_runs()
 	await _test_slots_two_jigs_and_two_crews()
 	await _test_position_station_reserved()
+	await _test_pool_position_after_resource_release()
+	await _test_pool_occupant_waiting_for_place_not_drawn()
 	_test_short_beam_id()
 	if _fails.is_empty():
 		printerr("REPLAY PARALLEL OK")
@@ -319,6 +321,113 @@ func _test_position_station_reserved() -> void:
 		"t=5 骨架已落到 form4：应正常画梁")
 	_eq(str((resv.get("form4", []) as Array)[0]), "",
 		"t=5 不再是预留")
+
+	panel.queue_free()
+	await process_frame
+
+
+## 胎架资源释放 ≠ 骨架离开胎架。
+## 006 在 t=371.5 就是这种状态：jig 资源在 316.7/332.4 已释放，但 load_node_at
+## 仍是 jigs3；回放只按资源占用画，于是梁凭空消失，而下一片又被画到同一个节点。
+## 这条钉住：资源释放后仍要按 load_node_at 补画；同一节点两片梁要扩格显示。
+func _test_pool_position_after_resource_release() -> void:
+	var doc := TraceDoc.from_dict({
+		"meta": {
+			"version": TraceDoc.MIN_VERSION, "horizon_h": 20.0,
+			"beams": [{"id": "P-001", "type": "X"}, {"id": "P-002", "type": "X"}],
+			"resources": {
+				"top_jig_30_box": {"cap": 1, "label": "顶板胎架"},
+			},
+			"tracks": {}, "movers": {},
+		},
+		"events": [
+			{"t": 0.0, "type": "occ_acquire", "resource": "top_jig_30_box", "beam": "P-001"},
+			{"t": 0.0, "type": "load_placed", "load": "P-001", "kind": "beam", "node": "jigs3"},
+			# t=2 资源释放，但 P-001 的 load_node 仍是 jigs3（还没被吊走）
+			{"t": 2.0, "type": "occ_release", "resource": "top_jig_30_box", "beam": "P-001"},
+			# 同一时刻下一片占了资源，t=3 也声明在同一个胎架节点
+			{"t": 2.0, "type": "occ_acquire", "resource": "top_jig_30_box", "beam": "P-002"},
+			{"t": 3.0, "type": "load_placed", "load": "P-002", "kind": "beam", "node": "jigs3"},
+		],
+	})
+	var rc := ReplayController.new(doc)
+	var panel: ReplayPanel = await _make_panel(doc, rc)
+	var l := YardLayout.new()
+	var jig := StationDef.new()
+	jig.id = "jigs3"
+	jig.type = "jigs"
+	jig.params = {"part": "top", "length_m": 30.0, "section": "box"}
+	l.stations.append(jig)
+	panel.set("_layout", l)
+	panel.call("_build_res_groups")
+
+	rc.seek(4.0)
+	panel.call("_update_slots")
+	var slots := panel.get("_slot_map") as Dictionary
+	var here: Array = slots.get("jigs3", [])
+	_ok(here.has("P-001"),
+		"资源已释放但骨架仍停在 jigs3：必须按 load_node_at 补画（实际 %s）" % str(here))
+	_ok(here.has("P-002"),
+		"当前占用资源的梁也要画（实际 %s）" % str(here))
+	_eq(here.size(), 2, "同一节点两片梁应扩成两格，让重叠看得见（实际 %s）" % str(here))
+
+	panel.queue_free()
+	await process_frame
+
+
+## 占着胎架资源、但位置还没拿到 → 不能画成"已经在胎架上"。
+## t=680 的 010 就是这种：623.859 拿到 top_jig_25_t，可 009 还停在 jigs5，
+## 010 的 `at` 等到 686.843 才成功。旧口径拿资源占用当位置，于是两片梁重叠。
+func _test_pool_occupant_waiting_for_place_not_drawn() -> void:
+	var doc := TraceDoc.from_dict({
+		"meta": {
+			"version": TraceDoc.MIN_VERSION, "horizon_h": 20.0,
+			"beams": [{"id": "P-001", "type": "X"}, {"id": "P-002", "type": "X"}],
+			"resources": {
+				"top_jig_25_t": {"cap": 1, "label": "25m单T 顶板胎架"},
+			},
+			"tracks": {}, "movers": {},
+		},
+		"events": [
+			{"t": 0.0, "type": "occ_acquire", "resource": "top_jig_25_t", "beam": "P-001"},
+			{"t": 0.0, "type": "load_placed", "load": "P-001", "kind": "beam", "node": "jigs5"},
+			{"t": 2.0, "type": "occ_release", "resource": "top_jig_25_t", "beam": "P-001"},
+			# P-002 先拿到资源，但还没拿到位置（没有 load_placed）
+			{"t": 2.0, "type": "occ_acquire", "resource": "top_jig_25_t", "beam": "P-002"},
+			# t=4 P-001 被吊走；t=5 P-002 才真正落到 jigs5
+			{"t": 4.0, "type": "load_attached", "load": "P-001", "kind": "beam",
+				"carrier": "g", "node": "jigs5"},
+			{"t": 5.0, "type": "load_placed", "load": "P-002", "kind": "beam", "node": "jigs5"},
+		],
+	})
+	var rc := ReplayController.new(doc)
+	var panel: ReplayPanel = await _make_panel(doc, rc)
+	var l := YardLayout.new()
+	var jig := StationDef.new()
+	jig.id = "jigs5"
+	jig.type = "jigs"
+	jig.params = {"part": "top", "length_m": 25.0, "section": "t"}
+	l.stations.append(jig)
+	panel.set("_layout", l)
+	panel.call("_build_res_groups")
+
+	# t=4.5：P-002 占着资源，但位置还没拿到；P-001 已经上车。胎架上应为空。
+	rc.seek(4.5)
+	panel.call("_update_slots")
+	var slots := panel.get("_slot_map") as Dictionary
+	var here: Array = slots.get("jigs5", [])
+	_ok(not here.has("P-002"),
+		"只占资源、还在等位置的梁不能画在胎架上（实际 %s）" % str(here))
+	_ok(not here.has("P-001"),
+		"已被吊走的梁也不该还在胎架上（实际 %s）" % str(here))
+
+	# t=6：P-002 真正落到 jigs5，才画出来。
+	rc.seek(6.0)
+	panel.call("_update_slots")
+	slots = panel.get("_slot_map") as Dictionary
+	here = slots.get("jigs5", [])
+	_ok(here.has("P-002"),
+		"位置到手后应正常画在胎架上（实际 %s）" % str(here))
 
 	panel.queue_free()
 	await process_frame

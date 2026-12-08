@@ -477,3 +477,35 @@ to_truck / leave_storage（自动）
 `docs/PLAN_PALLET_RETURN.md` §6.1：
 `first_reachable` move 键、从当前位置找**第一个可达空位**、等挡路站、死锁 watchdog。
 TJ2 重新标定按你的要求先不管。
+
+---
+
+## 14. 张拉压浆工位（2026-12-07）
+
+现场张拉/压浆不在养护棚原位做：台座载梁从养护位开到**张拉压浆工位**，
+张拉/压浆都在台座上完成；梁被龙门吊吊到存梁位后，台座才回程。
+
+- **站型**：`tension`（画布模板「张拉压浆工位」），每条前进线一个，放在
+  该线前进轨上、养护位之后；位置由你放，生成器/回放不替你摆。
+  拖到线上时**自动继承本线梁长**（只用于画框/自动尺寸，不是模型输入；
+  截面/边中不参与工位）。
+- **资源**：工位本身按位注册成 **cap-1 资源**（键 = 站点 id）；设备仍是
+  `tension_jack` / `grout_machine`，班组仍是 `crew_tension` / `crew_grout`。
+  工位管“这里只能有一片梁”，设备管“设备/人有没有空”，两者不合并。
+- **路线**（流程编译器/兜底链同步生成）：
+  ```text
+  养护（cure 位）
+  → leave_cure（释放养护位）
+  → pallet_to_tension（载梁开到张拉位，occupy 张拉位）
+  → 张拉 → 压浆
+  → move（龙门吊吊梁到存梁，from_bound 取张拉位）
+  → place_storage（release_bound：台座回程）
+  → leave_tension（释放张拉位）
+  ```
+- **识别**：流程里任何一行带 `tension_jack` / `grout_machine` /
+  `crew_tension` / `crew_grout`（或步名张拉/压浆/tension/grout）就插
+  `pallet_to_tension`；`line_contexts` 用站上的 `tension` 类型收集工位。
+  没有工位时保持旧行为（在养护位做），并给 warning。
+- **line_buffer 槽位**：张拉位没有移动台座起始点，但 Python 模型会从
+  `pallet_to_tension` 的 `to` 认出它并纳入物理槽位，否则载梁台座开过去时
+  无法“腾位置/占位”。

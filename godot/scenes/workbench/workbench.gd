@@ -50,6 +50,9 @@ const TEMPLATES := [
 	{"type": "jigs", "label": "底板胎架", "params": {"part": "bottom"}},
 	{"type": "rebar", "label": "钢筋加工"},
 	{"type": "cure", "label": "养护棚"},
+	# 张拉/压浆工位：每条前进线一个；台座载梁从养护棚开到这里，
+	# 张拉/压浆都在台座上做完，梁吊走后台座才回程。
+	{"type": "tension", "label": "张拉压浆工位"},
 	{"type": "storage", "label": "存梁台座"},
 	{"type": "truck", "label": "装车台"},
 	{"type": "mover", "label": "龙门吊"},
@@ -816,7 +819,8 @@ func _rail_constraint_errors() -> PackedStringArray:
 # 判定用的矩形与 StationNode 画出来的框完全一致（含 96×68 保底）→ 所见即所得。
 # ---------------------------------------------------------------------------
 
-const OVERLAP_ALLOWED := [["pallet", "form"], ["pallet", "cure"]]
+const OVERLAP_ALLOWED := [["pallet", "form"], ["pallet", "cure"],
+	["pallet", "tension"]]
 
 ## 「生产线」默认站之间的间隙（画布像素）。**不能是 0** ——
 ## 两个框的边界由不同的浮点算式落在同一个值上时，Godot 的 `intersects` 会判成交叠，
@@ -854,7 +858,7 @@ func _overlap_msg(sd: StationDef, other: StationDef) -> String:
 func _disp(sd: StationDef) -> String:
 	if sd == null:
 		return "?"
-	return sd.label if sd.label != "" else sd.id
+	return sd.display_label()
 
 
 ## 列出所有不允许的重叠对（"a × b"）；空数组 = 无重叠
@@ -1737,7 +1741,9 @@ func _nearest_build_rail(pos: Vector2) -> Dictionary:
 func _inherit_line_spec(sd: StationDef, rd: Dictionary) -> void:
 	if not _is_build_rail(rd):
 		return
-	if not (sd.type in ["form", "pallet", "jigs", "cure", "curing"]):
+	# `tension`（张拉压浆工位）只继承**梁长**，用来把框画得和梁一样长；
+	# 它不参与截面/边中，也不把梁长当模型输入（工位本身是 cap-1 位置）。
+	if not (sd.type in ["form", "pallet", "jigs", "cure", "curing", "tension"]):
 		return
 	var spec := ConfigFallback.line_spec(_layout, rd)
 	if bool(spec.get("length_mixed", false)) or bool(spec.get("section_mixed", false)) \
@@ -1761,9 +1767,9 @@ func _line_resources_summary(rd: Dictionary) -> String:
 		var t := (s as StationDef).type
 		counts[t] = int(counts.get(t, 0)) + 1
 	var names := {"form": "模板", "pallet": "移动台座", "cure": "养护棚",
-		"curing": "养护棚", "jigs": "胎架"}
+		"curing": "养护棚", "tension": "张拉压浆", "jigs": "胎架"}
 	var parts: PackedStringArray = []
-	for t in ["form", "pallet", "cure", "curing", "jigs"]:
+	for t in ["form", "pallet", "cure", "curing", "tension", "jigs"]:
 		if counts.has(t):
 			parts.append("%s×%d" % [str(names.get(t, t)), int(counts[t])])
 	var spec := ConfigFallback.line_spec(_layout, rd)
@@ -2148,6 +2154,7 @@ func _default_plan(type: String) -> Vector2:
 		"rebar": return Vector2(16.0, 10.0)
 		"curing": return Vector2(24.0, 10.0)
 		"cure": return Vector2(24.0, 10.0)
+		"tension": return Vector2(24.0, 10.0)
 		"storage": return Vector2(12.0, 2.6)
 		"truck": return Vector2(8.0, 5.0)
 		"mover": return Vector2(3.0, 4.0)
@@ -2304,13 +2311,13 @@ func _commit_placement(sd: StationDef) -> void:
 ## 能**吸附到轨道**的资源类型。**胎架不在其中** —— 它是自由资源，
 ## 拖到线上也不挂轨；靠近产线时只继承规格（梁长/截面），`rail` 仍为空。
 func _rail_capable(type: String) -> bool:
-	return type in ["form", "cure", "pallet", "mover"]
+	return type in ["form", "cure", "tension", "pallet", "mover"]
 
 
 func _rail_allows(type: String, kind: String) -> bool:
 	if kind == "gantry":
 		return type == "mover"
-	return type in ["form", "cure", "pallet"]
+	return type in ["form", "cure", "tension", "pallet"]
 
 
 ## 布置点判定：可挂轨资源靠轨吸附；其余自动推离轨道。
@@ -4983,7 +4990,7 @@ func _auto_size_check(sd: StationDef) -> CheckBox:
 
 func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
 	if sd.type in ["form", "jigs", "pallet", "storage", "cure", "curing",
-			"truck", "bed"]:
+			"tension", "truck", "bed"]:
 		sd.params["auto_size"] = false
 		if _insp_auto_check != null:
 			_insp_auto_check.set_pressed_no_signal(false)
@@ -5015,7 +5022,7 @@ func _rail_is_horizontal(sd: StationDef) -> bool:
 
 func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
 	if not (sd.type in ["form", "jigs", "pallet", "storage", "cure", "curing",
-			"truck", "bed"]) or not _auto_size_on(sd):
+			"tension", "truck", "bed"]) or not _auto_size_on(sd):
 		return
 	var lm := float(sd.params.get("length_m", 0.0))
 	var sec := str(sd.params.get("section", ""))

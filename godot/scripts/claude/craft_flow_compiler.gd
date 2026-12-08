@@ -49,6 +49,7 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var rows: Array = flow.steps
 	var form_ids: Array = ctx.get("forms", [])
 	var cure_ids: Array = ctx.get("cures", [])
+	var tension_ids: Array = ctx.get("tensions", [])
 	var storage_ids: Array = ctx.get("storage", [])
 	var truck_ids: Array = ctx.get("truck", [])
 	var pool_name := str(ctx.get("pallet_pool", ""))
@@ -66,6 +67,7 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	# 多工位时先用第一座，并在 warnings 里点名。
 	var form_id := ""
 	var cure_id := ""
+	var tension_id := str(tension_ids[0]) if not tension_ids.is_empty() else ""
 	var jig_keys: Array = []
 	var all_devices: Array = []
 	for s0 in rows:
@@ -89,6 +91,15 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		warnings.append("流程没有引用任何模板位：不会绑定台座/上空模板")
 	if cure_id == "":
 		warnings.append("流程没有引用养护棚：不会移到养护棚")
+	var has_tension_row := false
+	for s0 in rows:
+		if _row_needs_tension(s0 as CraftStep):
+			has_tension_row = true
+			break
+	if has_tension_row and tension_id == "":
+		warnings.append("流程有张拉/压浆，但布局里没有「张拉压浆工位」：仍在养护位做")
+	if tension_id != "" and not has_tension_row:
+		warnings.append("布局有张拉压浆工位，但流程没有张拉/压浆步骤：该工位不会使用")
 
 	# `at` 要跟着**真正开始绑扎的那一步**走（资源到手后），不能写成路线最前面的
 	# 独立零时长步：所有梁 release_time=0 时会同时声明"骨架在胎架"，900 片梁
@@ -104,6 +115,8 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 	var form_released := false
 	var cure_entered := false
 	var cure_released := false
+	var tension_entered := false
+	var tension_released := false
 	var bound_done := false
 	var tail_mode := GeneratorUtil.transfer_end_mode(layout, "tail")
 	var head_mode := GeneratorUtil.transfer_end_mode(layout, "head")
@@ -149,6 +162,18 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 			steps.append(fork)
 			skip_until = end
 			continue
+
+		# 张拉/压浆：台座载梁从养护位开到本线的张拉压浆工位。
+		# 先把养护位腾出来，再去占张拉位；张拉/压浆都在台座上做，台座继续绑着。
+		if (not tension_entered and _row_needs_tension(row)
+				and not tension_ids.is_empty()):
+			if cure_entered and not cure_released:
+				steps.append(_release_slot_step("leave_cure"))
+				cure_released = true
+			if pool_name != "":
+				steps.append(ConfigFallback._line_pool_move_step(
+					"pallet_to_tension", [], tension_ids, false, true, pool_name))
+				tension_entered = true
 
 		var full := _full_set(row)
 		var row_has_form := _has_kind(row, "form", ctx)
@@ -295,6 +320,10 @@ static func compile(flow: CraftFlow, layout: YardLayout, ctx: Dictionary,
 		ps.acquire.assign(["storage"])
 		ps.hold.assign(["storage"])
 	steps.append(ps)
+	if tension_entered and not tension_released:
+		# 梁已吊走；张拉位这时才腾出来，台座在 place_storage 里已 release_bound。
+		steps.append(_release_slot_step("leave_tension"))
+		tension_released = true
 
 	# 头端空台座回程：旧模型走横移台车；新模型由龙门吊 0h 搬到下一片梁的模板位。
 	if head_mode == "xfer_car" and not layout.uses_pallet_buffer():
@@ -394,6 +423,9 @@ static func _kind(key: String, ctx: Dictionary) -> String:
 	for c in (ctx.get("cures", []) as Array):
 		if str(c) == key:
 			return "cure"
+	for t in (ctx.get("tensions", []) as Array):
+		if str(t) == key:
+			return "tension"
 	for s in (ctx.get("storage", []) as Array):
 		if str(s) == key:
 			return "storage"
@@ -425,7 +457,24 @@ static func _kind(key: String, ctx: Dictionary) -> String:
 ## 所以和 `cure` 站一样按槽位跳过。
 static func _is_slot_key(key: String, ctx: Dictionary) -> bool:
 	var k := _kind(key, ctx)
-	return k == "form" or k == "cure" or k == "cure_pool"
+	return k == "form" or k == "cure" or k == "cure_pool" or k == "tension"
+
+
+## 张拉/压浆行：标准流程的 device 是 `tension_jack` / `grout_machine`，
+## 也可能是用户手填的中文/英文步名。两种都认，避免“流程里有张拉但工位不动”。
+static func _row_needs_tension(row: CraftStep) -> bool:
+	if row == null:
+		return false
+	for d in row.devices:
+		var k := str(d)
+		if k == "tension_jack" or k == "grout_machine" \
+				or k.begins_with("crew_tension") or k.begins_with("crew_grout"):
+			return true
+	for c in row.crews:
+		var k := str(c)
+		if k.begins_with("crew_tension") or k.begins_with("crew_grout"):
+			return true
+	return row.name in ["张拉", "压浆", "tension", "grout"]
 
 
 static func _has_kind(row: CraftStep, kind: String, ctx: Dictionary) -> bool:

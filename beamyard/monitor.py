@@ -125,6 +125,9 @@ class MoverPosEvent:
     # 而是沿返回轨排开 —— 否则多台 buffered 台座会叠成一份。
     buffer: str = ""
     offset_m: float = -1.0
+    # 台车沿轨长度（米）。`offset_m` 是**车头**（区间起点）；回放要把它换算成
+    # 车心（offset + length_m/2）才能首尾相接、不探出轨道。非缓冲快照为 0。
+    length_m: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -232,11 +235,12 @@ class StatsCollector:
 
     def on_mover_pos(self, mover: str, node: str, t: float,
                      track: str = "", reason: str = "",
-                     buffer: str = "", offset_m: float = -1.0) -> None:
+                     buffer: str = "", offset_m: float = -1.0,
+                     length_m: float = 0.0) -> None:
         """移动体的瞬时位置快照（0h 位移专用）。见 `MoverPosEvent`。"""
         self.mover_positions.append(
             MoverPosEvent(t=t, mover=mover, node=node, track=track, reason=reason,
-                          buffer=buffer, offset_m=offset_m))
+                          buffer=buffer, offset_m=offset_m, length_m=length_m))
 
     def on_step(self, beam_id: str, step: str, t_start: float, t_end: float,
                 dh: bool = False) -> None:

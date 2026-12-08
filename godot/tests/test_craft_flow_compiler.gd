@@ -31,8 +31,10 @@ func _initialize() -> void:
 		return
 
 	_test_plan_roundtrip_and_copy()
+	_test_storage_is_exact()
 	_test_standard_flow_matches_fallback(l, ctx)
 	_test_line_buffer_moves(l, ctx)
+	_test_tension_station(l, ctx)
 	_test_generation_uses_assigned_flow(l, ctx)
 	_test_strict_resources(l, ctx)
 	_test_parallel_compilation(l, ctx)
@@ -64,6 +66,32 @@ func _test_plan_roundtrip_and_copy() -> void:
 	_ok(cp != null and cp.steps[0].id != f.steps[0].id, "复制应为工序生成新 id")
 	_ok(back.flow_by_id(f.id) != null and back.flow_by_id(f.id).name == f.name,
 		"复制不能改原流程")
+
+
+## 存梁台座按梁长/截面**精确匹配**（用户 2026-12-07 定）：30m 箱梁不能
+## 用 40m T 存梁位。红的时候要能说出"卡在存梁台座"，不能只写"工位对不上"。
+func _test_storage_is_exact() -> void:
+	var ctx := {
+		"line_length_m": 30.0, "line_section": "box",
+		"line_has_length_spec": true, "line_spec_mixed": false,
+		"forms": ["f"], "forms_by_mold": {"": ["f"]},
+		"form_specs": {"f": {"length_m": 30.0, "section": "box", "mold": ""}},
+		"storage": ["s"], "storage_specs": {"s": {"length_m": 40.0, "section": "t"}},
+		"cures": [], "cure_specs": {}, "beds": [], "bed_specs": {},
+		"truck": [], "truck_specs": {},
+	}
+	var t := BeamTypeDef.new()
+	t.key = "L01_30m_box"; t.line = "L01"; t.length_m = 30.0
+	t.section = "box"; t.mold = ""
+	_ok(not ConfigFallback.line_context_accepts_type(ctx, t),
+		"40m T 存梁位不该接受 30m 箱梁（存梁台座要精确匹配）")
+	var why := ConfigFallback.line_context_reject_reasons(ctx, t)
+	_ok(not why.is_empty() and "存梁台座" in "；".join(why),
+		"标红原因要指出存梁台座不匹配，实际：%s" % str(why))
+	# 精确匹配的组合仍然要能过
+	ctx["storage_specs"] = {"s": {"length_m": 30.0, "section": "box"}}
+	_ok(ConfigFallback.line_context_accepts_type(ctx, t),
+		"30m 箱存梁位应接受 30m 箱梁")
 
 
 func _test_standard_flow_matches_fallback(l: YardLayout, ctx: Dictionary) -> void:
@@ -146,6 +174,75 @@ func _test_line_buffer_moves(l: YardLayout, ctx: Dictionary) -> void:
 	_ok(got.size() == want.size(), "line_buffer 步骤数 got %d want %d"
 		% [got.size(), want.size()])
 	l.pallet_return_mode = old_mode
+
+
+## 张拉压浆工位：台座载梁从养护位开过去；张拉/压浆都在台座上做，
+## 梁吊走后 release_bound，台座才回程。
+func _test_tension_station(l: YardLayout, _ctx0: Dictionary) -> void:
+	var l2 := YardLayout.from_dict(l.to_dict())
+	var sd := StationDef.new()
+	sd.id = "tension01"
+	sd.type = "tension"
+	sd.rail = "fwd_L01"
+	sd.offset_m = 190.0
+	sd.label = "张拉压浆"
+	l2.stations.append(sd)
+	l2.pallet_return_mode = "line_buffer"
+	GeneratorUtil.ensure_derived(l2)
+	var ctx: Dictionary = ConfigFallback.line_contexts(l2).get("L01", {})
+	_ok(not ctx.is_empty(), "有张拉位的 L01 上下文为空")
+	_ok((ctx.get("tensions", []) as Array).has("tension01"),
+		"line_contexts 没认出张拉压浆工位：%s" % str(ctx.get("tensions", [])))
+	var track_has := false
+	for t in l2.tracks:
+		if (t.get("order", []) as Array).has("tension01"):
+			track_has = true
+			break
+	_ok(track_has, "张拉压浆工位没进前进轨的 positions")
+
+	var flow := _standard_flow(ctx)
+	var res := CraftFlowCompiler.compile(flow, l2, ctx, true, true)
+	var errs := res["errors"] as PackedStringArray
+	_ok(errs.is_empty(), "带张拉位的流程编译报错：%s" % str(errs))
+	var got: Array = res["steps"]
+	var names: Array = []
+	var moves := {}
+	for s0 in got:
+		var st := s0 as RouteStep
+		names.append(st.name)
+		if st.is_move():
+			moves[st.name] = st.move
+	_ok(names.has("pallet_to_tension"), "流程没生成 pallet_to_tension：%s" % str(names))
+	var i_cure := names.find("pallet_to_cure")
+	var i_tension := names.find("pallet_to_tension")
+	var i_tension_row := names.find("张拉")
+	_ok(i_cure >= 0 and i_tension > i_cure,
+		"张拉 move 应在 pallet_to_cure 之后：%s" % str(names))
+	_ok(i_tension_row < 0 or i_tension < i_tension_row,
+		"张拉 move 应在张拉行之前：%s" % str(names))
+	_ok(names.has("leave_cure") and names.find("leave_cure") < i_tension,
+		"去张拉位之前应释放养护位：%s" % str(names))
+	_ok(names.has("leave_tension") and names.find("leave_tension") > names.find("place_storage"),
+		"梁吊走后应释放张拉位：%s" % str(names))
+	if moves.has("pallet_to_tension"):
+		var mv := moves["pallet_to_tension"] as Dictionary
+		_ok((mv.get("to", []) as Array).has("tension01"),
+			"pallet_to_tension 目标不是 tension01：%s" % str(mv))
+		_ok(not mv.has("from"), "pallet_to_tension 不该写 from（台座就在本线养护位）")
+		_ok(bool(mv.get("occupy", false)), "张拉压浆工位到站要占位")
+	# 兜底链必须同形，否则“走流程/走兜底”会生成两种场地
+	var want := ConfigFallback._build_pallet_route(l2, ctx, true, true, [])
+	var want_names: Array = []
+	for s0 in want:
+		want_names.append((s0 as RouteStep).name)
+	_ok(names == want_names, "流程/兜底步骤不一致：\n  got %s\n  want %s"
+		% [str(names), str(want_names)])
+	# 工位是 per-site cap-1 资源（路线 occupy 的目标必须存在）
+	var sc := ConfigFallback.scenario_params(l2)
+	_ok(int(sc.extra_resources.get("tension01", 0)) == 1,
+		"张拉压浆工位没有注册成 cap-1 资源：%s" % str(sc.extra_resources.get("tension01", 0)))
+	_ok(str(sc.resource_labels.get("tension01", "")) == "张拉压浆",
+		"张拉压浆工位的资源标签应显示站名，实际 %s" % str(sc.resource_labels.get("tension01", "")))
 
 
 func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void:

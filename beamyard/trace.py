@@ -241,8 +241,11 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
         kw = {"mover": m.mover, "node": m.node, "track": m.track}
         if m.buffer:
             # 返回缓冲的连续位置：回放沿返回轨排开，而不是全叠在线尾节点。
+            # `offset_m` 是车头，`length_m` 是车长；回放用它们算车心，
+            # 否则第一台会画到轨道外、长短车之间忽缝忽叠。
             kw["buffer"] = m.buffer
             kw["offset_m"] = round(float(m.offset_m), 3)
+            kw["length_m"] = round(float(m.length_m), 3)
         add(m.t, "mover_pos", **kw)
 
     # 产成 / 装车
