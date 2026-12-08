@@ -21,6 +21,12 @@ const PROJECT_FILE := "project.json"
 ## 方案级哨兵。**故意与 `PROJECT_FILE` 不同名** —— 同名会让 `is_project()`
 ## 读不出指哪一层（见 `is_scheme()` 那段）。
 const SCHEME_FILE := "scheme.json"
+## 方案级**界面状态**（监视器浮卡的位置/大小等）。**不是身份哨兵** ——
+## `scheme.json` 只回答"这个目录算不算方案"，每次 `write_scheme()` 都会覆盖它；
+## UI 状态单独一个文件，理由见 `read_ui_state()`。
+const UI_STATE_FILE := "ui_state.json"
+## UI 状态的 schema。认不出的版本**不放行**（与哨兵同一套契约）。
+const UI_STATE_SCHEMA := 1
 ## 哨兵文件的 schema。认不出的版本**不放行**（见 `read_project`）。
 const PROJECT_SCHEMA := 1
 const LAYOUT_FILE := "layout.json"
@@ -125,6 +131,10 @@ static func scheme_file(dir: String) -> String:
 	return dir.path_join(SCHEME_FILE)
 
 
+static func ui_state_file(dir: String) -> String:
+	return dir.path_join(UI_STATE_FILE)
+
+
 static func scheme_dir(project: String, name: String) -> String:
 	return project.path_join(name)
 
@@ -151,6 +161,45 @@ static func scheme_name(dir: String) -> String:
 ## 建方案。**先写哨兵、再写别的**（理由同 `write_project()`）。
 static func write_scheme(dir: String, name: String) -> Error:
 	return _write_sentinel(scheme_file(dir), dir, name)
+
+
+## 读方案级界面状态（监视器浮卡等）。
+##
+## **为什么不塞 `scheme.json`**：那是身份哨兵，`_write_sentinel()` 每次只写
+## `version/name/created`；任何一次 `write_scheme()`（新建、迁移、以后的改名）
+## 都会把额外字段覆盖掉。UI 状态不是身份，混进去就变成"时有时无"。
+##
+## 坏文件 / 版本不认 → `{}`，**不喷控制台** —— 与 `_read_sentinel()` 同一条理由：
+## 写盘被打断、别人写的新版都是**预期**，不是异常。
+static func read_ui_state(dir: String) -> Dictionary:
+	var path := ui_state_file(dir)
+	if not FileAccess.file_exists(path):
+		return {}
+	var txt := FileAccess.get_file_as_string(path)
+	var j := JSON.new()
+	if j.parse(txt) != OK:
+		return {}
+	var d: Variant = j.data
+	if typeof(d) != TYPE_DICTIONARY:
+		return {}
+	var m: Dictionary = d
+	if int(m.get("version", 0)) != UI_STATE_SCHEMA:
+		return {}
+	return m
+
+
+## 写方案级界面状态。**什么时候该写由调用方决定** —— 例如没有 trace 时不写，
+## 否则会把这轮"空态"误写成"用户删光了"。
+static func write_ui_state(dir: String, state: Dictionary) -> Error:
+	DirAccess.make_dir_recursive_absolute(dir)
+	var d := state.duplicate(true)
+	d["version"] = UI_STATE_SCHEMA
+	var f := FileAccess.open(ui_state_file(dir), FileAccess.WRITE)
+	if f == null:
+		return FileAccess.get_open_error()
+	f.store_string(JSON.stringify(d, "	"))
+	f.close()
+	return OK
 
 
 ## 一个项目下**所有**方案的根，按名字排（`_` 开头的不算 —— 那是测试暂存）。

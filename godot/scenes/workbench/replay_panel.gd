@@ -115,9 +115,8 @@ var _speed_opt: OptionButton
 @onready var _status: Label = %StatusLabel
 @onready var _picker: OptionButton = %Picker
 @onready var _empty: Label = %EmptyLabel
-@onready var _monitor_box: VBoxContainer = %MonitorBox
-@onready var _monitor_scroll: ScrollContainer = %MonitorScroll
-@onready var _monitor_empty: Label = %MonitorEmpty
+@onready var _monitor_list: VBoxContainer = %MonitorList
+@onready var _monitor_list_empty: Label = %MonitorListEmpty
 @onready var _monitor_pick: OptionButton = %MonitorPick
 @onready var _monitor_add: Button = %AddMonitorBtn
 @onready var _beam_group: OptionButton = %BeamGroup
@@ -148,11 +147,27 @@ var _compare: RunCompareDialog = null
 const COMPARE_SCENE := preload("res://scenes/workbench/RunCompareDialog.tscn")
 const CARD_SCENE := preload("res://scenes/workbench/MonitorCard.tscn")
 
-## 监视器**"要有什么"的清单**：`[{kind, key}]`，kind ∈ {"bars","curve"}。
+## 浮卡默认尺寸与最小尺寸（`PLAN_monitors.md` §3 D9）。
+## **几何跟 `spec` 走**：从 `ui_state.json` 读回来、重建卡片时都按它恢复。
+const CURVE_CARD_SIZE := Vector2(380.0, 190.0)
+## 柱状卡默认**不按 24 行的高度开**（那样一张卡就占掉半块画布）；
+## 行多时卡内滚动，用户想一次看全再自己拉高。
+const BARS_CARD_SIZE := Vector2(420.0, 320.0)
+const MONITOR_MIN_SIZE := Vector2(240.0, 120.0)
+## 新卡默认"层叠"排；没有几何字段的旧清单也按这个位置补，不会全挤在 (0,0)。
+const MONITOR_CASCADE := 24.0
+
+## 监视器**"要有什么"的清单**：`[{kind, key, x, y, w, h, collapsed}]`，
+## kind ∈ {"bars","curve"}。几何也在这里 —— 重建卡片时按它恢复，
+## 用户的摆放不会因为"加/删一张卡触发全量重建"被冲掉。
 ##
 ## **与 `_monitor_cards`（卡片对象）分开**：换一份 trace 之后按这份清单重建卡片，
 ## 用户加过哪几张不会跟着丢。`spec` 也塞回卡片一份（`MonitorCard.spec`），
 ## 删的时候原样还回来 —— 这样两边**不靠下标对齐**。
+##
+## 落盘在方案根下的 `ui_state.json`（不是身份哨兵 `scheme.json`，理由见
+## `Paths.read_ui_state()`）；`_project_root` 在 `bind()` 里捕获，保存时**不现读**
+## `AppState` —— 切方案时 `_apply_scheme()` 先改 `AppState` 再 `unbind()`。
 var _monitors: Array = []
 ## 下拉的「下标 → 资源键」。下标 0 = `""`（全部资源的柱状总览）。
 ##
@@ -161,6 +176,11 @@ var _monitors: Array = []
 ## （`_refresh_picker()` / `_trace_paths` 是同一个做法。）
 var _monitor_keys: PackedStringArray = PackedStringArray()
 var _monitor_cards: Array = []
+## 卡片浮层（`Workbench.tscn` 的 `%MonitorLayer`）。面板**借**它摆卡，不拥有它。
+var _monitor_layer: Control = null
+## 顶栏 / 模式条：钳位矩形要避开它们（不然卡片拖到下面会被盖住、找不回来）。
+var _monitor_top: Control = null
+var _monitor_mode_bar: Control = null
 ## 上一次 `_prune_monitors()` 拿掉了哪些键。**攒着而不是立刻 `_push_status`** ——
 ## `_load_trace_abs()` 末尾还会写一次状态栏，立刻写的话会被它盖掉（就不"可见"了）。
 var _monitor_dropped: PackedStringArray = PackedStringArray()
@@ -195,8 +215,8 @@ func _bind_ui() -> void:
 	for sub in [%ActiveHead, %PendingHead, %ShippedHead, %StorageEmpty]:
 		(sub as Label).add_theme_color_override("font_color", UiStyle.MUTED)
 		(sub as Label).add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-	_monitor_empty.add_theme_color_override("font_color", UiStyle.MUTED)
-	_monitor_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	_monitor_list_empty.add_theme_color_override("font_color", UiStyle.MUTED)
+	_monitor_list_empty.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
 
 	# 梁色分组：结构在 .tscn，条目在这里（数据驱动的三选一）
 	for item in ["梁型", "产线", "工区"]:
@@ -210,6 +230,8 @@ func _bind_ui() -> void:
 	_picker.item_selected.connect(_on_pick)
 	(%CompareBtn as Button).pressed.connect(_on_compare)
 	_monitor_add.pressed.connect(_on_add_monitor)
+	%TidyMonitorsBtn.pressed.connect(_on_tidy_monitors)
+	%CollapseAllBtn.pressed.connect(_on_collapse_all_monitors)
 	# **在下拉里选中 = 直接加一张。**
 	#
 	# 用户的说法是"**由用户选择**对应的图表，类似于添加监视器" —— 而"选完还要再按一下
@@ -262,6 +284,28 @@ func attach_timeline(t: ReplayTimeline) -> void:
 			_play_btn.text = "▶ 播放")
 
 
+## 接上画布上的浮层。**卡片不挂在右栏里** —— 右栏只有"指标下拉 / ＋添加 / 清单"。
+##
+## `layer` 是 `CanvasStage` 下的 `%MonitorLayer`（铺满画布区、`mouse_filter=IGNORE`）；
+## 卡片是它的直接子节点。**不能套 VBox/Grid** —— 容器会接管 `position/size`，
+## 自由摆放会静默失效。
+func attach_monitor_layer(layer: Control, top_bar: Control, mode_bar: Control) -> void:
+	_monitor_layer = layer
+	_monitor_top = top_bar
+	_monitor_mode_bar = mode_bar
+	if _monitor_layer != null:
+		# 没进回放模式前先藏起来；`set_active(true)` 再开。
+		_monitor_layer.visible = false
+		# 窗口/层尺寸变了要重新钳位（首帧尺寸是 0，必须等排版完再算一次）。
+		_monitor_layer.resized.connect(_reclamp_all_deferred)
+	if _monitor_top != null:
+		# 顶栏是 HFlow，窗口变窄会换行、高度会变 —— 钳位矩形跟着变。
+		_monitor_top.resized.connect(_reclamp_all_deferred)
+	if _monitor_mode_bar != null:
+		# 模式条是**浮在顶栏下面**的第二行（工作台按顶栏高度算 offset），也要避开。
+		_monitor_mode_bar.resized.connect(_reclamp_all_deferred)
+
+
 func _ready() -> void:
 	_bind_ui()
 	# **`visible = false` 停不了 `_process`** —— 不显式关的话，
@@ -286,6 +330,10 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 	if _play_btn != null:
 		_play_btn.text = "▶ 播放"
 	_project_root = project_root
+	# **先把本方案的监视器清单读回来，再按 trace 剪枝/建卡。**
+	# 换方案时必须**替换**而不是合并 —— 两个方案的资源键可能同名，合并会
+	# 看起来一切正常，其实混进了别人的布局。
+	_load_monitors_state()
 	_layout = layout
 	_rp = RailPath.build(_layout) if _layout != null else null
 	_ensure_layers(session)
@@ -332,6 +380,13 @@ func _ensure_layers(session: WorkbenchMode.CanvasSession) -> void:
 func unbind() -> void:
 	set_process(false)
 	_playing = false
+	# 兜底保存一次。用 `bind()` 捕获的 `_project_root`，**不读 `AppState`** ——
+	# `_apply_scheme()` 是先改 `AppState.scheme_root`、再调这里（workbench.gd:3383），
+	# 现读会把这套布局写进新方案。
+	_save_monitors_state()
+	# 离场时卡片浮层立刻收起来；否则换方案/切模式的一瞬间旧卡还挂在画布上。
+	if _monitor_layer != null:
+		_monitor_layer.visible = false
 
 
 ## 进出模式时由工作台调。**`visible` 管不了 `_process`，必须显式开合。**
@@ -342,9 +397,13 @@ func set_active(on: bool) -> void:
 			(n as Node2D).visible = on
 	if timeline != null:
 		timeline.visible = on
+	# 卡片浮层是**工作台的节点**，不归本面板所有；但显隐跟着回放模式走。
+	if _monitor_layer != null:
+		_monitor_layer.visible = on
 	if on:
 		_refresh()
 		_sync_split_defaults.call_deferred()
+		_reclamp_all_deferred()
 
 
 ## 只在"从没适配过"时用一次。**切模式不许再调它** —— 那会把视角重置掉。
@@ -490,6 +549,10 @@ func _load_trace_abs(path: String) -> void:
 	if not _monitor_dropped.is_empty():
 		msg += "　|　%s 在这份 trace 里没有，对应的监视器已拿掉" % ", ".join(_monitor_dropped)
 	_push_status(msg)
+	# 剪枝结果要落盘（例如换到一份没有该资源的 trace，卡片拿掉了，
+	# 下次进来不该又冒出来）。放在 `_push_status` 之后：写盘失败时错误信息
+	# 不会被上面那条 trace 摘要盖掉。
+	_save_monitors_state()
 
 
 ## 空态/横幅：一句话说明"现在为什么没东西可看"。空串 = 藏起来。
@@ -1169,6 +1232,145 @@ func _apply_beam_counts(n: Array) -> void:
 #   · 柱子的分母 = **统计窗口** `doc.meta_horizon_h()`（= makespan，480.5 h）
 # 混了的话每根柱子静默缩水一半，而且与 `report.txt` 对不上 —— 两边都"看着对"。
 
+## 新建一张监视器时同时给几何。**几何从创建那一刻就进 spec** ——
+## 浮层直接拿它摆卡片；重建卡片时也按它恢复，不把用户摆好的位置冲掉。
+func _new_monitor_spec(kind: String, key: String) -> Dictionary:
+	var card_size := BARS_CARD_SIZE if kind == "bars" else CURVE_CARD_SIZE
+	var r := _next_monitor_rect(card_size)
+	return {
+		"kind": kind,
+		"key": "" if kind == "bars" else key,
+		"x": r.position.x,
+		"y": r.position.y,
+		"w": card_size.x,
+		"h": card_size.y,
+		"collapsed": false,
+	}
+
+
+## 新卡的默认落点：**按已有卡片排成从左到右的一行**，放不下再换行。
+##
+## 不能用 `24 * 张数` 的层叠 —— 一张柱状卡就有 420px 高，第二张会被第一张
+## **整个盖住**（用户按「＋ 添加」看不见任何东西，正是仓库里记过的那个形状）。
+## 这里只负责"默认别重叠"；用户想怎么摆是用户的事。
+func _next_monitor_rect(card_size: Vector2) -> Rect2:
+	var gap := 16.0
+	var b := _monitor_bounds()
+	if b.size.x <= 1.0 or b.size.y <= 1.0:
+		var i := _monitors.size()
+		return Rect2(Vector2(MONITOR_CASCADE * float(i + 1),
+			MONITOR_CASCADE * float(i + 1)), card_size)
+	var x := b.position.x
+	var y := b.position.y
+	var row_h := 0.0
+	var right := b.position.x + b.size.x
+	for m0 in _monitors:
+		var m := m0 as Dictionary
+		var w := float(m.get("w", CURVE_CARD_SIZE.x))
+		var h := float(m.get("h", CURVE_CARD_SIZE.y))
+		if x + w > right and x > b.position.x:
+			x = b.position.x
+			y += row_h + gap
+			row_h = 0.0
+		x += w + gap
+		row_h = maxf(row_h, h)
+	if x + card_size.x > right and x > b.position.x:
+		x = b.position.x
+		y += row_h + gap
+	return Rect2(Vector2(x, y), card_size)
+
+
+## 从 `ui_state.json` 读回来的一项，**校验后**才认。坏项返回空字典（不猜）。
+##
+## 位置缺失时按"层叠"补 —— 旧清单只有 `kind/key` 也能读出来，
+## 但不会把一堆卡全叠在 (0,0) 上。
+func _normalize_monitor_spec(raw: Dictionary, i: int) -> Dictionary:
+	var kind := str(raw.get("kind", ""))
+	if kind != "bars" and kind != "curve":
+		return {}
+	var key := "" if kind == "bars" else str(raw.get("key", "")).strip_edges()
+	if kind == "curve" and key == "":
+		return {}
+	var card_size := BARS_CARD_SIZE if kind == "bars" else CURVE_CARD_SIZE
+	var x := float(raw.get("x", MONITOR_CASCADE * float(i + 1)))
+	var y := float(raw.get("y", MONITOR_CASCADE * float(i + 1)))
+	var w := float(raw.get("w", card_size.x))
+	var h := float(raw.get("h", card_size.y))
+	# 坏值/NaN 不许漏进来：NaN 会让 Rect2 的位置变成"哪儿都不是"。
+	if not is_finite(x):
+		x = MONITOR_CASCADE * float(i + 1)
+	if not is_finite(y):
+		y = MONITOR_CASCADE * float(i + 1)
+	if not is_finite(w) or w <= 0.0:
+		w = card_size.x
+	if not is_finite(h) or h <= 0.0:
+		h = card_size.y
+	return {
+		"kind": kind, "key": key,
+		"x": x, "y": y,
+		"w": maxf(w, MONITOR_MIN_SIZE.x),
+		"h": maxf(h, MONITOR_MIN_SIZE.y),
+		"collapsed": raw.get("collapsed", false) == true,
+	}
+
+
+## 换上**这个方案**的监视器清单（`bind()` 开头调）。
+##
+## **替换而非合并**：换方案时旧方案的卡片不能带过来。两个方案的资源键
+## 可能同名，合并会"看着正常"，其实混进了别人的布局。
+func _load_monitors_state() -> void:
+	_monitors.clear()
+	if _project_root == "" or not Paths.is_scheme(_project_root):
+		return
+	var st := Paths.read_ui_state(_project_root)
+	var arr: Variant = st.get("replay_monitors", [])
+	if typeof(arr) != TYPE_ARRAY:
+		return
+	for i in (arr as Array).size():
+		var raw: Variant = (arr as Array)[i]
+		if typeof(raw) != TYPE_DICTIONARY:
+			continue
+		var m := _normalize_monitor_spec(raw as Dictionary, i)
+		if m.is_empty():
+			continue
+		# 文件被手改出重复项时，去重规则与「＋ 添加」一致。
+		var dup := false
+		for old0 in _monitors:
+			var old := old0 as Dictionary
+			if str(old.get("kind", "")) == str(m.get("kind", "")) \
+					and str(old.get("key", "")) == str(m.get("key", "")):
+				dup = true
+				break
+		if not dup:
+			_monitors.append(m)
+
+
+## 把监视器清单 + 几何写回方案根。
+##
+## ⚠ **没有 trace 时不写**：那时清单可能刚被 `_load_monitors_state()` 载入，
+## 写下去等于把用户上次的布局清掉（空态不是"用户删光了"）。
+func _save_monitors_state() -> void:
+	if _project_root == "" or _doc == null or not Paths.is_scheme(_project_root):
+		return
+	var arr: Array = []
+	for m0 in _monitors:
+		var m := m0 as Dictionary
+		var w := float(m.get("w", CURVE_CARD_SIZE.x))
+		var h := float(m.get("h", CURVE_CARD_SIZE.y))
+		arr.append({
+			"kind": str(m.get("kind", "")),
+			"key": str(m.get("key", "")),
+			"x": float(m.get("x", MONITOR_CASCADE)),
+			"y": float(m.get("y", MONITOR_CASCADE)),
+			"w": maxf(w, MONITOR_MIN_SIZE.x),
+			"h": maxf(h, MONITOR_MIN_SIZE.y),
+			"collapsed": bool(m.get("collapsed", false)),
+		})
+	var err := Paths.write_ui_state(_project_root, {"replay_monitors": arr})
+	if err != OK:
+		_push_status("监视器布局没存上（错误 %d）" % err)
+
+
 ## 下拉条目：下标 0 是「全部资源（柱状总览）」，之后每个**非段键**一条曲线。
 ##
 ## **段键不进下拉，柱状卡也略过** —— `"轨道:a-b"` 的占用是台车/龙门吊的走行占位，
@@ -1222,28 +1424,44 @@ func _prune_monitors() -> void:
 
 ## 全量重建（照 `_build_beam_rows()` 那套：先全清、再按清单逐个实例化）。
 ## **卡片是 `.tscn`**，不是代码搭的 —— 见 `MonitorCard` 头注释。
+##
+## 卡片挂在画布浮层上（`_monitor_layer`），**不套容器**：容器会接管 position/size，
+## 自由摆放会静默失效。右栏的清单由 `_rebuild_monitor_list()` 单独刷。
 func _build_monitor_cards() -> void:
-	if _monitor_box == null:
-		return
-	for c in _monitor_box.get_children():
-		if c == _monitor_empty:
-			continue        # 空态提示是这张盒子的**常驻**孩子，不归重建管
-		c.queue_free()
+	# 只清自己建的 MonitorCard，别碰层上可能存在的别的东西。
+	if _monitor_layer != null:
+		# 先摘再 queue_free：同一帧里旧卡还挂在层上会让计数/绘制出现一瞬间的重复。
+		for c in _monitor_layer.get_children():
+			if c is MonitorCard:
+				_monitor_layer.remove_child(c)
+				c.queue_free()
 	_monitor_cards.clear()
-	# 空态：有 trace、但一张卡都没有时才提示怎么加。
-	# 没 trace 时**不显示** —— 那时面板顶上那行横幅已经说了"先去跑一次试运行"，
-	# 两处各说一句只会互相打架。
-	_monitor_empty.visible = _doc != null and _monitors.is_empty()
-	if _doc == null:
+	if _doc == null or _monitor_layer == null:
+		_rebuild_monitor_list()
 		return
 	for m0 in _monitors:
 		var m := m0 as Dictionary
 		var card: MonitorCard = CARD_SCENE.instantiate()
 		card.spec = m                      # 删的时候原样还回来，两边不靠下标对齐
-		_monitor_box.add_child(card)
+		_monitor_layer.add_child(card)
 		card.remove_requested.connect(_on_remove_monitor)
+		card.focus_requested.connect(_focus_card)
+		card.geometry_changed.connect(_on_card_geometry_changed)
+		card.geometry_finished.connect(_on_card_geometry_finished)
+		card.collapse_changed.connect(_on_card_collapse_changed)
+		# **先填数据再摆**：柱状卡的行数决定它的最小高度；先摆后填会被最小尺寸改回去。
 		_fill_card(card, m)
+		card.apply_spec(Rect2(
+			float(m.get("x", MONITOR_CASCADE)),
+			float(m.get("y", MONITOR_CASCADE)),
+			float(m.get("w", CURVE_CARD_SIZE.x)),
+			float(m.get("h", CURVE_CARD_SIZE.y))),
+			bool(m.get("collapsed", false)))
 		_monitor_cards.append(card)
+	for c0 in _monitor_cards:
+		(c0 as MonitorCard).set_bounds(_monitor_bounds())
+	_reclamp_all(false)
+	_rebuild_monitor_list()
 
 
 func _fill_card(card: MonitorCard, m: Dictionary) -> void:
@@ -1259,6 +1477,189 @@ func _fill_card(card: MonitorCard, m: Dictionary) -> void:
 		var lb := _doc.res_label(k)
 		card.show_curve("%s · 利用率曲线" % lb, _curve_caption(k), _doc, k, lb)
 	card.set_cursor(_rc.h if _rc != null else 0.0)
+
+
+## 右栏的监视器清单：**行的数量由数据决定**，所以在这里现造（与梁行同一手）。
+## 点名字 = 置顶；`✕` = 删除。行里绑的是 `spec` 引用，不按下标 ——
+## 重建/排序一变就错删旁边那张，而且不报错。
+func _rebuild_monitor_list() -> void:
+	if _monitor_list == null:
+		return
+	for c in _monitor_list.get_children():
+		if c == _monitor_list_empty:
+			continue
+		_monitor_list.remove_child(c)
+		c.queue_free()
+	if _doc == null:
+		_monitor_list_empty.text = "还没有可以回放的 trace —— 先跑一次试运行。"
+		_monitor_list_empty.visible = true
+		return
+	if _monitors.is_empty():
+		_monitor_list_empty.text = "还没有监视器 —— 从上面选一个指标就会加一张，或者按「＋ 添加」。"
+		_monitor_list_empty.visible = true
+		return
+	_monitor_list_empty.visible = false
+	for m0 in _monitors:
+		var m := m0 as Dictionary
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		var jump := Button.new()
+		jump.flat = true
+		jump.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		jump.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		jump.text = _monitor_spec_label(m)
+		jump.tooltip_text = "把这张卡提到最前面"
+		jump.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		jump.pressed.connect(_focus_spec.bind(m))
+		var rm := Button.new()
+		rm.text = "✕"
+		rm.tooltip_text = "拿掉这张监视器"
+		rm.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+		rm.pressed.connect(_remove_spec.bind(m))
+		row.add_child(jump)
+		row.add_child(rm)
+		_monitor_list.add_child(row)
+
+
+func _monitor_spec_label(m: Dictionary) -> String:
+	if str(m.get("kind", "")) == "bars":
+		return "全部资源 · 平均利用率"
+	var k := str(m.get("key", ""))
+	return _doc.res_label(k) if _doc != null else k
+
+
+func _focus_card(card: MonitorCard) -> void:
+	if is_instance_valid(card):
+		card.move_to_front()
+
+
+## 整理：把当前所有卡片按"从左到右、放不下换行"铺在钳位矩形里。
+## 用卡片**当前**尺寸（收起的就按标题条高度排），不改大小。
+func _on_tidy_monitors() -> void:
+	if _monitor_cards.is_empty():
+		return
+	var b := _monitor_bounds()
+	if b.size.x <= 1.0 or b.size.y <= 1.0:
+		return
+	var gap := 16.0
+	var x := b.position.x
+	var y := b.position.y
+	var row_h := 0.0
+	var right := b.position.x + b.size.x
+	for c0 in _monitor_cards:
+		var c := c0 as MonitorCard
+		if not is_instance_valid(c):
+			continue
+		if x + c.size.x > right and x > b.position.x:
+			x = b.position.x
+			y += row_h + gap
+			row_h = 0.0
+		c.position = Vector2(x, y)
+		c.set_bounds(b)
+		c.clamp_into_bounds()
+		_sync_card_spec(c)
+		x += c.size.x + gap
+		row_h = maxf(row_h, c.size.y)
+	_save_monitors_state()
+
+
+## 全部收起：已经收起的跳过。单张收起会自己抛信号，面板逐张落盘。
+func _on_collapse_all_monitors() -> void:
+	for c0 in _monitor_cards:
+		var c := c0 as MonitorCard
+		if is_instance_valid(c):
+			c.collapse()
+
+
+func _focus_spec(m: Dictionary) -> void:
+	for c0 in _monitor_cards:
+		var c := c0 as MonitorCard
+		if is_instance_valid(c) and c.spec == m:
+			_focus_card(c)
+			return
+
+
+func _remove_spec(m: Dictionary) -> void:
+	for c0 in _monitor_cards:
+		var c := c0 as MonitorCard
+		if is_instance_valid(c) and c.spec == m:
+			_on_remove_monitor(c)
+			return
+
+
+func _on_card_geometry_changed(card: MonitorCard) -> void:
+	_sync_card_spec(card)
+
+
+func _on_card_geometry_finished(card: MonitorCard) -> void:
+	_sync_card_spec(card)
+	_save_monitors_state()
+
+
+func _on_card_collapse_changed(card: MonitorCard) -> void:
+	_sync_card_spec(card)
+	_save_monitors_state()
+
+
+## **卡片是几何的唯一真相**：拖动/缩放/折叠之后，把它当前的位置、尺寸、
+## 展开高度写回 spec。`h` 永远存展开高度（折叠只改当前 `size.y`）。
+func _sync_card_spec(card: MonitorCard) -> void:
+	if card.spec.is_empty():
+		return
+	card.spec["x"] = card.position.x
+	card.spec["y"] = card.position.y
+	card.spec["w"] = card.size.x
+	card.spec["h"] = card.expanded_height()
+	card.spec["collapsed"] = card.is_collapsed()
+
+
+## 卡片可以摆的区域（`MonitorLayer` 局部坐标）：画布区扣掉右栏、底部时间轴、顶栏。
+## 用**实际控件矩形**算，不写死 420/96 —— 窗口缩放和顶栏换行都会改变它们。
+func _monitor_bounds() -> Rect2:
+	if _monitor_layer == null or timeline == null:
+		return Rect2()
+	var lr := _monitor_layer.get_global_rect()
+	if lr.size.x <= 1.0 or lr.size.y <= 1.0:
+		return Rect2()
+	var x0 := 8.0
+	var y0 := 8.0
+	if _monitor_top != null:
+		y0 = maxf(_monitor_top.get_global_rect().end.y - lr.position.y + 8.0, y0)
+	if _monitor_mode_bar != null:
+		y0 = maxf(_monitor_mode_bar.get_global_rect().end.y - lr.position.y + 8.0, y0)
+	var x1 := get_global_rect().position.x - lr.position.x - 8.0
+	var y1 := timeline.get_global_rect().position.y - lr.position.y - 8.0
+	if x1 <= x0 or y1 <= y0:
+		return Rect2()
+	return Rect2(Vector2(x0, y0), Vector2(x1 - x0, y1 - y0))
+
+
+## 把所有卡片拉回边界内。`save` = 尺寸变化后要落盘（窗口缩放时）。
+func _reclamp_all(save: bool = false) -> void:
+	if _monitor_layer == null or _monitor_cards.is_empty():
+		return
+	var b := _monitor_bounds()
+	if b.size.x <= 1.0 or b.size.y <= 1.0:
+		return
+	var changed := false
+	for c0 in _monitor_cards:
+		var c := c0 as MonitorCard
+		if not is_instance_valid(c):
+			continue
+		var old_pos := c.position
+		var old_size := c.size
+		c.set_bounds(b)
+		c.clamp_into_bounds()
+		if c.position != old_pos or c.size != old_size:
+			changed = true
+		_sync_card_spec(c)
+	if save and changed:
+		_save_monitors_state()
+
+
+## 首帧/窗口尺寸变化时，等排版稳定了再钳一次。
+func _reclamp_all_deferred() -> void:
+	_reclamp_all.call_deferred(true)
 
 
 ## 柱状总览的行：**来自 `meta.resources`，不是 `occ_intervals`** ——
@@ -1319,7 +1720,7 @@ func _on_add_monitor() -> void:
 	if i < 0 or i >= _monitor_keys.size():
 		return
 	var k := _monitor_keys[i]
-	var m := {"kind": "bars", "key": ""} if k == "" else {"kind": "curve", "key": k}
+	var m := _new_monitor_spec("bars" if k == "" else "curve", k)
 	for m0 in _monitors:
 		var old := m0 as Dictionary
 		if str(old.get("kind", "")) == str(m["kind"]) and str(old.get("key", "")) == str(m["key"]):
@@ -1328,19 +1729,11 @@ func _on_add_monitor() -> void:
 	_monitors.append(m)
 	_build_monitor_cards()
 	_update_monitors()
-	# **把刚加的那张滚进视野。** 不加这一步的话：柱状总览有 24 行、本身就占满那半栏，
-	# 再加一张曲线卡时它落在下面**看不见的地方** —— 用户按了「＋ 添加」，
-	# 画面上什么都没发生（卡片确实建了，只是被顶出可视区）。
-	#
-	# ⚠ **必须 `call_deferred`**：卡片刚 `add_child`，容器这一帧还没排版、它的矩形是 0，
-	# 此刻 `ensure_control_visible()` 算不出要滚到哪儿，**静静地什么都不做**。
-	_scroll_to_last_card.call_deferred()
-
-
-func _scroll_to_last_card() -> void:
-	if _monitor_scroll == null or _monitor_cards.is_empty():
-		return
-	_monitor_scroll.ensure_control_visible(_monitor_cards[_monitor_cards.size() - 1])
+	_save_monitors_state()
+	# **新卡置顶。** 浮动卡片没有外层滚动了 —— 原来"滚进视野"那套不存在；
+	# 新卡默认落在层叠位置，置顶让用户一眼看见它。
+	if not _monitor_cards.is_empty():
+		_focus_card(_monitor_cards[_monitor_cards.size() - 1])
 
 
 func _on_remove_monitor(card: MonitorCard) -> void:
@@ -1349,6 +1742,7 @@ func _on_remove_monitor(card: MonitorCard) -> void:
 	_monitors.erase(card.spec)
 	_build_monitor_cards()
 	_update_monitors()
+	_save_monitors_state()
 
 
 ## 没有 trace（空态）时把监视器那块清干净并说清为什么。

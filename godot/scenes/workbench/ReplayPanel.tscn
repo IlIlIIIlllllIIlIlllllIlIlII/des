@@ -182,6 +182,18 @@ layout_mode = 2
 size_flags_horizontal = 3
 text = "监视器"
 
+[node name="TidyMonitorsBtn" type="Button" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorHead" unique_id=2010000031]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "把所有监视器按网格排好"
+text = "整理"
+
+[node name="CollapseAllBtn" type="Button" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorHead" unique_id=2010000032]
+unique_name_in_owner = true
+layout_mode = 2
+tooltip_text = "把所有监视器收成标题条"
+text = "全收"
+
 [node name="AddMonitorBtn" type="Button" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorHead" unique_id=1750164290]
 unique_name_in_owner = true
 layout_mode = 2
@@ -193,19 +205,19 @@ unique_name_in_owner = true
 layout_mode = 2
 tooltip_text = "选一条要盯的指标（资源多的时候下拉里会比较长）"
 
-[node name="MonitorScroll" type="ScrollContainer" parent="Root/SplitMain/SplitLower/MonitorSection" unique_id=2034288117]
+[node name="MonitorListScroll" type="ScrollContainer" parent="Root/SplitMain/SplitLower/MonitorSection" unique_id=2034288117]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_vertical = 3
 horizontal_scroll_mode = 0
 
-[node name="MonitorBox" type="VBoxContainer" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorScroll" unique_id=1109274364]
+[node name="MonitorList" type="VBoxContainer" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorListScroll" unique_id=1109274364]
 unique_name_in_owner = true
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_constants/separation = 6
+theme_override_constants/separation = 2
 
-[node name="MonitorEmpty" type="Label" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorScroll/MonitorBox" unique_id=1932544701]
+[node name="MonitorListEmpty" type="Label" parent="Root/SplitMain/SplitLower/MonitorSection/MonitorListScroll/MonitorList" unique_id=1932544701]
 unique_name_in_owner = true
 layout_mode = 2
 autowrap_mode = 3

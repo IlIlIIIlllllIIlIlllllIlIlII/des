@@ -422,10 +422,10 @@ func _test_panel_wiring() -> void:
 		return
 
 	var pick: OptionButton = v.get("_monitor_pick")
-	var box: VBoxContainer = v.get("_monitor_box")
+	var layer: Control = v.get("_monitor_layer")
 	var add: Button = v.get("_monitor_add")
-	_expect(pick != null and box != null and add != null, "监视器那三件控件该都接上了")
-	if pick == null or box == null or add == null:
+	_expect(pick != null and layer != null and add != null, "监视器那三件控件该都接上了")
+	if pick == null or layer == null or add == null:
 		wb.queue_free()
 		await process_frame
 		_wipe(tmp)
@@ -441,7 +441,7 @@ func _test_panel_wiring() -> void:
 
 	# ★ **空态提示**：有 trace、一张卡都没有时要明说怎么加。
 	#   用户报"监视器里没有图"时，画面就是这样 —— 一块空白，没有任何指引。
-	var hint: Label = v.get("_monitor_empty")
+	var hint: Label = v.get("_monitor_list_empty")
 	_expect(hint != null and hint.visible, "有 trace 但没卡时该显示「怎么加」的提示")
 	if hint != null:
 		_expect(hint.text.contains("选"),
@@ -452,8 +452,8 @@ func _test_panel_wiring() -> void:
 	#   直接调会绕过接线，于是"信号没接上"这类毛病测试全绿而用户选了下拉没反应。
 	pick.item_selected.emit(1)
 	await process_frame
-	_expect(_cards_in(box) == 1,
-		"在选中一个资源之后该直接多出一张卡，实得 %d 张" % _cards_in(box))
+	_expect(_cards_in(layer) == 1,
+		"在选中一个资源之后该直接多出一张卡，实得 %d 张" % _cards_in(layer))
 	_expect(not hint.visible, "有卡之后空态提示该收起来")
 	# 把它删掉，回到空态，再验证按钮那条路
 	var first: Array = v.get("_monitor_cards")
@@ -469,7 +469,7 @@ func _test_panel_wiring() -> void:
 	pick.selected = 0
 	add.pressed.emit()
 	await process_frame
-	_expect(_cards_in(box) == 1, "按「＋ 添加」之后该有 1 张卡，实得 %d" % _cards_in(box))
+	_expect(_cards_in(layer) == 1, "按「＋ 添加」之后该有 1 张卡，实得 %d" % _cards_in(layer))
 	# 再加一张曲线卡 —— 挑 "gone"，因为**另一份 run 里没有它**
 	var keys: PackedStringArray = v.get("_monitor_keys")
 	var gi := keys.find("gone")
@@ -477,11 +477,11 @@ func _test_panel_wiring() -> void:
 	pick.selected = gi
 	add.pressed.emit()
 	await process_frame
-	_expect(_cards_in(box) == 2, "该有 2 张卡，实得 %d" % _cards_in(box))
+	_expect(_cards_in(layer) == 2, "该有 2 张卡，实得 %d" % _cards_in(layer))
 	# 重复加同一项：不重复出卡（否则用户得自己删一张一模一样的）
 	add.pressed.emit()
 	await process_frame
-	_expect(_cards_in(box) == 2, "同一项加第二次不该再出一张卡，实得 %d" % _cards_in(box))
+	_expect(_cards_in(layer) == 2, "同一项加第二次不该再出一张卡，实得 %d" % _cards_in(layer))
 
 	var cards: Array = v.get("_monitor_cards")
 	_expect(cards.size() == 2, "卡片对象清单该是 2，实得 %d" % cards.size())
@@ -532,7 +532,7 @@ func _test_panel_wiring() -> void:
 	_expect(kept.size() == 1 and str((kept[0] as Dictionary).get("kind", "")) == "bars",
 		"留下的该是柱状总览（它与具体资源无关，永远留）")
 	await process_frame
-	_expect(_cards_in(box) == 1, "卡片没跟着重建，实得 %d 张" % _cards_in(box))
+	_expect(_cards_in(layer) == 1, "卡片没跟着重建，实得 %d 张" % _cards_in(layer))
 	# **要看得见**：状态栏得说清谁被拿掉了，不能默默少一张
 	var st: Label = v.get("_status")
 	_expect(st != null and st.text.contains("gone"),
@@ -543,7 +543,7 @@ func _test_panel_wiring() -> void:
 	if left.size() == 1:
 		v.call("_on_remove_monitor", left[0])
 		await process_frame
-		_expect(_cards_in(box) == 0, "删掉最后一张后该空，实得 %d" % _cards_in(box))
+		_expect(_cards_in(layer) == 0, "删掉最后一张后该空，实得 %d" % _cards_in(layer))
 		_expect((v.get("_monitors") as Array).is_empty(), "清单也该同步清空")
 
 	wb.call("set_mode", WorkbenchMode.M.EDIT)
@@ -553,11 +553,10 @@ func _test_panel_wiring() -> void:
 	_wipe(tmp)
 
 
-## 盒子里的**卡片**数。不数 `get_child_count()` —— 盒子里还有一个常驻的空态提示 Label，
-## 数孩子会把"有没有卡"跟"提示显不显示"两件事搅在一起（改一处就红一片）。
-func _cards_in(box: VBoxContainer) -> int:
+## 浮层里的**卡片**数。不数 `get_child_count()` —— 层上以后可能还有别的东西。
+func _cards_in(layer: Node) -> int:
 	var n := 0
-	for c in box.get_children():
+	for c in layer.get_children():
 		if c is MonitorCard:
 			n += 1
 	return n

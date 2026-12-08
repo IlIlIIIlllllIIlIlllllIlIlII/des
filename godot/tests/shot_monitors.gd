@@ -75,6 +75,16 @@ func _initialize() -> void:
 	v.call("_on_add_monitor")
 	await process_frame
 	await _shot("监视器-两张")
+	# ③ 收起一张：标题条形态
+	var cards: Array = v.get("_monitor_cards")
+	if not cards.is_empty():
+		(cards[0] as MonitorCard).collapse()
+	await process_frame
+	await _shot("监视器-折叠")
+	# ④ 整理：按网格铺开（收起的卡也在内）
+	v.call("_on_tidy_monitors")
+	await process_frame
+	await _shot("监视器-整理")
 	_cleanup()
 
 

@@ -1090,6 +1090,10 @@ func _bind_ui() -> void:
 	# 从前这里是把 `replay_panel.gd` 现造的时间轴**抢过来挂上**再 `_anchor_rect()`。
 	# 现在不用了：节点本来就在正确的父节点下、锚点也写好了，这里只剩"把句柄给它"。
 	_replay.attach_timeline(%ReplayTimeline)
+	# 监视器卡片是**画布上的浮层**，父节点在工作台这边（`%MonitorLayer`）。
+	# 面板只管"建卡 / 摆卡 / 存几何"；层本身由回放模式开关。
+	# 顶栏也传进去：卡片的钳位矩形要避开它（否则拖到顶栏底下就找不回来了）。
+	_replay.attach_monitor_layer(%MonitorLayer, _top_bar, _mode_bar)
 
 	# ── 模式二那块面板的**两个出口** ────────────────────────────────────
 	# 需求/参数改完要落盘、要刷顶栏里那个梁数；工艺说明改完要写进 `_layout`。
