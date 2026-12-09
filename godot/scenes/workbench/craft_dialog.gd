@@ -54,6 +54,8 @@ const DESIGN_MIN_H := 762
 ## 想再小/大就改这个数（0.72 = 屏幕可用区 72%）。
 const SCREEN_FILL := 0.72
 const SEP := 4
+## 流程库窗口：列出全部流程（含未分配的），逐条删除。
+const FLOW_LIB_SCENE := preload("res://scenes/workbench/FlowLibraryDialog.tscn")
 
 @onready var _show_triple: CheckBox = %ShowTriple
 @onready var _return_mode_chk: OptionButton = %ReturnModeCheck
@@ -62,6 +64,7 @@ const SEP := 4
 @onready var _run_btn: Button = %RunBtn
 @onready var _import_note: Label = %ImportNote
 @onready var _add_spec: Button = %AddSpecBtn
+@onready var _flow_lib_btn: Button = %FlowLibBtn
 @onready var _total: Label = %TotalLabel
 @onready var _table_head: HBoxContainer = %TableHead
 @onready var _spec_box: VBoxContainer = %SpecBox
@@ -98,6 +101,10 @@ var _layout_snap: YardLayout = null
 var _return_mode := ""
 ## 本地流程库副本；确认时才通过 `craft_saved` 交出去。取消不改项目。
 var _craft: CraftPlan = CraftPlan.new()
+## 「流程库」窗口只在第一次打开时实例化；之后复用，内容随 `_craft` 刷新。
+## 不写 `FlowLibraryDialog` 类型：新 `class_name` 要等编辑器导入一次，
+## 测试是直接 `--script` 跑的，用无类型引用才不会在干净检出上解析失败。
+var _flow_lib = null
 ## 规格组是否收起 / 产线是否展开工序（只存在本对话框会话里）。
 var _spec_collapsed: Dictionary = {}
 var _flow_expanded: Dictionary = {}
@@ -131,8 +138,10 @@ func _ready() -> void:
 		wb.connect("layout_changed", Callable(self, "_on_layout_changed"))
 	confirmed.connect(_on_confirmed)
 	_add_spec.pressed.connect(_on_add_spec)
+	_flow_lib_btn.pressed.connect(_open_flow_library)
 	_import_btn.pressed.connect(_on_import_from_layout)
 	_run_btn.pressed.connect(_on_run_pressed)
+	visibility_changed.connect(_on_visibility_changed)
 	_show_triple.toggled.connect(func(_on: bool) -> void: _refresh_cells())
 	_return_mode_chk.clear()
 	_return_mode_chk.add_item("旧模型（空台座沿轨道回程）")
@@ -425,6 +434,38 @@ func _rebuild_flows() -> void:
 	_rebuild()
 
 
+## 打开「流程库」：把本地 `_craft` 和梁型展示名交给窗口，它在里面直接改。
+## 未分配的流程在层级树里不渲染，只能从这里看到/删除。
+func _open_flow_library() -> void:
+	if _flow_lib == null:
+		_flow_lib = FLOW_LIB_SCENE.instantiate()
+		add_child(_flow_lib)
+		_flow_lib.flows_changed.connect(_on_flow_library_changed)
+		_flow_lib.visibility_changed.connect(_on_flow_library_visibility_changed)
+	var labels := {}
+	for t0 in _types:
+		var t := t0 as BeamTypeDef
+		labels[str(t.key)] = _type_label(t.key)
+	_flow_lib.open_with(_craft, labels, content_scale_factor)
+
+
+func _on_flow_library_changed() -> void:
+	# 改名/删除都会影响主表里的流程单元格和状态栏计数。
+	_rebuild_flows()
+
+
+## 关掉流程库时再刷一次主表：改名可能只走了 `text_changed`，没触发回车/失焦。
+func _on_flow_library_visibility_changed() -> void:
+	if _flow_lib != null and not _flow_lib.visible and visible:
+		_rebuild_flows()
+
+
+## 主对话框关掉时别把流程库单独留在屏幕上。
+func _on_visibility_changed() -> void:
+	if not visible and _flow_lib != null:
+		_flow_lib.hide()
+
+
 func _type_groups() -> Array:
 	var out: Array = []
 	var idx := {}
@@ -533,11 +574,12 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 		flow.name = txt.strip_edges()
 		_refresh_flow_status())
 	head.add_child(nm)
-	var fid := Label.new()
-	fid.text = flow.id
-	fid.add_theme_font_size_override("font_size", FONT_SMALL)
-	fid.add_theme_color_override("font_color", UiStyle.MUTED)
-	head.add_child(fid)
+	# 内部 id 不露给用户（它只做 assignment 的键）；这里显示更有用的工序数。
+	var meta := Label.new()
+	meta.text = "%d 道工序" % flow.steps.size()
+	meta.add_theme_font_size_override("font_size", FONT_SMALL)
+	meta.add_theme_color_override("font_color", UiStyle.MUTED)
+	head.add_child(meta)
 	var cp2 := Button.new()
 	cp2.text = "复制为新流程"
 	cp2.tooltip_text = "深拷贝当前流程并绑定到这条线；原流程不变"
@@ -1031,10 +1073,13 @@ func _copy_flow_for(t: BeamTypeDef, src: CraftFlow) -> void:
 ## 复制 + **按目标梁型重映射资源**：模板/养护棚换成本线、胎架按 (梁长, 截面, 部位)
 ## 换成目标规格、班组换成目标线/全局池。目标线缺对应资源 → 整份复制失败，不落一个坏流程。
 func _copy_and_adapt(t: BeamTypeDef, src: CraftFlow) -> CraftFlow:
-	var cp := _craft.copy_flow(src.id, _adapted_flow_name(src, t),
-		_unique_flow_id(str(src.id) + "-副本"))
+	# 新 id 按**新流程名**生成，不再从源 id 链式加「-副本」——
+	# 否则反复复制会得到 `流程_30m小箱梁-副本_5` 这种看不出归属的 id。
+	var new_name := _adapted_flow_name(src, t)
+	var cp := _craft.copy_flow(src.id, new_name,
+		_unique_flow_id(_flow_id_base(new_name)))
 	if cp == null:
-		_flow_status.text = "复制失败：流程 id 冲突"
+		_flow_status.text = "复制失败：新流程的内部标识冲突，请再试一次"
 		return null
 	var errs := _remap_flow_for_type(cp, t)
 	if errs.is_empty():
@@ -1051,9 +1096,13 @@ func _choose_template_for(t: BeamTypeDef, anchor: Button) -> void:
 		_flow_status.text = "还没有可复制的流程：先创建一条标准流程"
 		return
 	var pm := PopupMenu.new()
+	var labels := _flow_menu_labels()
 	for i in _craft.flows.size():
 		var f := _craft.flows[i] as CraftFlow
-		pm.add_item("%s（%s）" % [f.name, f.id], i)
+		var txt := str(labels.get(f.id, _flow_display_name(f)))
+		if _flow_live_users(f.id) == 0:
+			txt += " · 未使用"
+		pm.add_item(txt, i)
 	pm.id_pressed.connect(func(id: int) -> void:
 		var src := _craft.flows[id] as CraftFlow
 		var cp := _copy_and_adapt(t, src)
@@ -1078,12 +1127,15 @@ func _assign_existing_flow(t: BeamTypeDef, anchor: Button) -> void:
 		return
 	var cur := str(_craft.assignments.get(t.key, ""))
 	var pm := PopupMenu.new()
+	var labels := _flow_menu_labels()
 	for i in _craft.flows.size():
 		var f := _craft.flows[i] as CraftFlow
-		var txt := "%s（%s）" % [f.name, f.id]
-		var users := _flow_users(f.id)
+		var txt := str(labels.get(f.id, _flow_display_name(f)))
+		var users := _flow_live_users(f.id)
 		if users > 1:
 			txt += " · %d 条线共用" % users
+		elif users == 0:
+			txt += " · 未使用"
 		if f.id == cur:
 			txt += " · 当前"
 		pm.add_item(txt, i)
@@ -1272,10 +1324,41 @@ func _part_cn(part: String) -> String:
 	return "通用"
 
 
+## 给用户看的流程名：空名兜底，不把内部 id 拼进来。
+func _flow_display_name(f: CraftFlow) -> String:
+	var n := f.name.strip_edges()
+	return n if n != "" else "未命名流程"
+
+
+## 菜单标签：同名流程用（2）（3）区分，内部 id 只放 tooltip。
+## 返回 {flow_id: 显示名}。
+func _flow_menu_labels() -> Dictionary:
+	var seen := {}
+	var out := {}
+	for f0 in _craft.flows:
+		var f := f0 as CraftFlow
+		var base := _flow_display_name(f)
+		var n := int(seen.get(base, 0)) + 1
+		seen[base] = n
+		out[f.id] = base if n == 1 else "%s（%d）" % [base, n]
+	return out
+
+
 func _flow_users(flow_id: String) -> int:
 	var n := 0
 	for k in _craft.assignments:
 		if str(_craft.assignments[k]) == flow_id:
+			n += 1
+	return n
+
+
+## 只数**需求表里仍然存在**的梁型。流程库把「梁型已不在需求表」的引用算失效，
+## 这里跟着同一口径 —— 否则状态栏会说 0 条未使用、流程库里却有一条能删。
+func _flow_live_users(flow_id: String) -> int:
+	var n := 0
+	for t0 in _types:
+		var t := t0 as BeamTypeDef
+		if str(_craft.assignments.get(t.key, "")) == flow_id:
 			n += 1
 	return n
 
@@ -1319,6 +1402,15 @@ func _refresh_flow_status() -> void:
 			errs.append("%s：%s" % [f.name, str(e)])
 	var txt := "流程 %d 条 · 已分配 %d / %d 个梁型" % [
 		_craft.flows.size(), assigned, _types.size()]
+	# 未使用 = 没有任何 assignment 指向它。层级树里看不到，只能从流程库删。
+	var unused := 0
+	for f0 in _craft.flows:
+		if _flow_live_users((f0 as CraftFlow).id) == 0:
+			unused += 1
+	if unused > 0:
+		txt += " · 未使用 %d 条（点「流程库」逐条删除）" % unused
+	if _flow_lib_btn != null:
+		_flow_lib_btn.text = "流程库" if unused == 0 else "流程库（未用 %d）" % unused
 	# 规格数量 vs 产线已分配：不一致只提示，不替用户分。
 	var pending := 0
 	var spec_total := 0

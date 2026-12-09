@@ -73,6 +73,12 @@ unique_name_in_owner = true
 layout_mode = 2
 text = "＋ 添加规格"
 
+[node name="FlowLibBtn" type="Button" parent="Body/Toolbar"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "流程库"
+tooltip_text = "列出项目里的全部流程：使用中/未使用、改名、逐条删除过期副本。删除只在点「保存」后写盘。"
+
 [node name="RunBtn" type="Button" parent="Body/Toolbar"]
 unique_name_in_owner = true
 layout_mode = 2

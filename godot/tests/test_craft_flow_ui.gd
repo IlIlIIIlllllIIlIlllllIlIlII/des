@@ -102,7 +102,30 @@ func _test_flow_section() -> void:
 	_ok(assigned != old_id, "复制后该线应改绑到新流程")
 	_ok(craft.flow_by_id(old_id) != null and craft.flow_by_id(old_id).name == old_name,
 		"复制不能改原流程")
+	# 内部 id 不露给用户：同名流程在菜单里用（2）区分。
+	var labels := _dlg.call("_flow_menu_labels") as Dictionary
+	_ok(str(labels.get(old_id, "")) == old_name,
+		"同名流程里第一条应保留原名，实得「%s」" % str(labels.get(old_id, "")))
+	_ok(str(labels.get(assigned, "")).contains("（2）"),
+		"同名流程第二条应用（2）区分，实得「%s」" % str(labels.get(assigned, "")))
 	await _test_assign_existing(t, craft, old_id)
+	# 复制出的新副本被改派掉后成为未使用：状态栏和「流程库」按钮要立刻能看见。
+	var status := (_dlg.get("_flow_status") as Label).text
+	_ok(status.contains("未使用 1 条"),
+		"改派后状态栏应提示 1 条未使用流程，实得「%s」" % status)
+	var lib_btn := _dlg.get("_flow_lib_btn") as Button
+	_ok(lib_btn != null and lib_btn.text.contains("未用 1"),
+		"「流程库」按钮应显示未用条数，实得「%s」"
+			% ("" if lib_btn == null else lib_btn.text))
+	if lib_btn != null:
+		lib_btn.pressed.emit()
+		await process_frame
+		var lib = _dlg.get("_flow_lib")
+		_ok(lib != null and lib.visible, "点「流程库」应打开流程库窗口")
+		if lib != null:
+			_ok((lib.get("_summary") as Label).text.contains("未使用 1"),
+				"流程库汇总应显示 1 条未使用")
+			lib.hide()
 	_dlg.call("_on_confirmed")
 	_dlg.hide()
 	await process_frame
@@ -227,6 +250,10 @@ func _test_assign_existing(t: BeamTypeDef, craft: CraftPlan, want_id: String) ->
 	if idx < 0:
 		pm.queue_free()
 		return
+	var item_text := pm.get_item_text(idx)
+	_ok(not item_text.contains(want_id),
+		"关联菜单不该把内部 id 露给用户，实得「%s」" % item_text)
+	_ok(pm.get_item_tooltip(idx) == "", "内部 id 也不该藏在 tooltip 里")
 	var before := craft.flows.size()
 	pm.id_pressed.emit(idx)
 	await process_frame

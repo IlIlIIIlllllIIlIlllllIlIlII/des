@@ -1,0 +1,63 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scenes/workbench/flow_library_dialog.gd" id="1_fl"]
+
+[node name="FlowLibraryDialog" type="AcceptDialog"]
+title = "流程库"
+size = Vector2i(900, 580)
+min_size = Vector2i(900, 580)
+ok_button_text = "关闭"
+script = ExtResource("1_fl")
+
+[node name="Body" type="VBoxContainer" parent="."]
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 10.0
+offset_top = 10.0
+offset_right = -10.0
+offset_bottom = -60.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_constants/separation = 8
+
+[node name="Summary" type="Label" parent="Body"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "共 0 条 · 使用中 0 · 未使用 0"
+
+[node name="Tools" type="HBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="CleanupBtn" type="Button" parent="Body/Tools"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "清理全部未使用（0）"
+tooltip_text = "删除所有没有任何梁型使用的流程；只改本对话框，主窗口保存后才写盘"
+
+[node name="Spacer" type="Control" parent="Body/Tools"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="Hint" type="Label" parent="Body/Tools"]
+layout_mode = 2
+text = "删除只改本对话框；在主窗口点「保存」后才写盘。"
+theme_override_colors/font_color = Color(0.62, 0.65, 0.72, 1)
+theme_override_font_sizes/font_size = 13
+
+[node name="Scroll" type="ScrollContainer" parent="Body"]
+layout_mode = 2
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+
+[node name="List" type="VBoxContainer" parent="Body/Scroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 4
+
+[node name="Msg" type="Label" parent="Body"]
+unique_name_in_owner = true
+layout_mode = 2
+autowrap_mode = 3
+text = ""
