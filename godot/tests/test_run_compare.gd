@@ -95,17 +95,21 @@ func _check_table() -> void:
 	_expect(dashed == 1,
 		"**老 run（没有 report.json）该照列**，只是指标列标「—」；实得 %d 行是空的" % dashed)
 
-	# 瓶颈：两条记录的利用率不同，该各挑各的
+	# 瓶颈：两条记录的利用率不同，该各挑各的；新 run 用 evaluation 的可读名。
 	var found_pallet := false
 	var found_gantry := false
+	var graded := 0
 	for r in rows:
-		if r.get_text(6).begins_with("pallet"):
+		if r.get_text(7).contains("pallet"):
 			found_pallet = true
-		if r.get_text(6).begins_with("gantry"):
+		if r.get_text(7).contains("gantry"):
 			found_gantry = true
+		if r.get_text(6).contains("关注"):
+			graded += 1
 	_expect(found_pallet and found_gantry,
 		"瓶颈列该按各自的利用率挑（一条 pallet、一条 gantry），实得 %s"
-			% str(rows.map(func(r): return r.get_text(6))))
+			% str(rows.map(func(r): return r.get_text(7))))
+	_expect(graded == 2, "两次有 evaluation 的 run 该显示总评等级，实得 %d" % graded)
 
 	# 选中一行 → 拿得到对应的 run 目录
 	var first: TreeItem = table.get_root().get_first_child()
@@ -186,6 +190,14 @@ func _write_run(scheme: String, stamp: String, with_report: bool,
 				"ci95": [null, null], "p90_h": mean_h, "meet_due_pct": 1.0,
 				"meet_install_pct": 0.95},
 			"mean_utilization": {"bed": 0.4, bottleneck: bn_val, "form": 0.2},
+			"evaluation": {
+				"grade": "C", "grade_label": "关注",
+				"bottlenecks": [{
+					"resource": bottleneck,
+					"display_name": "某线·" + bottleneck,
+					"active_utilization": bn_val,
+				}],
+			},
 		}],
 	}
 	_write(run.path_join("report.json"), JSON.stringify(rep, "\t"))

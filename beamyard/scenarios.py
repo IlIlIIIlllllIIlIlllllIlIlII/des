@@ -289,7 +289,7 @@ def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[
             for k in keys:
                 vals = [o.resource_stats[k].utilization for o in r.rep_outputs]
                 util[k] = round(sum(vals) / len(vals), 4)
-        data["results"].append({
+        row = {
             "scenario": r.scenario.as_dict(),
             "completion": {
                 "n": s.n, "mean_h": round(s.mean, 2), "sd_h": round(s.sd, 2),
@@ -300,7 +300,12 @@ def save_results(results: list[ScenarioResult], path: str, extra_keys: Optional[
             },
             "mean_utilization": util,
             **_kpis_of(r),
-        })
+        }
+        # 方案总评：有完整配置和复现明细才算；老调用方手工构造的结果跳过。
+        if r.cfg is not None and r.rep_outputs:
+            from .evaluate import evaluate_scenario
+            row["evaluation"] = evaluate_scenario(r, r.cfg)
+        data["results"].append(row)
     with open(path, "w", encoding="utf-8") as f:
         # ⚠ **必须过 `_json_safe`** —— 理由见那个函数的注释：`allow_nan` 默认为 True，
         # 裸 `NaN` 会让严格 JSON 的读方（`jq` / JS / Godot）**整个文件读不出来**。

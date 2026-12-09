@@ -187,8 +187,13 @@ func _test_panel_persists_geometry() -> void:
 		return
 
 	# 走用户真实的手：选中即加一张；按钮加第二张。
-	pick.selected = 1                    # 资源 a
-	pick.item_selected.emit(1)
+	# 下标不能写死：监视器选项按**可读名**排序（"乙" < "甲"），a 不一定在 1。
+	var keys: PackedStringArray = v.get("_monitor_keys")
+	var ai := keys.find("a")
+	_expect(ai > 0, "下拉里该有资源 a，实得 %s" % str(keys))
+	if ai > 0:
+		pick.selected = ai
+		pick.item_selected.emit(ai)
 	await process_frame
 	pick.selected = 0                    # 柱状总览
 	add.pressed.emit()

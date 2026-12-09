@@ -51,8 +51,13 @@ func _test_layer() -> void:
 
 	var pick: OptionButton = v.get("_monitor_pick")
 	var add: Button = v.get("_monitor_add")
-	pick.selected = 1                    # 资源 a
-	pick.item_selected.emit(1)
+	# 选项按可读名排序（"乙" < "甲"），不能把 a 的下标写死。
+	var keys: PackedStringArray = v.get("_monitor_keys")
+	var ai := keys.find("a")
+	_expect(ai > 0, "下拉里该有资源 a，实得 %s" % str(keys))
+	if ai > 0:
+		pick.selected = ai
+		pick.item_selected.emit(ai)
 	await process_frame
 	pick.selected = 0                    # 柱状总览
 	add.pressed.emit()

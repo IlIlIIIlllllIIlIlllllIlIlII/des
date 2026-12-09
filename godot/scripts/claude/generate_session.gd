@@ -76,7 +76,8 @@ var error_kind := ""               # ChatClient 的 ERR_* 或 "gate"/"assembly"
 var warnings: Array = []
 var usage := {}                    # 累计 token（含缓存）
 var trial := {"ok": false, "ran": false, "makespan": -1.0, "makespan_text": "",
-	"reason": "", "report": "", "trace": ""}
+	"reason": "", "report": "", "report_json": "", "trace": "",
+	"evaluation": {}}
 var provenance := {}               # 落盘要写进 generated.json 的溯源（**绝不含 key**）
 var history: Array = []            # [{role, content}]；裁到 8 条但**永不留掉第一条**
 ## **用户自己说的话** —— 界面拿它做轮次列表。`[{kind, text}]`，kind ∈ start/revise/repair。
@@ -865,6 +866,9 @@ func _on_trial(res: Dictionary) -> void:
 	# ★ 给程序读的那一份（对比表用）。**它可能不在** —— 老版本跑的 run 没有，
 	# 而"读不到就降级"要由消费方决定，不是这里假装有。
 	trial["report_json"] = out_dir.path_join("report.json")
+	# 方案总评（P1 起 report.json 带 `evaluation`）；老 run/旧后端没有就是空字典，
+	# 消费方按"没有总评"降级，不假装有。
+	trial["evaluation"] = ParseGate.read_evaluation(str(trial["report_json"]))
 	trial["trace"] = trace_path
 	trial["run_dir"] = out_dir
 	if bool(r["ok"]):

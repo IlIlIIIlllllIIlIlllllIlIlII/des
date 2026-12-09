@@ -256,6 +256,34 @@ static func check_trial(res: Dictionary, out_dir: String, trace_path: String) ->
 		"makespan_text": str(ms["text"]), "reason": ""}
 
 
+## 读 `report.json` 里的 `evaluation`（方案总评）。读不到/老 run 返回空字典。
+##
+## 与 `trace_version()` 同一个原则：只读这一份机器可读产物，不解析 report.txt；
+## 缺失时由调用方决定怎么降级（试运行 toast 少一行、总评弹窗显示"旧 run 无总评"）。
+static func read_evaluation(report_json: String) -> Dictionary:
+	if report_json == "" or not FileAccess.file_exists(report_json):
+		return {}
+	var f := FileAccess.open(report_json, FileAccess.READ)
+	if f == null:
+		return {}
+	var txt := f.get_as_text()
+	f.close()
+	var j := JSON.new()
+	if j.parse(txt) != OK:
+		return {}
+	var doc: Variant = j.data
+	if not (doc is Dictionary):
+		return {}
+	var rs: Variant = (doc as Dictionary).get("results", [])
+	if not (rs is Array) or (rs as Array).is_empty():
+		return {}
+	var one: Variant = (rs as Array)[0]
+	if not (one is Dictionary):
+		return {}
+	var ev: Variant = (one as Dictionary).get("evaluation", {})
+	return ev as Dictionary if ev is Dictionary else {}
+
+
 ## trace.json 的 `meta.version`。读不到返回 -1。
 ## **不建 `TraceDoc`** —— 那会把全部事件索引一遍，而我们只要一个数字。
 static func trace_version(trace_path: String) -> int:

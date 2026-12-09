@@ -8,6 +8,7 @@ import os
 from typing import Iterable, Optional, Sequence
 
 from .config import RunConfig, STEP_ORDER
+from .evaluate import evaluate_scenario, evaluation_lines
 from .monitor import StepRecord
 from .scenarios import ScenarioResult
 
@@ -89,6 +90,14 @@ def text_report(sr: ScenarioResult, cfg: RunConfig) -> str:
         L.append(f"架梁计划：{s.install_per_day:g} 片/天，自 {s.install_start:g}h 起放行")
 
     labels = cfg.scenario.resource_labels  # 自定义资源中文名
+
+    # ----- 方案总评（先给结论，再看明细表） -----
+    L.append("")
+    try:
+        L.extend(evaluation_lines(evaluate_scenario(sr, cfg)))
+    except Exception as exc:  # 总评只是解释层，不能把主报表带崩
+        L.append("-- 方案总评 --")
+        L.append(f"  ⚠ 总评生成失败：{type(exc).__name__}: {exc}")
 
     # ----- 完工时间聚合 -----
     L.append("")

@@ -34,6 +34,12 @@ layout_mode = 2
 text = "对比…"
 tooltip_text = "把本项目里跑过的每一次摆在一起看（跨方案）"
 
+[node name="SummaryBtn" type="Button" parent="Root/PickRow" unique_id=1628937421]
+unique_name_in_owner = true
+layout_mode = 2
+text = "总评…"
+tooltip_text = "本次 run 的方案总体评价：结论、卡点、风险与建议"
+
 [node name="Sep" type="HSeparator" parent="Root" unique_id=1763997571]
 layout_mode = 2
 

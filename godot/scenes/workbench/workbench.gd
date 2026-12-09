@@ -1121,7 +1121,7 @@ func _bind_ui() -> void:
 	_sync_panel_tops()
 
 
-## 顶栏高度变了 → 把三块浮层的**顶边**跟着挪。
+## 顶栏高度变了 → 把左/右/回放/AI 四块浮层的**顶边**跟着挪。
 ##
 ## **挪的是面板，不是画布。** 画布铺满 `CanvasStage`，与顶栏多高无关 ——
 ## 这条分工就是"切模式画布矩形不变"能成立的全部原因：
@@ -1130,7 +1130,9 @@ func _sync_panel_tops() -> void:
 	if _top_bar == null:
 		return
 	var h := _top_bar.size.y
-	for p in [_left_panel, _right_panel, _ai_panel]:
+	# `_replay` 也是 TOP_WIDE 浮层；漏掉它的话，顶栏会把回放面板第一行
+	# （回放选择器 / 对比… / 总评…）整条盖住 —— 按钮看得见、点不动。
+	for p in [_left_panel, _right_panel, _ai_panel, _replay]:
 		if p != null:
 			(p as Control).offset_top = h
 	# 模式切换条是 `TOP_WIDE`（**上下锚点都在顶边**）—— 它的高度由两个 offset
@@ -1228,8 +1230,19 @@ func _on_run_state_changed() -> void:
 		return
 	if _gen.state == GenerateSession.S_PASSED:
 		_run_watch = false
-		_show_toast("试运行跑通：完工 %.2f 小时；点「施工回放」查看" \
-			% float(_gen.trial.get("makespan", 0.0)))
+		var extra := ""
+		var ev: Dictionary = _gen.trial.get("evaluation", {}) as Dictionary
+		if not ev.is_empty():
+			var gl := str(ev.get("grade_label", ""))
+			if gl != "":
+				extra += " · 总评 %s" % gl
+			var bs: Array = ev.get("bottlenecks", []) as Array
+			if not bs.is_empty() and bs[0] is Dictionary:
+				var top := str((bs[0] as Dictionary).get("display_name", ""))
+				if top != "":
+					extra += "（卡点：%s）" % top
+		_show_toast("试运行跑通：完工 %.2f 小时%s；点「施工回放」查看" \
+			% [float(_gen.trial.get("makespan", 0.0)), extra])
 		_apply_mode_buttons()
 	elif _gen.state == GenerateSession.S_FAILED \
 			or _gen.state == GenerateSession.S_NO_LAYOUT:

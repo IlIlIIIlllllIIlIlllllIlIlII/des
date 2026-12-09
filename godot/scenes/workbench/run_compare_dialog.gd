@@ -21,10 +21,12 @@ extends ConfirmationDialog
 ##（**不能在这里自己换** —— 换布局要动自动保存与指纹，那是工作台的知识）。
 signal restore_requested(run_dir: String)
 
-## 列：方案 / 时刻 / 站数 / makespan / 架梁满足率 / 产能 / 瓶颈 / 最慢线
-## 最后一列来自 report.json 的 `kpis.by_line`（多梁型 trace 才有）；老 run 标「—」。
-const COLS := 8
-const COL_TITLES := ["方案", "时刻", "站数", "makespan", "架梁满足率", "产能", "瓶颈", "最慢线"]
+## 列：方案 / 时刻 / 站数 / makespan / 架梁满足率 / 产能 / 总评 / 瓶颈 / 最慢线
+## 总评/瓶颈来自 `report.json.evaluation`；老 run 没有就标「—」。
+## 最慢线来自 `kpis.by_line`（多梁型 trace 才有）。
+const COLS := 9
+const COL_TITLES := ["方案", "时刻", "站数", "makespan", "架梁满足率", "产能",
+	"总评", "瓶颈", "最慢线"]
 
 @onready var _table: Tree = %Table
 @onready var _note: Label = %Note
@@ -82,11 +84,12 @@ func _add_row(d: Dictionary) -> void:
 		# 产能：片 / 天。makespan 是小时，先换成年
 		var days := maxf(float(d["mean_h"]) / 24.0, 1e-6)
 		it.set_text(5, "%.2f 片/天" % (float(d["beams"]) / days))
-		it.set_text(6, str(d["bottleneck"]))
-		it.set_text(7, str(d.get("slow_line", "—")))
+		it.set_text(6, str(d.get("grade", "—")))
+		it.set_text(7, str(d["bottleneck"]))
+		it.set_text(8, str(d.get("slow_line", "—")))
 	else:
 		# **缺什么就说缺什么** —— 别留空白让人以为是 0
-		for c in [3, 4, 5, 6, 7]:
+		for c in [3, 4, 5, 6, 7, 8]:
 			it.set_text(c, "—")
 		it.set_tooltip_text(3, "这一次没有 report.json（它是 2026-09-21 之后才导出的）")
 	it.set_tooltip_text(0, str(d["run_dir"]))
@@ -127,7 +130,7 @@ func _read_run(scheme_name: String, run_dir: String, stamp: String) -> Dictionar
 	var d := {
 		"scheme": scheme_name, "run_dir": run_dir, "stamp": stamp,
 		"stations": 0, "beams": 0, "has_report": false,
-		"mean_h": 0.0, "meet_pct": 0.0, "bottleneck": "",
+		"mean_h": 0.0, "meet_pct": 0.0, "bottleneck": "", "grade": "—",
 		"slow_line": "", "line_rates": "",
 	}
 	# 站数/梁数：`variant.json` 有就读它（那是这次跑的时候写下的），没有从布局数
@@ -176,6 +179,20 @@ func _read_run(scheme_name: String, run_dir: String, stamp: String) -> Dictionar
 			best = str(k)
 	if best != "":
 		d["bottleneck"] = "%s %.0f%%" % [best, best_v * 100.0]
+	# 总评/卡点：有 evaluation 就用后端算好的可读名和等级；
+	# 老 run 没有就保留上面的原始键 + 「—」等级。
+	var ev: Dictionary = one.get("evaluation", {})
+	if not ev.is_empty():
+		var g := str(ev.get("grade", ""))
+		var gl := str(ev.get("grade_label", ""))
+		d["grade"] = ("%s %s" % [g, gl]).strip_edges() if g != "" else "—"
+		var bs: Array = ev.get("bottlenecks", [])
+		if not bs.is_empty() and bs[0] is Dictionary:
+			var b0 := bs[0] as Dictionary
+			var nm := str(b0.get("display_name", b0.get("resource", "")))
+			var uv := float(b0.get("active_utilization", 0.0))
+			if nm != "":
+				d["bottleneck"] = "%s %.0f%%" % [nm, uv * 100.0]
 	# 按线 KPI：只取"最慢的那条线"进列，完整表放 tooltip（表宽有限）。
 	# 老 run 没有 kpis → 保持空，列显示「—」。
 	var kpis: Dictionary = one.get("kpis", {})

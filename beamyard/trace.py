@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Optional
 
 from .analyze import _res_cn
@@ -292,6 +293,22 @@ def build_trace(cfg: RunConfig, out: ReplicationOutput) -> dict:
 
 
 def export_trace(cfg: RunConfig, out: ReplicationOutput, path) -> str:
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(build_trace(cfg, out), f, ensure_ascii=False, indent=2)
-    return path
+    """原子写：先写 `<path>.tmp`，完成后 `os.replace` 到目标。
+
+    回放端可能在后端还在写的时候就去读 `trace.json`（历史选择器看到目录里有文件
+    就列出来了）。直接 `open(path, "w")` 会留下一个**截断的 JSON**，Godot 的
+    `JSON.parse_string()` 会在中间报 `Expected value, got 'EOF'`。
+    """
+    dst = os.fspath(path)
+    tmp = dst + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(build_trace(cfg, out), f, ensure_ascii=False, indent=2)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    return dst

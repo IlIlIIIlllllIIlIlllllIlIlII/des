@@ -82,8 +82,9 @@ beamyard/
   model.py      simpy 内核：资源、单梁进程、watchdog、可复现 RNG
   monitor.py    统计采集（与模型解耦）+ 资源指标聚合（利用率/等待/队长）
   scenarios.py  多复现聚合（t 置信区间）、参数扫描、推荐配置
+  evaluate.py   方案总评：等级、卡点（产能/等待/被堵）、阻塞链、风险与建议
   analyze.py    文本报表 + 利用率柱状图 / 甘特图 / 方案对比箱线图
-  main.py       CLI（run / sweep / init-config / selfcheck）
+  main.py       CLI（run / sweep / init-config / selfcheck / check-trace）
 ```
 
 ## 建模约定（重要）
@@ -495,7 +496,26 @@ python -m beamyard.main check-trace results/demo_ring/trace.json --max 20
 - 每资源：利用率、作业数、平均/最大/p95 等待、时间平均队长、峰值队长；
 - 场景：makespan 的 n / mean / sd / 95% CI（n<30 用 t 分布）/ p10/p50/p90 / 按期率；
 - 瓶颈 Top3（利用率降序，同利用率按平均等待）；
+- **方案总评**（`report.txt` 顶部 + `report.json.evaluation`）：等级 A/B/C/D、
+  关键指标、卡点（产能卡点 / 等待热点 / 被堵卡点）、阻塞链、风险与建议；
 - 逐梁：产成(移梁完) / 装车 / 流水天数 / 是否逾期。
+
+卡点不只看“利用率最高”：`beamyard/evaluate.py` 还会从首轮 `waits/occupancy`
+算“等待 S 时仍占着 R”的阻塞链。xx 实测顶/底板胎架等待 17,824h，但其中
+27,664h 是等 `form4` 时仍占着胎架 —— 根因在模板/养护，不在胎架本身。
+回放页的「总评…」弹窗和试运行成功 toast 读同一份 `evaluation`，不在前端重算。
+
+`report.json` 每结果里的 `evaluation` 字段：
+
+```text
+grade / grade_label / headline
+metrics         完工、月产、计划/产出、架梁满足率、按期率、逾期、存梁峰值、复现
+bottlenecks     资源、可读名、kinds(capacity/wait/blocked)、利用率、等待、队长、被谁堵
+blocking_links  等 S 时仍占着 R 的时长（首轮复现）
+lines           各线计划/产出/月产/首要卡点
+risks           未使用资源、无需求产线、逾期、存梁满、复现不足...
+suggestions     方向性建议
+```
 
 ## 验证
 

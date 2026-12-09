@@ -180,8 +180,11 @@ signal trace_loaded(ok: bool, path: String)
 ## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
 signal restore_layout_requested(run_dir: String)
 var _compare: RunCompareDialog = null
+## 「总评…」：本次 run 的 report.json.evaluation，弹窗只渲染不重算。
+var _summary: SchemeSummaryDialog = null
 
 const COMPARE_SCENE := preload("res://scenes/workbench/RunCompareDialog.tscn")
+const SUMMARY_SCENE := preload("res://scenes/workbench/SchemeSummaryDialog.tscn")
 const CARD_SCENE := preload("res://scenes/workbench/MonitorCard.tscn")
 
 ## 浮卡默认尺寸与最小尺寸（`PLAN_monitors.md` §3 D9）。
@@ -272,6 +275,7 @@ func _bind_ui() -> void:
 	# 历史选择器：**每份 trace 自带它当时用的 layout**
 	_picker.item_selected.connect(_on_pick)
 	(%CompareBtn as Button).pressed.connect(_on_compare)
+	(%SummaryBtn as Button).pressed.connect(_on_summary)
 	_monitor_add.pressed.connect(_on_add_monitor)
 	%TidyMonitorsBtn.pressed.connect(_on_tidy_monitors)
 	%CollapseAllBtn.pressed.connect(_on_collapse_all_monitors)
@@ -536,6 +540,26 @@ func _on_compare() -> void:
 	_compare.offer(_project_root)
 
 
+## 「总评…」：当前选中这次 run 的 `report.json.evaluation`。
+##
+## 老 run 没有 report.json（或旧版后端没有 evaluation）→ 弹窗里明说，
+## 不拿 completion/利用率瞎拼一份"看起来像总评"的东西。
+func _on_summary() -> void:
+	if _doc == null or _picker == null or _picker.selected < 0 \
+			or _picker.selected >= _trace_paths.size():
+		_push_status("还没有可回放的 run —— 先跑一次试运行")
+		return
+	var run_dir := str(_trace_paths[_picker.selected]).get_base_dir()
+	var rj := run_dir.path_join("report.json")
+	if not FileAccess.file_exists(rj):
+		_push_status("这次 run 没有 report.json（旧版 run）；重新试运行后会带方案总评")
+		return
+	if _summary == null or not is_instance_valid(_summary):
+		_summary = SUMMARY_SCENE.instantiate()
+		add_child(_summary)
+	_summary.offer(rj)
+
+
 ## 选一份历史 trace：把它**配套的那份 layout** 一起换掉。
 func _on_pick(idx: int) -> void:
 	if idx < 0 or idx >= _trace_paths.size():
@@ -654,7 +678,8 @@ static func _file_sig(path: String) -> String:
 ## 返回是否真的装上了（`layout.json` 缺失等情况下是 false）。
 func _apply_trace(doc: TraceDoc, path: String) -> bool:
 	if doc == null:
-		_show_empty("trace 读不出来：%s" % path)
+		_show_empty(("trace 读不出来：%s\n\n文件可能还在写入、被截断或已损坏。"
+			+ "等一下再进，或重新试运行导出。") % path)
 		return false
 	# **布局跟着 trace 走**：读它**旁边**那份 `layout.json`。
 	#

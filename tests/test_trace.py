@@ -82,3 +82,20 @@ def test_trace_beam_timeline_key_points():
     assert abs(st_acq["t"] - 134.5) < 1.0
     shipped = next(e for e in tr if e["type"] == "beam_shipped" and e["beam"] == "B32-001")
     assert abs(shipped["t"] - 960.0) < 1.0
+
+def test_export_trace_is_atomic(tmp_path, monkeypatch):
+    """回放端可能在后端写到一半时读 —— 失败/写到一半不能留下截断的 trace.json。"""
+    cfg = _demo_cfg()
+    out = SimulationEngine(cfg).run_replication(0)
+    target = tmp_path / "trace.json"
+    target.write_text('{"old": true}', encoding="utf-8")
+    tmp = tmp_path / "trace.json.tmp"
+
+    def boom(*_a, **_k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("json.dump", boom)
+    with __import__("pytest").raises(RuntimeError):
+        export_trace(cfg, out, str(target))
+    assert target.read_text(encoding="utf-8") == '{"old": true}'
+    assert not tmp.exists()

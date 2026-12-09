@@ -79,12 +79,25 @@ var occ_intervals: Dictionary = {}
 static func load_file(p: String) -> TraceDoc:
 	if not FileAccess.file_exists(p):
 		return null
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(p))
-	if not (parsed is Dictionary):
+	var txt := FileAccess.get_file_as_string(p)
+	var trimmed := txt.strip_edges()
+	# 后端改成原子写之后，正常情况下不会读到半份；但旧 run/被打断的进程仍可能留下
+	# 截断文件。先做一次"末尾是不是 }"，把 `Expected value, got 'EOF'` 换成可读的
+	# "trace 不完整（可能还在写入）"，否则用户只看到一串 C++ JSON 报错。
+	if trimmed == "" or not trimmed.ends_with("}"):
+		push_error("trace.json 不完整（可能还在写入或被截断）：%s" % p)
+		return null
+	var j := JSON.new()
+	if j.parse(txt) != OK:
+		push_error("trace.json 解析失败（第 %d 行）：%s；文件可能被截断或损坏：%s"
+			% [j.get_error_line(), j.get_error_message(), p])
+		return null
+	if not (j.data is Dictionary):
+		push_error("trace.json 顶层不是对象：%s" % p)
 		return null
 	var doc := TraceDoc.new()
 	doc.path = p
-	doc.ingest(parsed as Dictionary)
+	doc.ingest(j.data as Dictionary)
 	return doc
 
 

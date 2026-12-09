@@ -530,6 +530,20 @@ func _test_panel_wiring() -> void:
 		_wipe(tmp)
 		return
 
+	# ★ 顶栏是 CanvasStage 的**后置兄弟**，不把回放面板顶边让开就会被整条盖住：
+	#   按钮看得见、点不动（用户报"对比/总评按钮点不了"）。`_sync_panel_tops()` 必须
+	#   把 `_replay` 也算进去。
+	var tb: Control = wb.get_node_or_null("%TopBar")
+	var cb: Button = v.get_node_or_null("%CompareBtn")
+	var sb_top: Button = v.get_node_or_null("%SummaryBtn")
+	if tb != null and cb != null and sb_top != null:
+		var tb_bottom := tb.get_global_rect().end.y
+		_expect(cb.get_global_rect().position.y >= tb_bottom - 1.0,
+			"「对比…」被顶栏盖住了：btn.y=%.1f topbar.bottom=%.1f"
+				% [cb.get_global_rect().position.y, tb_bottom])
+		_expect(sb_top.get_global_rect().position.y >= tb_bottom - 1.0,
+			"「总评…」被顶栏盖住了：btn.y=%.1f topbar.bottom=%.1f"
+				% [sb_top.get_global_rect().position.y, tb_bottom])
 	var pick: OptionButton = v.get("_monitor_pick")
 	var layer: Control = v.get("_monitor_layer")
 	var add: Button = v.get("_monitor_add")
@@ -544,6 +558,21 @@ func _test_panel_wiring() -> void:
 	# → 1（已使用资源）+ 6（逐资源）= 7 条。
 	_expect(pick.item_count == 7, "下拉该有 1 + 6 = 7 条，实得 %d" % pick.item_count)
 	_expect(not add.disabled, "有 trace 时「＋ 添加」该是能按的")
+	# ★ P2：「总评…」按钮 → 读当前 run 的 report.json.evaluation → 弹窗。
+	var sbtn: Button = v.get_node_or_null("%SummaryBtn")
+	_expect(sbtn != null, "回放页该有「总评…」按钮")
+	if sbtn != null:
+		sbtn.pressed.emit()
+		await process_frame
+		var dlg: Variant = v.get("_summary")
+		_expect(dlg != null and (dlg as AcceptDialog).visible,
+			"按「总评…」后该弹出方案总评")
+		if dlg != null:
+			var gl := (dlg as Node).get("grade_label") as Label
+			_expect(gl != null and gl.text.contains("B 良"),
+				"总评弹窗该显示 report.json 里的等级，实得「%s」"
+					% ("" if gl == null else gl.text))
+			(dlg as AcceptDialog).hide()
 	_expect(pick.get_item_text(0).contains("已使用资源"), "第 0 条该是柱状总览")
 	# **选项文本不再拼内部 id**（用户反馈"资源名称——id 不直观"）；
 	# 键只放在 tooltip 里供排查。
@@ -696,6 +725,17 @@ func _write_run(scheme: String, stamp_name: String, drop: Array = []) -> void:
 	var g := FileAccess.open(run.path_join("layout.json"), FileAccess.WRITE)
 	g.store_string(JSON.stringify(_synthetic_layout(), "\t"))
 	g.close()
+	# 回放页「总评…」读的机器可读产物；按 P1 的结构给一份最小总评。
+	var r := FileAccess.open(run.path_join("report.json"), FileAccess.WRITE)
+	r.store_string(JSON.stringify({"results": [{
+		"completion": {"n": 1, "mean_h": 100.0},
+		"evaluation": {
+			"grade": "B", "grade_label": "良", "headline": "测试总评",
+			"metrics": {}, "bottlenecks": [], "blocking_links": [],
+			"risks": [], "suggestions": [], "lines": [],
+		},
+	}]}, "\t"))
+	r.close()
 
 
 ## 最小可画的布局。**站点 id 必须落在 trace 的轨道节点上**，
