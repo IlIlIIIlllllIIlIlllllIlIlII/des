@@ -67,9 +67,9 @@ func _check(editor: Node) -> void:
 	_expect(is_equal_approx(float(sd.params.get("length_m", 0.0)), 40.0), "梁长没写进 params")
 	_expect(str(sd.params.get("section", "")) == "box", "截面没写进 params")
 	_expect(str(sd.params.get("mold", "")) == "both", "边中共用没写进 params")
-	# 自动尺寸：梁长沿轨道 x，截面宽按 box = 12
+	# 自动尺寸：梁长沿轨道 x；模板是**工位**，横向固定 8m（不跟梁截面宽 2.5 走）
 	_expect(is_equal_approx(sd.plan_w_m, 40.0), "自动长度应为 40（实际 %s）" % sd.plan_w_m)
-	_expect(is_equal_approx(sd.plan_d_m, 2.5), "小箱梁自动宽应为 2.5（实际 %s）" % sd.plan_d_m)
+	_expect(is_equal_approx(sd.plan_d_m, 8.0), "模板自动宽应为 8（实际 %s）" % sd.plan_d_m)
 	var auto_chk := box.find_child("AutoSize", true, false) as CheckBox
 	_expect(auto_chk != null and auto_chk.button_pressed, "自动尺寸应默认开启")
 
@@ -87,8 +87,8 @@ func _check(editor: Node) -> void:
 		auto_chk.set_pressed_no_signal(true)
 		auto_chk.toggled.emit(true)
 		await process_frame
-		_expect(is_equal_approx(sd.plan_w_m, 50.0) and is_equal_approx(sd.plan_d_m, 2.5),
-			"重新开启自动应套用 50×2.5（实际 %s×%s）" % [sd.plan_w_m, sd.plan_d_m])
+		_expect(is_equal_approx(sd.plan_w_m, 50.0) and is_equal_approx(sd.plan_d_m, 8.0),
+			"重新开启自动应套用 50×8（实际 %s×%s）" % [sd.plan_w_m, sd.plan_d_m])
 
 	# 选回“未设置 / 不区分”必须把键擦掉（不能留 0/假值）
 	len_spin.value = 0.0
@@ -178,6 +178,48 @@ func _check(editor: Node) -> void:
 		_expect(str(p.params.get("section", "")) == "t", "移动台座截面没写进 params")
 		_expect(is_equal_approx(p.plan_w_m, 30.0), "移动台座自动长度应为 30")
 		_expect(is_equal_approx(p.plan_d_m, 0.8), "单T移动台座宽应为 0.8")
+
+	# 养护棚 / 张拉压浆：梁长照常沿轨，横向同样是工位宽 8m
+	for t in ["cure", "tension"]:
+		var st := StationDef.new()
+		st.id = "%s_map" % t
+		st.type = t
+		st.label = t
+		st.rail = "railB"
+		st.params["length_m"] = 30.0
+		l.stations.append(st)
+		editor.call("_rebuild_tracks")
+		editor.call("_apply_auto_size", st, false)
+		_expect(is_equal_approx(st.plan_w_m, 30.0),
+			"%s 自动长度应为 30（实际 %s）" % [t, st.plan_w_m])
+		_expect(is_equal_approx(st.plan_d_m, 8.0),
+			"%s 横向应为工位宽 8（实际 %s）" % [t, st.plan_d_m])
+
+	# 属性面板两个尺寸框固定「长、宽」；横轨时长=x/宽=y，纵轨时互换。
+	var hv := StationDef.new()
+	hv.id = "map_h"
+	hv.type = "form"
+	hv.pos_px = Vector2(-100000.0, -100000.0)
+	hv.plan_w_m = 10.0
+	hv.plan_d_m = 8.0
+	editor.call("_on_plan_axis_changed", hv, true, true, 35.0)
+	_expect(is_equal_approx(hv.plan_w_m, 35.0) and is_equal_approx(hv.plan_d_m, 8.0),
+		"横轨改「长」应落到 plan_w（实际 %s×%s）" % [hv.plan_w_m, hv.plan_d_m])
+	editor.call("_on_plan_axis_changed", hv, true, false, 9.0)
+	_expect(is_equal_approx(hv.plan_w_m, 35.0) and is_equal_approx(hv.plan_d_m, 9.0),
+		"横轨改「宽」应落到 plan_d（实际 %s×%s）" % [hv.plan_w_m, hv.plan_d_m])
+	var vv := StationDef.new()
+	vv.id = "map_v"
+	vv.type = "form"
+	vv.pos_px = Vector2(-100000.0, -100000.0)
+	vv.plan_w_m = 10.0
+	vv.plan_d_m = 8.0
+	editor.call("_on_plan_axis_changed", vv, false, true, 28.0)
+	_expect(is_equal_approx(vv.plan_w_m, 10.0) and is_equal_approx(vv.plan_d_m, 28.0),
+		"纵轨改「长」应落到 plan_d（实际 %s×%s）" % [vv.plan_w_m, vv.plan_d_m])
+	editor.call("_on_plan_axis_changed", vv, false, false, 7.0)
+	_expect(is_equal_approx(vv.plan_w_m, 7.0) and is_equal_approx(vv.plan_d_m, 28.0),
+		"纵轨改「宽」应落到 plan_w（实际 %s×%s）" % [vv.plan_w_m, vv.plan_d_m])
 
 
 func _expect(cond: bool, msg: String) -> void:

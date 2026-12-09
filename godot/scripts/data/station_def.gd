@@ -17,8 +17,8 @@ var label: String = ""
 var params: Dictionary = {}        # 附加数值参数（equipment: form_sets/concrete_placers/...；mover: speed_mps）
 var rail: String = ""              # v3：依附的直线轨道 id（空 = 自由放置：胎架/设备）
 var offset_m: float = 0.0          # v3：沿该轨道起点的里程偏移（米）
-var plan_w_m: float = 1.0          # 平面尺寸：宽（米）
-var plan_d_m: float = 1.0          # 平面尺寸：深（米）
+var plan_w_m: float = 1.0          # 平面尺寸：x 向（横轨 = 长，纵轨 = 宽）
+var plan_d_m: float = 1.0          # 平面尺寸：y 向（横轨 = 宽，纵轨 = 长）
 ## 工区（Z1/Z2/Z3）。依附轨道的站**不用填**：从轨道继承；只有自由站
 ## （存梁位/装车台等不挂轨的）才需要显式写。两条都有且冲突时生成前硬报错。
 var zone: String = ""

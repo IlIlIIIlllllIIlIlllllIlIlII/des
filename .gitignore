@@ -22,3 +22,6 @@ dist/
 # Godot 前端（des/godot）
 godot/.godot/
 godot/export/
+
+# 编码工具（ZCode）的会话/计划暂存，不是工程内容
+.zcode/

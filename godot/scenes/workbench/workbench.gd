@@ -33,6 +33,11 @@ extends Control
 ##   · **画布 `%CanvasWrap` 别加 `custom_minimum_size`**：它的锚点是 FULL_RECT，
 ##     撑满 `CanvasStage` 就对了；给它一个最小尺寸会让 SubViewport 缩水成看不见的一条。
 
+## 工位型资源（模板/养护棚/张拉压浆）的默认横向宽度（米）。
+## 它们画的是"工位占地"而不是梁身：单T梁截面只有 0.8m 宽，照截面宽画会把工位
+## 画成一条线，连名字和尺寸都塞不下。移动台座/胎架仍按真实截面宽。
+const STATION_WIDTH_M := 8.0
+
 # 模板资源（浇筑/张拉/压浆不在编辑器出现：浇筑是工序、张/压为自由移动设备，
 # 均由生产 toml 自动加入，回放时以设备面板显示）
 # 每个资源 = 1 个单位：数量 = 画布上放置的个数（存梁台座用 n×m 矩阵批量铺）
@@ -1284,6 +1289,8 @@ func _on_craft_saved(types: Array, times: Dictionary, type_times: Dictionary) ->
 	# 不做"保留没动过的行"那种对比 —— 旧项目里那些不属于任何梁型的行
 	# （典型是旧 B32）会永远留下来，生成时变成"需求有 B32、工序链没有"。
 	# 逐片需求将来若要支持，另开一个明确的高级模式；常规保存就是覆盖写入。
+	# ⚠ 单线规格的 `t.qty` 已由 `CraftDialog._commit()` 按 `spec_qty` 同步 ——
+	# 这里直接取，别再退回去用旧的分配值（否则面板 900 片、生成 4 片）。
 	plan.types = types
 	var new_rows: Array[DemandRow] = []
 	for t0 in types:
@@ -2149,16 +2156,18 @@ func _on_template_gui_input(event: InputEvent, t: Dictionary) -> void:
 					_ghost.visible = false
 
 
-## 各资源的默认平面尺寸（宽×深，米）
+## 各资源的默认平面尺寸（x × y，米；挂轨站按轨道方向落到长×宽）。
+## 模板/养护棚/张拉压浆画的是**工位占地**，横向固定按 `STATION_WIDTH_M`（8m）；
+## 移动台座/胎架画的是梁本身，横向仍按真实截面宽（0.8/2.5/2.0）。
 func _default_plan(type: String) -> Vector2:
 	match type:
 		"bed": return Vector2(12.0, 6.0)
-		"form": return Vector2(6.0, 5.0)
+		"form": return Vector2(6.0, STATION_WIDTH_M)
 		"jigs": return Vector2(8.0, 6.0)
 		"rebar": return Vector2(16.0, 10.0)
-		"curing": return Vector2(24.0, 10.0)
-		"cure": return Vector2(24.0, 10.0)
-		"tension": return Vector2(24.0, 10.0)
+		"curing": return Vector2(24.0, STATION_WIDTH_M)
+		"cure": return Vector2(24.0, STATION_WIDTH_M)
+		"tension": return Vector2(24.0, STATION_WIDTH_M)
 		"storage": return Vector2(12.0, 2.6)
 		"truck": return Vector2(8.0, 5.0)
 		"mover": return Vector2(3.0, 4.0)
@@ -3969,24 +3978,30 @@ func _rebuild_inspector() -> void:
 
 	var plan_row := VBoxContainer.new()
 	plan_row.add_theme_constant_override("separation", 2)
-	plan_row.add_child(_label("平面尺寸（米）宽 × 深"))
-	var pw := SpinBox.new()
-	pw.min_value = 0.1
-	pw.max_value = 200.0
-	pw.step = 0.1
-	pw.value = sd.plan_w_m
-	pw.value_changed.connect(func(v): _on_manual_plan_size(sd, float(v), sd.plan_d_m))
-	plan_row.add_child(pw)
-	var pd := SpinBox.new()
-	pd.min_value = 0.1
-	pd.max_value = 200.0
-	pd.step = 0.1
-	pd.value = sd.plan_d_m
-	pd.value_changed.connect(func(v): _on_manual_plan_size(sd, sd.plan_w_m, float(v)))
-	plan_row.add_child(pd)
+	plan_row.add_child(_label("平面尺寸（米）长 × 宽"))
+	# 长 = 沿轨方向，宽 = 横向。**纵轨时长落在 plan_d、宽落在 plan_w** ——
+	# 两个输入框按"先长后宽"固定顺序摆，别让面板写着长×宽、数字却是反的。
+	var along_x := _rail_is_horizontal(sd)
+	var along := SpinBox.new()
+	along.min_value = 0.1
+	along.max_value = 200.0
+	along.step = 0.1
+	along.value = sd.plan_w_m if along_x else sd.plan_d_m
+	along.value_changed.connect(
+		func(v): _on_plan_axis_changed(sd, along_x, true, float(v)))
+	plan_row.add_child(along)
+	var across := SpinBox.new()
+	across.min_value = 0.1
+	across.max_value = 200.0
+	across.step = 0.1
+	across.value = sd.plan_d_m if along_x else sd.plan_w_m
+	across.value_changed.connect(
+		func(v): _on_plan_axis_changed(sd, along_x, false, float(v)))
+	plan_row.add_child(across)
 	_inspector_box.add_child(plan_row)
-	_insp_plan_w = pw
-	_insp_plan_d = pd
+	# 记成实际的 w/d 字段控件 —— `_sync_inspector_live()` 按字段写值，不关心界面顺序。
+	_insp_plan_w = along if along_x else across
+	_insp_plan_d = across if along_x else along
 
 	# 锚点位置：自由站可精确输入 X/Y（米）；挂轨站位置由轨道派生 → 显示依附轨道 + 沿线偏移
 	if sd.rail == "":
@@ -4968,7 +4983,8 @@ func _accept_or_revert(sd: StationDef, old_pos: Vector2, old_off: float = -1.0) 
 	return false
 
 
-## 按规格自动尺寸：梁长沿轨道方向；截面宽用默认表（箱 12 / T 6 / 双T 12）。
+## 按规格自动尺寸：梁长沿轨道方向；模板/养护棚/张拉压浆横向按工位宽 8m；
+## 移动台座/胎架横向按截面宽（箱 2.5 / T 0.8 / 双T 2.0）。
 ## 手动改尺寸会关掉自动（见 `_on_manual_plan_size`），避免"以规格为准"把人的调整吃掉。
 func _auto_size_on(sd: StationDef) -> bool:
 	return bool(sd.params.get("auto_size", true))
@@ -4979,7 +4995,7 @@ func _auto_size_check(sd: StationDef) -> CheckBox:
 	chk.name = "AutoSize"
 	chk.text = "按规格自动尺寸"
 	chk.button_pressed = _auto_size_on(sd)
-	chk.tooltip_text = "梁长沿轨道方向自动；截面宽按 小箱梁2.5m / 单T梁0.8m / 双T梁2.0m。手动改尺寸会自动关闭。"
+	chk.tooltip_text = "梁长沿轨道方向自动；模板/养护棚/张拉压浆横向按工位宽 8m；移动台座/胎架按截面宽 小箱梁2.5m / 单T梁0.8m / 双T梁2.0m。手动改尺寸会自动关闭。"
 	chk.toggled.connect(func(on: bool) -> void:
 		if on:
 			sd.params.erase("auto_size")
@@ -4999,6 +5015,21 @@ func _on_manual_plan_size(sd: StationDef, w: float, d: float) -> void:
 		if _insp_auto_check != null:
 			_insp_auto_check.set_pressed_no_signal(false)
 	_set_plan_size(sd, w, d)
+
+
+## 属性面板两个尺寸框固定按「长、宽」排；这里把它们落回 plan_w / plan_d 字段。
+## `along_x`：长沿 x（横轨/自由站）为 true，纵轨为 false。
+func _on_plan_axis_changed(sd: StationDef, along_x: bool, is_along: bool, v: float) -> void:
+	if along_x:
+		if is_along:
+			_on_manual_plan_size(sd, v, sd.plan_d_m)
+		else:
+			_on_manual_plan_size(sd, sd.plan_w_m, v)
+	else:
+		if is_along:
+			_on_manual_plan_size(sd, sd.plan_w_m, v)
+		else:
+			_on_manual_plan_size(sd, v, sd.plan_d_m)
 
 
 ## 截面默认宽度（米）：小箱梁 250cm / 单T梁 80cm / 双T梁 200cm。
@@ -5040,8 +5071,12 @@ func _apply_auto_size(sd: StationDef, check_overlap: bool = true) -> void:
 			w = lm
 		else:
 			d = lm
-	if sec != "":
-		var cw := _section_width_m(sec)
+	if sec != "" or sd.type in ["form", "cure", "curing", "tension"]:
+		# 模板/养护棚/张拉压浆是**工位**：横向按 8m 画，不跟梁的截面宽走。
+		# 移动台座/胎架（以及存梁/装车/台座）仍按真实截面宽 —— 它们要贴着梁。
+		var cw := STATION_WIDTH_M
+		if not (sd.type in ["form", "cure", "curing", "tension"]):
+			cw = _section_width_m(sec)
 		if cw > 0.0:
 			if along_x:
 				d = cw

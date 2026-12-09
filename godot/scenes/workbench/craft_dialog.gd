@@ -341,6 +341,7 @@ func _on_confirmed() -> void:
 ## 保存（原来的"确定"）：先发返回方式/流程，工作台收到后改 `_layout` / `AppState.craft`，
 ## 紧接着的 `saved` 会统一落盘。
 func _commit() -> void:
+	_sync_single_line_qty()
 	return_mode_saved.emit(_return_mode)
 	craft_saved.emit(CraftPlan.from_dict(_craft.to_dict()))
 	spec_qty_saved.emit(_spec_qty_map.duplicate(true))
@@ -353,6 +354,30 @@ func _on_run_pressed() -> void:
 	_commit()
 	run_requested.emit()
 	hide()
+
+
+## **规格数量是权威**：一组只有一条产线时，保存前把规格数量写回该线的 `qty`。
+## 不写回的话，「从布局导入」/「添加规格」留下的 `qty = 1` 会被
+## `Workbench._on_craft_saved` 当成需求行数量 —— 面板合计写着 900 片，
+## 生成/回放却只有 4 片（2026-12-09 实际踩到）。
+## 多线规格仍是手工分配：规格数量与各线 `qty` 之和的差额由状态栏「待分配」提示。
+func _sync_single_line_qty() -> void:
+	for g0 in _type_groups():
+		var g := g0 as Dictionary
+		var types: Array = g["types"]
+		if types.size() != 1:
+			continue
+		var qk := str(g["qkey"])
+		if not _spec_qty_map.has(qk):
+			continue
+		var t := types[0] as BeamTypeDef
+		var q := maxi(1, int(_spec_qty_map[qk]))
+		if t.qty == q:
+			continue
+		t.qty = q
+		t.qty_raw = float(q)
+		if t.rate_per_month > 0.0:
+			t.months = float(q) / t.rate_per_month
 
 
 # ------------------------------------------------------------------ 台座返回

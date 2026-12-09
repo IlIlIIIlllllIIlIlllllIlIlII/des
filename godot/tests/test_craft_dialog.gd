@@ -44,6 +44,7 @@ func _initialize() -> void:
 	await _test_cancel_and_entry()
 	await _test_line_producibility()
 	await _test_spec_qty_owner()
+	await _test_spec_qty_single_line_save()
 	await _test_import_from_layout()
 	await _finish()
 
@@ -286,6 +287,29 @@ func _test_spec_qty_owner() -> void:
 	_dlg.hide()
 	await process_frame
 	_eq(int(_app.plan.spec_qty.get(qk, 0)), 30, "确认后项目计划该记住规格数量")
+
+
+## 规格数量是权威：单线规格保存时必须写回产线 qty。
+## 回归 2026-12-09：重导/新增梁型留下 qty=1，面板合计按 spec_qty 显示 900 片，
+## 保存后的需求行却还是 1 片/型，回放只生产 4 片。
+func _test_spec_qty_single_line_save() -> void:
+	if _dlg == null:
+		return
+	var plan := DemandPlan.new()
+	_plan_type(plan, "E01", "box", 30.0, "", 1)
+	plan.spec_qty["30.0000|box|"] = 500
+	_dlg.call("open_with", plan, null)
+	for i in 3:
+		await process_frame
+	_eq(int(((_dlg.get("_types") as Array)[0] as BeamTypeDef).qty), 1,
+		"打开时产线 qty 不该被悄悄改")
+	_dlg.call("_on_confirmed")
+	_dlg.hide()
+	await process_frame
+	_eq(int((_app.plan.types[0] as BeamTypeDef).qty), 500,
+		"单线规格保存时该把规格数量写回产线 qty")
+	_eq(int((_app.plan.rows[0] as DemandRow).qty), 500,
+		"需求行该按规格数量生成（不是导入留下的 1）")
 
 
 ## 「从布局导入」：按线聚合规格生成梁型；同规格不重复、已有数量不动、没规格的线跳过。
