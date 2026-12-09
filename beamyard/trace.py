@@ -23,6 +23,7 @@ __all__ = ["export_trace", "build_trace"]
 # 同刻一起出现时要按 add 的先后原样落定（同 t 的排序是稳定的）。
 _EVENT_ORDER = {
     "beam_step_start": 1, "occ_acquire": 2, "load_detached": 3, "load_placed": 3,
+    "load_created": 3, "load_consumed": 3,
     "load_attached": 4,
     "wait_queued": 5, "wait_cancelled": 6, "wait_served": 6,
     "occ_release": 7, "beam_step_end": 8,
@@ -93,6 +94,23 @@ def _resource_meta(cfg: RunConfig) -> dict:
     return out
 
 
+def _artifact_meta(cfg: RunConfig) -> dict:
+    """产出物类型表；配置没写 [artifacts] 时按 produces_loads 的 key 兜底。"""
+    out = dict(getattr(cfg, "artifacts", {}) or {})
+
+    def scan(route) -> None:
+        for st in route:
+            for k in getattr(st, "produces_loads", ()):
+                out.setdefault(str(k), {"label": str(k), "kind": "product"})
+
+    for route in cfg.routes.values():
+        scan(route)
+    for subs in cfg.parallel.values():
+        for route in subs.values():
+            scan(route)
+    return out
+
+
 def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
     s = cfg.scenario
     caps = cfg.full_capacity_registry()
@@ -126,13 +144,19 @@ def _meta(cfg: RunConfig, out: ReplicationOutput) -> dict:
         #     回放按梁型/产线/工区分组时**读表，不靠梁号前缀或资源名猜**。
         #     老回放读 v6 不认识这些键，会退回按梁号着色（数字没错、分组错），
         #     所以版本闸门跟着升到 6，要求重导。
-        "version": 6,
+        # v7：多产出物。新增 `load_created` / `load_consumed` 事件；meta 增加
+        #     artifacts（key -> {label,kind}）。一片梁可以同时有底板骨架、顶板骨架
+        #     两个 Load，位置各自独立；老回放读 v7 不认识 created/consumed，
+        #     会把子产出物永远留在画面上（或根本不画），所以版本闸门升到 7。
+        "version": 7,
         "scenario": s.name,
         "time_unit": "hour",
         "horizon_h": round(out.makespan_h, 4),
         "seed": s.seed,
         "completion_event": s.completion_event,
         "beams": [_beam_meta(cfg, d) for d in cfg.demand],
+        # 多产出物类型表：key -> {label, kind}。回放按 key 查标签，不解析 load id。
+        "artifacts": _artifact_meta(cfg),
         "type_registry": {
             key: {
                 "label": t.label, "line": t.line, "zone": t.zone, "kind": t.kind,
@@ -229,7 +253,8 @@ def _events(cfg: RunConfig, out: ReplicationOutput) -> list:
     # 节点"是**直接读**，不必再去扫资源账本 —— 账本记的是"谁占着哪个工位"，
     # 台车把骨架运到模板位那一刻就已经占着 `f1f` 了，而骨架那时还压在胎架上。
     _LOAD_ACTION = {"attach": "load_attached", "detach": "load_detached",
-                    "placed": "load_placed"}
+                    "placed": "load_placed", "created": "load_created",
+                    "consumed": "load_consumed"}
     for e in out.loads:
         kw = {"load": e.load_id, "kind": e.kind}
         if e.carrier is not None:

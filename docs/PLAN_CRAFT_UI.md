@@ -221,11 +221,12 @@
 - **例外（按资源类型，不按集合差）**：
   - 胎架：骨架离开胎架（台座到位）后才释放，不能在本行末提前放；
   - 移动台座（`bed` 槽）：梁卸到存梁位后才释放；
-  - 模板位/养护棚：最后一道占用它的工序结束才释放；
+  - 模板位/养护棚：台座载梁**真正开到下一工位**后才释放，且只放离开的那个
+    （`release_slots` 指定）；不能在拆模步末提前放，否则下一片梁会压到同一工位；
   - 存梁位：自动占用，装车完成才释放；
   - 班组：本行结束即释放。
-- 编译器负责把这些例外写成现有 `release` / `release_bound` / `release_slot` 步骤，
-  **UI 不显示“释放”按钮**。
+- 编译器负责把这些例外写成现有 `release` / `release_bound` / `release_slot` /
+  `release_slots` 步骤，**UI 不显示“释放”按钮**。
 
 ### 4.2 自动搬运
 
@@ -495,13 +496,15 @@ TJ2 重新标定按你的要求先不管。
 - **路线**（流程编译器/兜底链同步生成）：
   ```text
   养护（cure 位）
-  → leave_cure（释放养护位）
   → pallet_to_tension（载梁开到张拉位，occupy 张拉位）
+  → leave_cure（到站后才释放养护位，release_slots=[cure]）
   → 张拉 → 压浆
   → move（龙门吊吊梁到存梁，from_bound 取张拉位）
   → place_storage（release_bound：台座回程）
-  → leave_tension（释放张拉位）
+  → leave_tension（release_slots=[tension]：只放张拉位）
+  → wait_install → leave_storage（release_slots：装车/放行后才腾存梁位）
   ```
+  养护位不能提前放：否则台座还在养护位等张拉位时，下一片梁会先占进来。
 - **识别**：流程里任何一行带 `tension_jack` / `grout_machine` /
   `crew_tension` / `crew_grout`（或步名张拉/压浆/tension/grout）就插
   `pallet_to_tension`；`line_contexts` 用站上的 `tension` 类型收集工位。
@@ -509,3 +512,87 @@ TJ2 重新标定按你的要求先不管。
 - **line_buffer 槽位**：张拉位没有移动台座起始点，但 Python 模型会从
   `pallet_to_tension` 的 `to` 认出它并纳入物理槽位，否则载梁台座开过去时
   无法“腾位置/占位”。
+
+---
+
+## 15. 输入/产出模型（2026-12-09，阶段 A/B 已落地）
+
+### 15.1 数据
+
+`craft.json` version 2，流程内增加 `artifacts`：
+
+```json
+"artifacts": [
+  {"key": "art_1", "label": "顶板钢筋", "kind": "material"},
+  {"key": "art_3", "label": "顶板钢筋骨架", "kind": "product"}
+]
+```
+
+`CraftStep` 增加 `inputs` / `outputs` / `place`：
+
+- `inputs` 有序，存 artifact key；多输入 + 组合产出的步骤，顺序表达装配顺序；
+- `outputs` 为空 = pass-through（不改变输入）；
+- `place` 为空 = 按本步第一个工位型资源自动推导；显式写工位/轨道节点可覆盖。
+
+`CraftArtifact` 的 `kind`：`material`（消耗材料）/ `product`（产出物）/ `tool`（工装）。
+工装通常仍放设备列，不作为产出物。
+
+### 15.2 命名交互
+
+- 面板给默认名（“顶板钢筋绑扎” → “顶板钢筋骨架”）；
+- 点 chip 下拉 = 选择/新建产出物（只影响当前步骤）；
+- 点 ✎ = 重命名类型（所有引用同一个 key 的步骤同步变，确认时显示影响数）；
+- 重名不静默合并：新建时自动加后缀；选择已有项才复用。
+
+内部用稳定 `key`，界面只显示 `label`。“统一改名”靠 key 引用，不需要遍历改字符串。
+
+### 15.3 默认继承
+
+- 串行：本步默认输入 = 上一步产出；
+- 并行分支起点：继承 **fork 之前主路线的产出**，不是上一个分支的产出；
+- join 后第一步：默认输入 = 各分支产出的并集；
+- 材料始终可用；工装不进 `avail`；
+- `outputs` 为空 = 只延续产品（pass-through）。
+
+### 15.4 编译器与引擎
+
+- 位置：`place` 显式优先；否则本步第一个工位型资源对应站点（顶板胎架→jigs3、
+  底板胎架→jigs4）；否则不写 `at`，由搬运步维持原位置。写入 `RouteStep.at`。
+- 产成口径：编译器在**入存梁 `move` 步**写 `produces = true`；`StepDef.produces`
+  替代 `step.name == "move"`，老路线无字段时仍按步名兜底（M02 ✅）。
+- 资源生命周期（阶段 B）：使用 IO 的流程，并行绑扎分支只 `hold` 胎架，
+  班组步末释放；fork 步写 `hand_off`，join 后主路线继续持有，直到
+  `hoist_cage` 之后的 `release_jigs`。这样骨架还在胎架上时，下一片梁
+  拿不到该胎架，也不会先占班组。
+  - **未启用 IO 的老流程保持旧行为**（分支清空、胎架按原时机释放），
+    避免数字被静默改掉。
+  - 后端 `hand_off` 必须与各分支实际交回的集合完全一致；静态/运行时都校验。
+
+### 15.5 阶段 C1 / C2（2026-12-09 已落地）
+
+- 一片梁多个 `Load`：`StepDef.produces_loads` 创建（绑扎产出骨架）、`load` 选择
+  （`at`/`move` 作用在哪个骨架）、`consumes_loads` 消耗（assemble 并入主梁）。
+- **C1**：并行组每个分支各产出一个骨架、各占一个胎架；join 后按
+  **join 后第一步的输入顺序**逐个 `hoist_cage_N` 到模板位，每吊走一个立刻
+  `release_jig_N`；最后 `assemble` 把骨架并入主梁。
+- **C2**：装配顺序第一个骨架（底板）在自己的分支里先
+  `pallet_to_form`（拿台座/模板位）→ `hoist_cage_1` → `release_jig_1`；
+  台座/模板位通过 `hand_off_bound` 交给主路线继续用。join 只等剩下的绑扎：
+  - 模板已好：底板先入模、先放底板胎架，顶板胎架继续占着等顶板；
+  - 模板没好：底板分支停在 `pallet_to_form`，底板胎架继续占着，班组已释放。
+- 回放：trace v7；`load_created/consumed` + `meta.artifacts`；子骨架按
+  `load_node_at` 画到站点格位，被龙门吊载着时画成乘客。
+- 限制：`assemble` 的 `at` 是静态工位，只支持**单模板位**；多个模板位时退回
+  单产出物旧路径。输入顺序用面板里添加输入标签的顺序表达（尚未做拖拽）。
+
+**仍未做**：
+
+- `LoadKindDef` / `MoverDef.mode/retains` 能力校核、内模装入/取出；
+- 多模板位下的运行时 `assemble.at`（需要 `at_bound` 之类的动态位置）；
+- 输入顺序拖拽。
+
+### 15.6 明确先不做
+
+- 模板清理（M12）、内模回存（M13）、并行分支内多步骤（C08）；
+- 输入顺序拖拽（当前用添加顺序表达；拖拽是后续交互）；
+- 任意 DAG 图编辑器。

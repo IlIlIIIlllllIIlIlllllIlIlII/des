@@ -56,16 +56,18 @@
 | ID | 事项 | 状态 | 现状 / 缺口 | 依据 |
 |---|---|---|---|---|
 | M01 | **实况续跑**：从 T 时刻现场实况 + 新工效推算剩余工程 | ☐ | 引擎的 `held`/`bound`、工序下标、剩余时长、SimPy 排队均不可读写；代码中无 `EngineState`、`--export-state`、`--resume-state`。这是文档公认的最大业务缺口 | `godot/TODO.md` §12；报告 P2 |
-| M02 | **产成口径显式化 `produces`** | ☐ | 仍靠 `step.name == "move"` 判定产成（`beamyard/model.py:1885`）；`StepDef` 没有 `produces` 字段。AI 把步名改成 `to_storage` 会让 makespan 翻倍且 exit 0 | `godot/TODO.md` §16；报告 P1 |
+| M02 | **产成口径显式化 `produces`** | ✅ 2026-12-09 | 已落地：`StepDef.produces` + TOML 往返；craft 编译器在入存梁 `move` 步写 `produces=true`；`model.py` 优先读字段，老路线无该字段时仍按 `step.name == "move"` 兜底。测试：`tests/test_produces.py` | `godot/TODO.md` §16；报告 P1 |
 | M03 | **L01 单轨环养护饥荒的模型修复** | ⏸ | 已定位：`form4 → cure4 → pallet6 → cure5` 串列，`_clear_range()` 无 FIFO，长程请求被短程搬运饿死（106 在模板位停 28,460 h）。显示层假等待已修，**模型层未改**；**当前 xx 布局 L01 已只保留一座养护棚绕开该场景**；候选修法 A/B/C 已留档 | `docs/L01_CURE_STARVATION.md` |
 | M04 | **单轨 first-reachable 阻挡** | ☐ | 载梁台座没有“第一个可达空位、等挡路站”的规则；当前每线一模板一养护棚，候选组退化为单点，问题被掩盖 | `docs/PLAN_PALLET_RETURN.md` §6.1；`godot/TODO.md` §36 |
 | M05 | **吊运空台车换线（`reposition`）** | ☐ | 后端 `move` 只能移动“载着梁的 mover”；空台车回程仍按沿环空驶近似，龙门吊真实瓶颈被低估 | `godot/scripts/claude/config_fallback.gd:2294`；`TODO.md` §2 |
 | M06 | **载重 / 空载换向时间区分** | ☐ | 每端只有一个换向时长，载梁换向与空车回程共用 | `godot/TODO.md` §5 |
-| M07 | **多荷载语义**：骨架并入梁、内模板装入 / 取出 | ☐ | `Load` 只有“梁”一种；`LoadKindDef`、`MoverDef.mode/retains` 能力校核被明确留到后续 | `beamyard/model.py:113`；`TODO.md` §12/§13.6 |
+| M07 | **多荷载语义**：骨架并入梁、内模板装入 / 取出 | ◐ 2026-12-09 | C1/C2 已落地：梁可有多个 `Load`（`produces_loads`/`load`/`consumes_loads`），trace v7 带 `load_created/consumed` 与 `meta.artifacts`；并行分支按输入顺序逐个入模、逐胎架释放，`assemble` 并入主梁；C2 让第一个骨架在自己的分支里先拿台座/模板、吊入、放胎架（`hand_off_bound` 交回主路线），模板没好时胎架继续占用、班组已释放；回放按站点格位/龙门吊乘客画子骨架。**未做**：`LoadKindDef`/`MoverDef.mode/retains` 能力校核、内模装入/取出、多模板位下的动态 `assemble.at` | `beamyard/model.py`；`godot/scripts/claude/craft_flow_compiler.gd`；`godot/scripts/trace/trace_doc.gd` |
 | M08 | **共享轨道段前端产出** | ☐ | 后端 `TrackDef.shared` 已实现并有测试；生成器只保留序列化分支，实际永不产出 `shared=true` | `godot/TODO.md` §3 |
 | M09 | **换型**：同线多阶段、换模停机、阶段依赖 | ☐ | MVP 一条线只允许一种梁长/截面；同线混规格直接硬错，换型时间只能用 `release_time` 近似 | `docs/MVP_MULTITYPE.md` §1/§7 |
 | M10 | **起重吨位匹配**（10T/60T/80T/100T 与单梁重） | ☐ | 代码中无吨位概念；用户已定后续单独立项 | `docs/TJ2_STATUS.md` §6 |
 | M11 | **跨工区台座共享 / 停车区** | ☐ | 台座池按“同工区 + 同规格”切，跨区共享与跨区调度未建模 | `docs/PALLET_RETURN.md` §7 |
+| M12 | **模板清理（资源释放后任务）** | ⏸ | 2026-12-09 明确先不做。现状：拆模后台座载梁开到养护位才 `release_form`（`release_slots` 只放模板位），下一片梁随即可以安装模板；缺“模板位释放后仍不可用 clean_h 小时”的资源后处理机制。要做时：资源属性 `clean_h`，释放时把句柄交给后台清理任务（可再占清理班组），本梁继续养护、下一片在模板位 acquire 处等；trace 需加清理事件并升版本。影响模板有效容量，模板利用率高的线才会明显改 makespan | 本轮讨论（2026-12-09）；`godot/scripts/claude/craft_flow_compiler.gd` 的 `release_form` |
+| M13 | **内模回存（工装释放后回存）** | ⏸ | 2026-12-09 明确先不做。现状：内模未建模为独立资源，随模板位/外模一套周转。要做时先按容量做 `return_h` 后台任务（不占梁路线）；若回放要显示“内模被搬回存放处”，需把内模做成可移动资产（M07 延伸）。当前 xx 未建模内模资源，先补资源优先级更高 | 本轮讨论（2026-12-09） |
 
 ---
 
@@ -82,7 +84,7 @@
 | J03 | **严格 25 片/月 ±15% 标定（Batch 9，TJ2 专项）** | ☐ | 软线 20.1–21.2，软闸（25% 下限）过，`TJ2_STRICT_RATE=1` 不绿；需要真实节拍 / 资源数，或把 25 当设计目标 | `docs/TJ2_STATUS.md` §4/§6 |
 | J04 | **多线规格数量分配 UI** | ◐ | `spec_qty` 是权威，但只有状态栏“待分配 N 片”；没有按线分配编辑控件，生成仍按各线 `qty`。总量自动分配明确留给后续 | `godot/TODO.md` §36 |
 | J05 | **回放分组打磨** | ☐ | 当前是“颜色分组 + 行内标注”；可折叠「区 → 线 → 梁」树、监视器按 `resource_meta` 分组都没有 | `docs/TJ2_STATUS.md` §6 |
-| J06 | **真实 TJ2 trace v6 导出（TJ2 专项）** | ☐ | 体量大未导出；v6 只在 `raceway_demo` 与小夹具验证过 | `docs/TJ2_STATUS.md` §6 |
+| J06 | **真实 TJ2 trace v7 导出（TJ2 专项）** | ☐ | 体量大未导出；v7 只在 `raceway_demo`、小夹具与多产出物单测验证过 | `docs/TJ2_STATUS.md` §6 |
 | J07 | **存梁滞留 / 架梁节奏（TJ2 配置）** | ◐ | 引擎支持 `wait_until='install'`，但 TJ2 当前 `install_h` 不设，梁入存梁即放行；30% 存梁容量未参与。xx 另见 X03 | `docs/TJ2_STATUS.md` §6 |
 | J08 | **TJ2 文档同步** | ☐ | 计划文件仍写“每线 1 模板 / 3 养护位”，实际已标定为 2 / 4；“29 个月”应改为 L09 的 40.56 个月 | `docs/TJ2_STATUS.md` §6 |
 
@@ -99,6 +101,7 @@
 | C05 | **流程模板库 / 另存为模板** | ☐ | 可以从已有流程复制，但没有独立的模板清单与命名管理 | `godot/TODO.md` §36 |
 | C06 | 旧 `process_times` / `type_process_times` 的层级树编辑入口 | ☐ | 已从 UI 移除，仅保留给未分配流程的兜底链；没有按工序名覆盖的编辑入口 | `godot/TODO.md` §36 |
 | C07 | 回放中的**跨线台座重定位** | ☐ | 仍表现为瞬移；仿真数字不受影响，需补 0h 移动事件或按龙门吊轨迹画 | `godot/TODO.md` §36 |
+| C08 | **并行分支内多步骤**（如“顶板加工→顶板绑扎”“底板加工→底板绑扎”） | ⏸ | 2026-12-09 明确先放着。正确结构是**一个 fork、两个 branch、每个 branch 是步骤列表**，分支内串行、分支间并行；后端 `parallel[型][分支]` 已是 `RouteStep` 列表，**不用改引擎**。缺口在前端：`CraftStep` 没有 `branch`/分支内顺序，`_branch_step` 每个分支只生成一个 `RouteStep`，`parallel_runs()` 把连续同组行当成分支。要做的改动：`craft.json` 加 `branch` + 分支内序号（兼容旧文件）、编译器按 `(group,branch)` 分组保序、UI 行表加分支标签/两栏。备选的“两个 fork 中间 join”现在就能表达，但有屏障（两个加工都完成才开始绑扎），不建议当长期方案。顶/底骨架要各自有位置仍需 M07 多荷载 | 本轮讨论（2026-12-09）；`godot/scripts/claude/craft_flow_compiler.gd`、`godot/scripts/data/craft_step.gd` |
 
 ---
 
@@ -145,12 +148,13 @@
 
 以下能力已在 2026-11-22 之后落地；旧报告 / 旧计划里若仍标“未做”，以本表为准：
 
-- **多梁型 / 多工区 / 多产线**：17 条路线、12 线、3 工区、7231 片端到端、按线 / 区 / 型 KPI、trace v6。
+- **多梁型 / 多工区 / 多产线**：17 条路线、12 线、3 工区、7231 片端到端、按线 / 区 / 型 KPI、trace v6/v7（新运行 v7）。
 - **模板规格绑定**：梁长 / 截面 / 边中精确匹配，找不到兼容模板位 / 同线混规格硬错。
 - **人员班组**：布局 `crews` + 左栏折叠段，生成全局 `crew_<trade>`，本步 acquire、不 hold。
 - **设备站**：调色板已有 `equipment` 站型（`workbench.gd:62`），可放浇筑 / 张拉 / 压浆设备。
 - **台座返回**：`gantry_parking` + `line_buffer` 线上缓冲、按米占停车区、槽位 / 阻挡、张拉压浆工位。
 - **工艺配置流程编辑 MVP**：项目级 `craft.json`、规格 → 产线层级树、`CraftFlowCompiler`（标准台座流程）、2a/2b 并行。
+- **输入/产出模型（阶段 A/B/C1/C2，2026-12-09）**：`CraftArtifact`（key/label/kind）+ `CraftStep.inputs/outputs/place`；默认继承（串行/分支/join）；自由命名 + 稳定 key 的全局重命名；面板两行式 chip 编辑；`StepDef.produces`（M02）；并行分支 `hand_off`（胎架在骨架吊走前不被下一片梁抢走，班组步末释放）；多产出物 C1/C2（每梁多个 Load、trace v7、回放子骨架、按输入顺序入模 + assemble；第一个骨架可在分支里提前入模、台座/模板位经 `hand_off_bound` 交回主路线）。内模装入/取出与多模板位动态 at 仍见 M07。
 - **回放监视器**：浮动卡片、按方案持久化、曲线按列取最大值、等待账本 `wait_cancelled`。
 - **共享轨道后端**：`TrackDef.shared` 已实现并有测试（前端产出仍缺，见 M08）。
 
@@ -158,7 +162,7 @@
 
 ## 8. 事实来源与时效
 
-- 代码核对（2026-12-08）：`StepDef` 无 `produces`；无 `EngineState` / resume 入口；
+- 代码核对（2026-12-09）：`StepDef.produces` / `hand_off` 已落地；无 `EngineState` / resume 入口；
   Godot 侧无 `xlsx` 引用；对比表无“口径”列；`equipment` 已在调色板；
   `crews` / `spec_qty` 已进布局与需求模型。
 - 文档：`godot/TODO.md`（§36/§37 最新）、`docs/TJ2_STATUS.md`（2026-11-29）、

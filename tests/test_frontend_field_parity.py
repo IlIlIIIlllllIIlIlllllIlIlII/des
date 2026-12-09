@@ -46,7 +46,13 @@ def _gd_vars(relpath: str) -> set[str]:
 
 
 def frontend_step_keys() -> set[str]:
-    return _gd_vars("scripts/data/route_step.gd")
+    keys = _gd_vars("scripts/data/route_step.gd")
+    # Godot 里 `load` 会遮蔽内建 load()，字段名用 load_key；TOML 键仍是 load。
+    # 这条映射是**故意的**，不是漂移。
+    if "load_key" in keys:
+        keys.discard("load_key")
+        keys.add("load")
+    return keys
 
 
 def frontend_track_keys() -> set[str]:

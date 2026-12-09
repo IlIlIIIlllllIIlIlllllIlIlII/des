@@ -11,6 +11,7 @@ var mover_pools: Dictionary = {}  # 池名 -> Array[移动体名]（move 可引�
 var demand: Array[DemandRow] = []
 var lines: Dictionary = {}        # line_id -> LineDef（归属校验/报表用）
 var types: Dictionary = {}        # 梁型 key -> BeamTypeDef（生产阶段）
+var artifacts: Dictionary = {}    # 产出物 key -> {label, kind}（多产出物回放用）
 ## 流程编译器攒下的硬错（只在前端用；进 build() 的 errors，不写 TOML）。
 var compile_errors: PackedStringArray = []
 

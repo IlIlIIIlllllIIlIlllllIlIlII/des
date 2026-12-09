@@ -17,6 +17,15 @@ var crews: Array[String] = []
 ## 空 = 串行；同组 = 并行分支（第一版不嵌套）。
 var parallel_group: String = ""
 
+## 本步输入/产出的产出物 key（指向 CraftFlow.artifacts）。
+## inputs 有序：多输入 + 组合产出的步骤，顺序表达装配顺序。
+## 空数组 = 编译器按默认规则继承（串行取上一步产出、分支取 fork 前、
+## join 取各分支并集）；outputs 空 = 本步不改变输入（pass-through）。
+var inputs: Array[String] = []
+var outputs: Array[String] = []
+## 产出物位置（工位/轨道节点 id）。空 = 按本步第一个工位型资源自动推导。
+var place: String = ""
+
 
 func to_dict() -> Dictionary:
 	var d := {"id": id, "name": name, "duration": duration.duplicate()}
@@ -26,6 +35,12 @@ func to_dict() -> Dictionary:
 		d["crews"] = crews.duplicate()
 	if parallel_group != "":
 		d["parallel_group"] = parallel_group
+	if not inputs.is_empty():
+		d["inputs"] = inputs.duplicate()
+	if not outputs.is_empty():
+		d["outputs"] = outputs.duplicate()
+	if place != "":
+		d["place"] = place
 	return d
 
 
@@ -47,6 +62,11 @@ static func from_dict(d: Dictionary) -> CraftStep:
 	for k in _str_array(d.get("crews", [])):
 		s.crews.append(k)
 	s.parallel_group = str(d.get("parallel_group", ""))
+	for k in _str_array(d.get("inputs", [])):
+		s.inputs.append(k)
+	for k in _str_array(d.get("outputs", [])):
+		s.outputs.append(k)
+	s.place = str(d.get("place", "")).strip_edges()
 	return s
 
 
@@ -81,4 +101,7 @@ func dup_new(new_id: String) -> CraftStep:
 	s.devices.assign(devices.duplicate())
 	s.crews.assign(crews.duplicate())
 	s.parallel_group = parallel_group
+	s.inputs.assign(inputs.duplicate())
+	s.outputs.assign(outputs.duplicate())
+	s.place = place
 	return s

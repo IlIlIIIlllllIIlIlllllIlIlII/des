@@ -8,6 +8,9 @@
     hold      — 本步**新获取**且需要跨步保留的资源（从旧步继承的持有自动延续，
                 无需在此声明；声明必须 ⊆ acquire）；
     release   — 本步要释放的已在手资源；
+    release_bound / release_slot / release_slots
+              — 释放运行时绑定的实体：台座（bound）或目标位资源（slot）；
+                release_slots 只放名单里的工位（台座 form4→cure4 后只放 form4）；
     release_at— 释放时机："end"(默认)= 本步作业完成后释放（物理自然语义，
                 如拆模完成台座才空出）；"start"= 本步开始前先释放再获取
                 （如装车一开始存梁位就腾出，且避免与获取的龙门吊产生循环等待）；
@@ -89,10 +92,31 @@ class StepDef:
     at: str = ""               # 本步开始时把荷载放到这个节点上（轨道节点名）；见模块 docstring
     # 释放"运行时绑定的实体"（名字运行时才知道，配置里写不出来）：
     #   release_bound = 释放 move.bind 绑定的**移动体**（连它占的池槽一起）
-    #   release_slot  = 释放 move.occupy 占住的**目标位资源**（如存梁位）
-    # 两者时机通常不同：卸梁那一刻放台座，架子梁放行时才腾存梁位。
+    #   release_slot  = 释放 move.occupy 占住的**全部目标位资源**（如存梁位）
+    #   release_slots = 只释放这几个**指定**目标位。台座 form4→cure4 时只能放
+    #                   form4，不能把刚占上的 cure4 一起放掉；空 = 不按名单释放。
+    # 时机通常不同：卸梁那一刻放台座，架子梁放行时才腾存梁位。
     release_bound: bool = False
     release_slot: bool = False
+    release_slots: tuple[str, ...] = ()
+    # 产成口径：本步是 KPI 的"产出完成"时刻（入存梁/交付），替代
+    # `step.name == "move"` 的隐式约定。允许用于 move 步；parallel/wait_free 不允许。
+    produces: bool = False
+    # 并行 fork 结束时，各分支**交给主路线继续持有**的资源（分支里 hold 的东西）。
+    # 只用于 parallel 步；运行时 join 后把分支句柄并回主路线，主路线再用
+    # release 归还。这样“骨架还在胎架上”时胎架不会被下一片梁抢走。
+    hand_off: tuple[str, ...] = ()
+    # 并行 fork 结束时各分支交给主路线继续持有的**绑定实体**（bind 的台座/池槽、
+    # occupy 的目标位资源）。运行时会连同被派工的移动体成员一起并回 `bound`；
+    # 这里列池名/工位名即可，成员名运行时才知道，由"成员属于已列池"放行。
+    hand_off_bound: tuple[str, ...] = ()
+    # 多产出物：本步 at/move 作用在哪个产出物上（空 = 主梁 load）。
+    # key 由流程编译器限定（flow_id/artifact_key），避免跨流程撞名。
+    load: str = ""
+    # 本步开始时创建这些产出物 Load（如绑扎产出顶板骨架）。
+    produces_loads: tuple[str, ...] = ()
+    # 本步结束时移除这些产出物 Load（如入模/装配后骨架并入梁体）。
+    consumes_loads: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.release_at not in ("end", "start"):
@@ -101,6 +125,65 @@ class StepDef:
         if self.wait_until not in ("", "install"):
             raise ValueError(f"StepDef['{self.name}'].wait_until 应为 ''|'install'，"
                              f"实际 {self.wait_until!r}")
+        if self.produces and (self.parallel or self.wait_free):
+            raise ValueError(
+                f"StepDef['{self.name}']: produces 只能标在普通步或 move 步上，"
+                f"不能与 parallel/wait_free 同时出现")
+        if self.hand_off:
+            if not self.parallel:
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off 只能写在 parallel 步上")
+            if len(set(self.hand_off)) != len(self.hand_off):
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off 有重复资源 {self.hand_off}")
+            if any(not k for k in self.hand_off):
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off 元素不能为空串")
+        if self.hand_off_bound:
+            if not self.parallel:
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off_bound 只能写在 parallel 步上")
+            if len(set(self.hand_off_bound)) != len(self.hand_off_bound):
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off_bound 有重复 {self.hand_off_bound}")
+            if any(not k for k in self.hand_off_bound):
+                raise ValueError(
+                    f"StepDef['{self.name}']: hand_off_bound 元素不能为空串")
+        if self.load and (self.parallel or self.wait_free):
+            raise ValueError(
+                f"StepDef['{self.name}']: load 只能写在普通步或 move 步上")
+        if self.produces_loads or self.consumes_loads:
+            if self.parallel or self.move or self.wait_free:
+                raise ValueError(
+                    f"StepDef['{self.name}']: produces_loads/consumes_loads "
+                    f"不能与 parallel/move/wait_free 同时出现")
+            for flag, keys in (("produces_loads", self.produces_loads),
+                               ("consumes_loads", self.consumes_loads)):
+                if len(set(keys)) != len(keys):
+                    raise ValueError(
+                        f"StepDef['{self.name}']: {flag} 有重复 key {keys}")
+                if any(not k for k in keys):
+                    raise ValueError(
+                        f"StepDef['{self.name}']: {flag} 元素不能为空串")
+            inter = set(self.produces_loads) & set(self.consumes_loads)
+            if inter:
+                raise ValueError(
+                    f"StepDef['{self.name}']: 同一步不能既产出又消耗 {sorted(inter)}")
+        if self.release_slots:
+            if self.parallel or self.move or self.wait_free:
+                raise ValueError(
+                    f"StepDef['{self.name}']: release_slots 不能与 "
+                    f"parallel/move/wait_free 同时出现")
+            if self.release_slot:
+                raise ValueError(
+                    f"StepDef['{self.name}']: release_slot（全部）与 "
+                    f"release_slots（指定名单）只能二选一")
+            if len(set(self.release_slots)) != len(self.release_slots):
+                raise ValueError(
+                    f"StepDef['{self.name}']: release_slots 有重复 {self.release_slots}")
+            if any(not k for k in self.release_slots):
+                raise ValueError(
+                    f"StepDef['{self.name}']: release_slots 元素不能为空串")
         if self.parallel:
             if self.process_time != 0.0 or self.acquire or self.hold or self.release \
                     or self.release_at != "end" or self.wait_until:
@@ -520,6 +603,8 @@ class RunConfig:
     # 多梁型/多工区/多产线的归属表。空 = 旧配置（单线/无归属），所有校验保持旧行为。
     lines: dict[str, LineDef] = field(default_factory=dict)
     beam_types: dict[str, BeamTypeDef] = field(default_factory=dict)
+    # 多产出物类型表：key -> {label, kind}。空 = 旧配置（只有一个主梁 Load）。
+    artifacts: dict[str, dict] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     def track_forward_edges(self, track: str) -> list:
@@ -627,7 +712,8 @@ class RunConfig:
                    movers=_parse_movers(raw),
                    mover_pools=_parse_mover_pools(raw),
                    lines=_parse_lines(raw),
-                   beam_types=_parse_beam_types(raw))
+                   beam_types=_parse_beam_types(raw),
+                   artifacts=_parse_artifacts(raw))
 
     @classmethod
     def from_toml_split(
@@ -647,6 +733,7 @@ class RunConfig:
         movers = _parse_movers(raw_process) if process_path else {}
         mover_pools = _parse_mover_pools(raw_process) if process_path else {}
         lines = _parse_lines(raw_process) if process_path else {}
+        artifacts = _parse_artifacts(raw_process) if process_path else {}
         raw_demand = _load_toml(demand_path) if demand_path else {}
         demand = (_parse_demand(raw_demand, required=True)
                   if demand_path else DEFAULT_DEMAND)
@@ -659,7 +746,7 @@ class RunConfig:
                     install_start=rhythm[0], install_per_day=rhythm[1])
         return cls(scenario=scenario, routes=routes, demand=demand, parallel=parallel,
                    tracks=tracks, movers=movers, mover_pools=mover_pools,
-                   lines=lines, beam_types=beam_types)
+                   lines=lines, beam_types=beam_types, artifacts=artifacts)
 
     def to_toml(self, path) -> None:
         """把当前配置导出为**合并** TOML 模板（三节一体，可回读）。"""
@@ -670,6 +757,7 @@ class RunConfig:
             *_build_beam_types_lines(self.beam_types),
             *_build_routes_lines(self.routes),
             *_build_parallel_lines(self.parallel),
+            *_build_artifacts_lines(self.artifacts),
             *_build_lines_lines(self.lines),
             *_build_tracks_lines(self.tracks),
             *_build_movers_lines(self.movers),
@@ -697,6 +785,7 @@ class RunConfig:
         _write("process.toml", ["# 施工工序流程（工序链，可增删/调序步骤）",
                                 *_build_routes_lines(self.routes),
                                 *_build_parallel_lines(self.parallel),
+                                *_build_artifacts_lines(self.artifacts),
                                 *_build_lines_lines(self.lines),
                                 *_build_tracks_lines(self.tracks),
                                 *_build_movers_lines(self.movers),
@@ -751,6 +840,26 @@ def _parse_scenario(raw: dict) -> ScenarioParams:
                              "resource_labels_short": resource_labels_short})
 
 
+def _parse_artifacts(raw: dict) -> dict:
+    """[artifacts.<key>] label/kind —— 多产出物的显示名与类别。"""
+    out: dict = {}
+    arts = raw.get("artifacts")
+    if not isinstance(arts, dict):
+        return out
+    for key, d in arts.items():
+        k = str(key).strip()
+        if k == "":
+            continue
+        if isinstance(d, dict):
+            out[k] = {
+                "label": str(d.get("label", k)),
+                "kind": str(d.get("kind", "product")),
+            }
+        else:
+            out[k] = {"label": k, "kind": "product"}
+    return out
+
+
 def _parse_routes(raw: dict) -> dict:
     if not raw.get("routes"):
         return DEFAULT_ROUTES
@@ -760,10 +869,17 @@ def _parse_routes(raw: dict) -> dict:
         for st in steps:
             par = tuple(st.get("parallel", []))
             if par:  # 并行步：无时长/资源字段，只声明子路线名
-                route.append(StepDef(st["name"], 0.0, parallel=par))
+                route.append(StepDef(st["name"], 0.0, parallel=par,
+                                     produces=bool(st.get("produces", False)),
+                                     hand_off=tuple(st.get("hand_off", [])),
+                                     hand_off_bound=tuple(st.get("hand_off_bound", []))))
                 continue
             if st.get("move"):  # 纯移动步
-                route.append(StepDef(st["name"], 0.0, move=dict(st["move"])))
+                route.append(StepDef(st["name"], 0.0, move=dict(st["move"]),
+                                     produces=bool(st.get("produces", False)),
+                                     hand_off=tuple(st.get("hand_off", [])),
+                                     hand_off_bound=tuple(st.get("hand_off_bound", [])),
+                                     load=str(st.get("load", ""))))
                 continue
             pt = st["process_time"]
             proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
@@ -779,6 +895,13 @@ def _parse_routes(raw: dict) -> dict:
                 at=st.get("at", ""),
                 release_bound=bool(st.get("release_bound", False)),
                 release_slot=bool(st.get("release_slot", False)),
+                release_slots=tuple(st.get("release_slots", [])),
+                produces=bool(st.get("produces", False)),
+                hand_off=tuple(st.get("hand_off", [])),
+                hand_off_bound=tuple(st.get("hand_off_bound", [])),
+                load=str(st.get("load", "")),
+                produces_loads=tuple(st.get("produces_loads", [])),
+                consumes_loads=tuple(st.get("consumes_loads", [])),
             ))
         routes[typ] = tuple(route)
     return routes
@@ -795,7 +918,11 @@ def _parse_parallel(raw: dict) -> dict:
             route = []
             for st in steps:
                 if st.get("move"):
-                    route.append(StepDef(st["name"], 0.0, move=dict(st["move"])))
+                    route.append(StepDef(st["name"], 0.0, move=dict(st["move"]),
+                                         produces=bool(st.get("produces", False)),
+                                         hand_off=tuple(st.get("hand_off", [])),
+                                         hand_off_bound=tuple(st.get("hand_off_bound", [])),
+                                         load=str(st.get("load", ""))))
                     continue
                 pt = st["process_time"]
                 proc = Triangle(float(pt[0]), float(pt[1]), float(pt[2])) \
@@ -811,6 +938,13 @@ def _parse_parallel(raw: dict) -> dict:
                     at=st.get("at", ""),
                     release_bound=bool(st.get("release_bound", False)),
                     release_slot=bool(st.get("release_slot", False)),
+                    release_slots=tuple(st.get("release_slots", [])),
+                    produces=bool(st.get("produces", False)),
+                    hand_off=tuple(st.get("hand_off", [])),
+                    hand_off_bound=tuple(st.get("hand_off_bound", [])),
+                    load=str(st.get("load", "")),
+                    produces_loads=tuple(st.get("produces_loads", [])),
+                    consumes_loads=tuple(st.get("consumes_loads", [])),
                 ))
             out[typ][subname] = tuple(route)
     return out
@@ -1152,12 +1286,22 @@ def _build_routes_lines(routes) -> list[str]:
             if st.parallel:
                 L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
                       "process_time = 0",
-                      f"parallel = {list(st.parallel)!r}", ""]
+                      f"parallel = {list(st.parallel)!r}"]
+                if st.hand_off:
+                    L.append(f"hand_off = {list(st.hand_off)!r}")
+                if st.hand_off_bound:
+                    L.append(f"hand_off_bound = {list(st.hand_off_bound)!r}")
+                L.append("")
                 continue
             if st.move:
                 L += [f"[[routes.{typ}]]", f'name = {st.name!r}',
                       "process_time = 0",
-                      f"move = {{ {_move_body(st.move)} }}", ""]
+                      f"move = {{ {_move_body(st.move)} }}"]
+                if st.load:
+                    L.append(f"load = {st.load!r}")
+                if st.produces:
+                    L.append("produces = true")
+                L.append("")
                 continue
             pt = (
                 f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
@@ -1172,10 +1316,20 @@ def _build_routes_lines(routes) -> list[str]:
                 L.append("release_bound = true")
             if st.release_slot:
                 L.append("release_slot = true")
+            if st.release_slots:
+                L.append(f"release_slots = {list(st.release_slots)!r}")
             if st.wait_until:
                 L.append(f"wait_until = {st.wait_until!r}")
             if st.wait_free:
                 L.append(f"wait_free = {st.wait_free!r}")
+            if st.load:
+                L.append(f"load = {st.load!r}")
+            if st.produces_loads:
+                L.append(f"produces_loads = {list(st.produces_loads)!r}")
+            if st.consumes_loads:
+                L.append(f"consumes_loads = {list(st.consumes_loads)!r}")
+            if st.produces:
+                L.append("produces = true")
             L.append("")
     return L
 
@@ -1217,7 +1371,10 @@ def _build_parallel_lines(parallel) -> list[str]:
                 if st.move:
                     L += [f"[[parallel.{typ}.{subname}]]", f'name = {st.name!r}',
                           "process_time = 0",
-                          f"move = {{ {_move_body(st.move)} }}", ""]
+                          f"move = {{ {_move_body(st.move)} }}"]
+                    if st.load:
+                        L.append(f"load = {st.load!r}")
+                    L.append("")
                     continue
                 pt = (
                     f"[{st.process_time.low!r}, {st.process_time.mode!r}, {st.process_time.high!r}]"
@@ -1227,15 +1384,39 @@ def _build_parallel_lines(parallel) -> list[str]:
                       f"process_time = {pt}",
                       f"acquire = {list(st.acquire)!r}", f"hold = {list(st.hold)!r}",
                       f"release = {list(st.release)!r}", f"release_at = {st.release_at!r}"]
+                if st.at:
+                    L.append(f"at = {st.at!r}")
+                if st.load:
+                    L.append(f"load = {st.load!r}")
+                if st.produces_loads:
+                    L.append(f"produces_loads = {list(st.produces_loads)!r}")
+                if st.consumes_loads:
+                    L.append(f"consumes_loads = {list(st.consumes_loads)!r}")
                 if st.release_bound:
                     L.append("release_bound = true")
                 if st.release_slot:
                     L.append("release_slot = true")
+                if st.release_slots:
+                    L.append(f"release_slots = {list(st.release_slots)!r}")
                 if st.wait_until:
                     L.append(f"wait_until = {st.wait_until!r}")
                 if st.wait_free:
                     L.append(f"wait_free = {st.wait_free!r}")
+                if st.produces:
+                    L.append("produces = true")
                 L.append("")
+    return L
+
+
+def _build_artifacts_lines(artifacts) -> list[str]:
+    """[artifacts.<key>] label/kind：多产出物的显示名，回放读它画标签。"""
+    if not artifacts:
+        return []
+    L = ["", "# ---- 多产出物类型（回放显示名；空=老配置只有主梁） ----"]
+    for key, d in artifacts.items():
+        L += [f"[artifacts.{str(key)!r}]",
+              f"label = {str(d.get('label', key))!r}",
+              f"kind = {str(d.get('kind', 'product'))!r}"]
     return L
 
 

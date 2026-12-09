@@ -3,8 +3,10 @@
 这一层只测**引擎**：
 
   · 初始按布局 pallet 站摆放：起始位 `start_idle`、其余 `ahead`；t=0 不移动；
-  · 新梁只认「起始位 → 同区缓冲 FIFO → 等」，不拿前方台座；
+  · 新梁只认「起始位 → 同区缓冲 FIFO → 线尾 ending / 末端空闲 ahead 送缓冲 → 等」；
+    **中段 ahead 不直接拿**；
   · 前方台座只在“后面有人要腾位置”时整块前移（0h），不自己跑；
+    末端空闲 ahead 在有梁等台座时会按需进返回缓冲（仍沿向前方向，不倒退）；
   · 台座只能单向向前：到末端进缓冲，缓冲满就在末端叠着等，不倒退；
   · 缓冲容量只约束**缓冲中的**台座，不再要求容纳全部车队。
 
@@ -232,23 +234,23 @@ def test_single_beam_completes_and_returns_to_buffer():
 # 起始位优先、缓冲 FIFO
 # ---------------------------------------------------------------------------
 
-def test_start_pallet_is_used_first_then_buffer():
-    """t=0 不再把 ahead 台座级联进缓冲：第二片要等第一片的台座真的回程。"""
+def test_tail_ahead_pallet_used_instead_of_waiting():
+    """有梁等台座时，末端空闲 ahead 台座进返回缓冲再回线头；
+    第二片不再等第一片台座回程。"""
     eng = SimulationEngine(_line_cfg(n_pallets=4, buffer_m=10, n_beams=2))
     out = eng.run_replication(0)
-    assert out.makespan_h == pytest.approx(6.0)   # 3h 做完第一片，台座回程后才开第二片
+    assert out.makespan_h == pytest.approx(3.0)   # 两片都能在 3h 内开工/完成
     # 移动体占用记录 = 本片梁长期绑定的那台台座（bind 的移动体直到 release_bound）。
     used = {o.beam_id: o.resource for o in out.occupancy
             if o.resource in ("p0", "p1", "p2", "p3")}
     assert used["B001"] == "p0"                   # 第一片用起始位
-    assert used["B002"] == "p0"                   # 第二片复用回程后的同一台
-    # 前方台座是被回程的 p0 推着往前走的，不应再停在原位当“没动过”。
-    assert eng._pallet_state["p1"] != "ahead" or eng._mover_pos["p1"] != "p1"
+    assert used["B002"] in ("p1", "p2", "p3")     # 第二片用末端空闲台座，不再等 p0
+    assert any(st == "buffered" for st in eng._pallet_state.values())
 
 
-def test_claim_waits_instead_of_taking_an_ahead_pallet():
-    """起始位空、缓冲也空时只能等；`ahead` 台座不许被直接领走。"""
-    eng = SimulationEngine(_line_cfg(n_pallets=3, buffer_m=2, n_beams=0))
+def test_claim_waits_instead_of_taking_a_midline_ahead_pallet():
+    """起始位空、缓冲也空、只剩**中段** ahead 时只能等；中段台座不许被直接领走。"""
+    eng = SimulationEngine(_line_cfg(n_pallets=4, buffer_m=2, n_beams=0))
     env = simpy.Environment()
     eng._pallet_changed = env.event()
     eng._pallet_state = {"p1": "ahead", "p2": "ahead"}

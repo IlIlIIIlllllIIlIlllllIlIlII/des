@@ -118,6 +118,8 @@ func _test_standard_flow_matches_fallback(l: YardLayout, ctx: Dictionary) -> voi
 		_ok(_same_set(a.release, b.release), "%s release got %s want %s"
 			% [a.name, str(a.release), str(b.release)])
 		_ok(a.release_slot == b.release_slot, "%s release_slot 不一致" % a.name)
+		_ok(_same_set(a.release_slots, b.release_slots),
+			"%s release_slots got %s want %s" % [a.name, str(a.release_slots), str(b.release_slots)])
 		_ok(a.release_bound == b.release_bound, "%s release_bound 不一致" % a.name)
 		_ok(a.wait_until == b.wait_until, "%s wait_until 不一致" % a.name)
 		_ok(str(a.move) == str(b.move), "%s move got %s want %s"
@@ -220,10 +222,27 @@ func _test_tension_station(l: YardLayout, _ctx0: Dictionary) -> void:
 		"张拉 move 应在 pallet_to_cure 之后：%s" % str(names))
 	_ok(i_tension_row < 0 or i_tension < i_tension_row,
 		"张拉 move 应在张拉行之前：%s" % str(names))
-	_ok(names.has("leave_cure") and names.find("leave_cure") < i_tension,
-		"去张拉位之前应释放养护位：%s" % str(names))
+	var i_leave_cure := names.find("leave_cure")
+	_ok(i_leave_cure > i_tension,
+		"养护位应等台座真的开到张拉位后才释放：%s" % str(names))
+	if i_leave_cure >= 0:
+		var lc := got[i_leave_cure] as RouteStep
+		_ok(not lc.release_slot and not lc.release_slots.is_empty(),
+			"leave_cure 应只放养护位（release_slots），不能 release_slot 全放")
 	_ok(names.has("leave_tension") and names.find("leave_tension") > names.find("place_storage"),
 		"梁吊走后应释放张拉位：%s" % str(names))
+	var i_leave_tension := names.find("leave_tension")
+	if i_leave_tension >= 0:
+		var lt := got[i_leave_tension] as RouteStep
+		_ok(not lt.release_slot and not lt.release_slots.is_empty(),
+			"leave_tension 应只放张拉位，不能把存梁位一起放掉")
+	var i_form := names.find("release_form")
+	_ok(i_form > i_cure,
+		"release_form 应等台座开到养护位之后：%s" % str(names))
+	if i_form >= 0:
+		var rf := got[i_form] as RouteStep
+		_ok(not rf.release_slot and not rf.release_slots.is_empty(),
+			"release_form 应只放模板位（release_slots），不能全放")
 	if moves.has("pallet_to_tension"):
 		var mv := moves["pallet_to_tension"] as Dictionary
 		_ok((mv.get("to", []) as Array).has("tension01"),
@@ -267,6 +286,12 @@ func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void
 				break
 		_ok(rebar_time == str([1.0, 2.0, 3.0]),
 			"X30_L01 的 rebar_bind 应来自流程（1/2/3），实际 %s" % rebar_time)
+		var produced := false
+		for s0 in r:
+			var st := s0 as RouteStep
+			if st.name == "move":
+				produced = st.produces
+		_ok(produced, "流程生成的 move 步应带 produces=true")
 	var other: Array = cfg.routes.get("X25_L02", [])
 	_ok(not other.is_empty(), "未分配流程的梁型应继续走兜底")
 	var res := ConfigFallback.build(l, plan, {}, cp)
@@ -274,6 +299,8 @@ func _test_generation_uses_assigned_flow(l: YardLayout, ctx: Dictionary) -> void
 	_ok(errs.is_empty(), "流程接入 build() 后结构自检报错：%s" % str(errs))
 	_ok(str(res["process"]).contains("[[routes.X30_L01]]"),
 		"build() 的 process.toml 缺 X30_L01 路线")
+	_ok(str(res["process"]).contains("produces = true"),
+		"build() 的 process.toml 缺 produces（产成口径）")
 
 
 ## 严格校验的边界：

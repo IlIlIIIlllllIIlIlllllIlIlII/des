@@ -358,7 +358,7 @@ func _test_shared_duration_sync() -> void:
 			break
 	_ok(noted, "共用流程的面板该提示「N 条产线共用」")
 	# 改这一行的「常规」用时 → 另一条线读到的同一个 step 也该变
-	var row := _dlg.call("_flow_step_row", a, f, f.steps[0], 0, "1") as HBoxContainer
+	var row := _dlg.call("_flow_step_row", a, f, f.steps[0], 0, "1") as Control
 	var spins: Array = []
 	for c in row.find_children("*", "SpinBox", true, false):
 		spins.append(c as SpinBox)

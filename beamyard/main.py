@@ -413,6 +413,20 @@ def cmd_selfcheck(args) -> int:
 # 主入口
 # --------------------------------------------------------------------------
 
+def cmd_check_trace(args) -> int:
+    """校验 trace：资源超容 / 同工位叠梁 / 同载体叠梁。"""
+    from .trace_check import check_trace_file, issue_lines
+
+    issues = check_trace_file(args.trace)
+    if not issues:
+        print(f"✓ trace 校验通过：{args.trace}")
+        return 0
+    print(f"✗ {args.trace} 发现 {len(issues)} 条违规：")
+    for line in issue_lines(issues, args.max):
+        print(line)
+    return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="beamyard",
@@ -502,6 +516,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     sc = sub.add_parser("selfcheck", help="无 pytest 的快速自检（C1/C2/C5）")
     sc.set_defaults(func=cmd_selfcheck)
+
+    ct = sub.add_parser("check-trace",
+                        help="校验 trace：资源超容 / 同工位叠梁 / 同载体叠梁")
+    ct.add_argument("trace", help="trace.json 路径")
+    ct.add_argument("--max", type=int, default=20, help="最多打印条数（默认 20）")
+    ct.set_defaults(func=cmd_check_trace)
     return p
 
 

@@ -17,7 +17,14 @@ var move: Dictionary = {}              # 非空 = 移梁步 {mover,to,from?,bind
 var at: String = ""                    # 本步开工时把荷载放到这个轨道节点（如 'jigs'）
                                        #   与 move/parallel/wait_free 互斥；位置持续有效到下次搬运
 var release_bound := false             # 本步释放本梁绑定的移动体（台座，含池槽）
-var release_slot := false              # 本步释放本梁占用的目标位资源（存梁位）
+var release_slot := false              # 本步释放本梁占用的全部目标位资源（存梁位）
+var release_slots: Array[String] = []  # 只释放这几个指定目标位（台座离开 form4 才放 form4）
+var produces := false                  # 本步是产成口径（KPI 完工时刻），标在入存梁/交付步
+var hand_off: Array[String] = []       # 并行 fork 后交给主路线继续持有的资源（分支 hold 的）
+var hand_off_bound: Array[String] = [] # 并行 fork 后交给主路线继续持有的绑定实体（池/工位）
+var load_key: String = ""                  # 本步 at/move 作用的产出物 key；空 = 主梁
+var produces_loads: Array[String] = [] # 本步开始时创建这些产出物 Load
+var consumes_loads: Array[String] = [] # 本步结束时移除这些产出物 Load
 
 
 func is_parallel() -> bool:
@@ -37,9 +44,19 @@ func to_dict() -> Dictionary:
 	d["process_time"] = process_time
 	if is_parallel():
 		d["parallel"] = parallel.duplicate()
+		if not hand_off.is_empty():
+			d["hand_off"] = hand_off.duplicate()
+		if not hand_off_bound.is_empty():
+			d["hand_off_bound"] = hand_off_bound.duplicate()
+		if produces:
+			d["produces"] = true
 		return d
 	if is_move():
 		d["move"] = (move as Dictionary).duplicate(true)
+		if load_key != "":
+			d["load"] = load_key
+		if produces:
+			d["produces"] = true
 		return d
 	if not acquire.is_empty():
 		d["acquire"] = acquire.duplicate()
@@ -55,10 +72,20 @@ func to_dict() -> Dictionary:
 		d["release_bound"] = true
 	if release_slot:
 		d["release_slot"] = true
+	if not release_slots.is_empty():
+		d["release_slots"] = release_slots.duplicate()
 	if wait_until != "":
 		d["wait_until"] = wait_until
 	if wait_free != "":
 		d["wait_free"] = wait_free
+	if load_key != "":
+		d["load"] = load_key
+	if not produces_loads.is_empty():
+		d["produces_loads"] = produces_loads.duplicate()
+	if not consumes_loads.is_empty():
+		d["consumes_loads"] = consumes_loads.duplicate()
+	if produces:
+		d["produces"] = true
 	return d
 
 
@@ -73,9 +100,16 @@ static func from_dict(d: Dictionary) -> RouteStep:
 	r.at = str(d.get("at", ""))
 	r.release_bound = bool(d.get("release_bound", false))
 	r.release_slot = bool(d.get("release_slot", false))
+	_assign_str_array(r.release_slots, d.get("release_slots", []))
 	r.wait_until = str(d.get("wait_until", ""))
 	r.wait_free = str(d.get("wait_free", ""))
+	r.produces = bool(d.get("produces", false))
+	r.load_key = str(d.get("load", ""))
+	_assign_str_array(r.produces_loads, d.get("produces_loads", []))
+	_assign_str_array(r.consumes_loads, d.get("consumes_loads", []))
 	_assign_str_array(r.parallel, d.get("parallel", []))
+	_assign_str_array(r.hand_off, d.get("hand_off", []))
+	_assign_str_array(r.hand_off_bound, d.get("hand_off_bound", []))
 	var mv: Variant = d.get("move", {})
 	if mv is Dictionary:
 		r.move = (mv as Dictionary).duplicate(true)

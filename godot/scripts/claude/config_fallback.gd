@@ -957,6 +957,13 @@ static func _build_runconfig(layout: YardLayout, plan: DemandPlan, warnings: Arr
 					var cp: Variant = cres.get("parallel", {})
 					if cp is Dictionary and not (cp as Dictionary).is_empty():
 						cfg.parallel[t.key] = (cp as Dictionary).duplicate(true)
+					# 产出一表：key 加流程前缀，避免不同流程的 art_1 撞名。
+					for a0 in flow.artifacts:
+						var a := a0 as CraftArtifact
+						if a == null or a.key == "":
+							continue
+						cfg.artifacts["%s/%s" % [flow.id, a.key]] = {
+							"label": a.label, "kind": a.kind}
 				continue
 			if t.kind == "external_mold_quick":
 				# 声明了梁长/截面的线：模板槽位按**线**建（form_L01），避免两条同规格的
@@ -2206,20 +2213,29 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	steps.append(_tri_step("strip", process_default("strip"),
 		_with_crew([], ctx, "form"), []))
 	# 拆模**做完**才放模板（独立 0 时长步：release_slot 在本步 acquire 之前执行，
-	# 挂在 strip 上会变成"一开工就放模板"，别的梁可能同时压到同一座模板上）
-	var rf := RouteStep.new()
-	rf.name = "release_form"
-	rf.release_slot = true
-	steps.append(rf)
+	# 挂在 strip 上会变成"一开工就放模板"，别的梁可能同时压到同一座模板上）。
+	# line_buffer 例外：台座载着梁**真的开到养护位**才腾模板位，否则 003 还在
+	# form4 等 cure4 时，004 就会压到同一座模板上（回放叠位）。
+	var form_released := false
+	var line_buffer := layout.pallet_return_mode == "line_buffer"
+	if not line_buffer:
+		var rf := RouteStep.new()
+		rf.name = "release_form"
+		rf.release_slot = true
+		steps.append(rf)
+		form_released = true
 
 	# 4) 去养护棚：line_buffer 下由**台座沿本线**载梁过去（台座不换线，
 	#    也不需要端头换向）；旧停车区模型仍按端头换向方式走。
 	if not cure_ids.is_empty():
-		if layout.pallet_return_mode == "line_buffer":
+		if line_buffer:
 			# from=各线的模板位（取本车轨道上的那个）；to=本线养护棚候选。
 			# occupy：到站占用本线那座养护棚（拆模后才腾模板，这里换成棚）。
 			steps.append(_line_pool_move_step("pallet_to_cure", form_ids, cure_ids,
 				false, true, pool_name))
+			if not form_released:
+				steps.append(_release_slot_step("release_form", form_ids))
+				form_released = true
 		else:
 			match tail_mode:
 				"xfer_car":
@@ -2239,22 +2255,22 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	#    养护棚同样已由换向那一步 occupy 到本线那座，这里不再 acquire 扁平池
 	steps.append(_fixed_step("cure", float(process_default("cure")[1])))
 	var tension_used := false
-	if not tension_ids.is_empty() and layout.pallet_return_mode == "line_buffer":
-		# 先把养护位腾出来，再去占张拉位；张拉/压浆都在台座上做，台座继续绑着。
-		var lc0 := RouteStep.new()
-		lc0.name = "leave_cure"
-		lc0.release_slot = true
-		steps.append(lc0)
+	var cure_released := false
+	if not tension_ids.is_empty() and line_buffer:
+		# 台座载梁从养护位开到张拉位；养护位等它真的开走才释放，
+		# 否则下一片梁会提前压进同一个养护棚。
 		# 不写 from：台座此刻就在本线某个养护位上，载梁直接开去张拉位。
 		steps.append(_line_pool_move_step("pallet_to_tension", [], tension_ids,
 			false, true, pool_name))
+		steps.append(_release_slot_step("leave_cure", cure_ids))
+		cure_released = true
 		tension_used = true
 	steps.append(_tri_step("tension", process_default("tension"),
 		_with_crew(["tension_jack"], ctx, "tension"), []))
 	steps.append(_tri_step("grout", process_default("grout"),
 		_with_crew(["grout_machine"], ctx, "grout"), []))
-	if not tension_used:
-		# 没有张拉工位：保持旧行为 —— 梁被吊走后腾出养护棚。
+	if not tension_used and not line_buffer:
+		# 旧模型：梁被吊走后腾出养护棚。
 		var lc := RouteStep.new()
 		lc.name = "leave_cure"
 		lc.release_slot = true
@@ -2266,6 +2282,14 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	elif gantry_pool != "" and has_storage:
 		var lift_from := tension_id if tension_used else cure_id
 		steps.append(_move_step("move", lift_from, storage_id, gantry_pool))
+	if line_buffer and not form_released:
+		# 没有养护行：梁已到存梁位，才腾出模板位。
+		steps.append(_release_slot_step("release_form", form_ids))
+		form_released = true
+	if line_buffer and not cure_released and not cure_ids.is_empty() and not tension_used:
+		# 没有张拉工位：梁已到存梁位，才腾出养护棚。
+		steps.append(_release_slot_step("leave_cure", cure_ids))
+		cure_released = true
 	var ps := RouteStep.new()
 	ps.name = "place_storage"
 	# 梁已落到存梁位 → 台座可以放走了（存梁位留着）。
@@ -2280,10 +2304,8 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	steps.append(ps)
 	if tension_used:
 		# 梁已吊走；张拉位这时才腾出来，台座在 place_storage 里已 release_bound。
-		var lt := RouteStep.new()
-		lt.name = "leave_tension"
-		lt.release_slot = true
-		steps.append(lt)
+		# 只放张拉位，不能把刚占上的存梁位一起放掉（leave_storage 才放存梁位）。
+		steps.append(_release_slot_step("leave_tension", tension_ids))
 
 	# 7) 头换向：空台车从返程线末端回到正线首端（紧随卸梁，别被 wait_install 拖后）
 	#    新模型里空台座由龙门吊 0h 搬到下一片梁的模板位（在 `pallet_to_form` 上），
@@ -2314,11 +2336,26 @@ static func _build_pallet_route(layout: YardLayout, ctx: Dictionary, has_jigs: b
 	var ls := RouteStep.new()
 	ls.name = "leave_storage"
 	if use_slots:
-		ls.release_slot = true         # 吊走了：这才腾出存梁位
+		# 吊走了：这才腾出存梁位；只放存梁位，张拉/养护位前面已经放掉。
+		for k in storage_ids:
+			ls.release_slots.append(str(k))
 	else:
 		ls.release = ["storage"]
 	steps.append(ls)
 	return steps
+
+
+## 释放目标位：keys 为空 = 释放全部目标位（旧语义）；非空 = 只放这几个。
+## 台座 form4→cure4 后只能放 form4，不能把刚占上的 cure4 一起放掉。
+static func _release_slot_step(step_name: String, keys: Array = []) -> RouteStep:
+	var r := RouteStep.new()
+	r.name = step_name
+	if keys.is_empty():
+		r.release_slot = true
+	else:
+		for k in keys:
+			r.release_slots.append(str(k))
+	return r
 
 
 ## 端头换向步：占用该端的横移台车（cap-N 共享）换向时长后让出。

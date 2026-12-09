@@ -7,7 +7,7 @@ extends RefCounted
 ##
 ## 没有这个文件 = 旧行为（AI 链 / ConfigFallback 兜底），不迁移、不报错。
 
-const SCHEMA := 1
+const SCHEMA := 2
 
 var flows: Array[CraftFlow] = []
 ## 梁型 key（`BeamTypeDef.key`）→ 流程 id。

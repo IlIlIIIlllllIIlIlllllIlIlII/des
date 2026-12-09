@@ -160,6 +160,7 @@ static func write_process(cfg: RunConfig) -> String:
 	var parts: Array = ["# 施工工序流程（工序链，可增删/调序步骤）"]
 	parts.append_array(_routes_lines(cfg.routes))
 	parts.append_array(_parallel_lines(cfg.parallel))
+	parts.append_array(_artifacts_lines(cfg.artifacts))
 	var program := write_program_sections(cfg)
 	if program != "":
 		parts.append(program)
@@ -181,6 +182,18 @@ static func write_program_sections(cfg: RunConfig) -> String:
 
 
 ## [lines.<id>]：产线的静态身份与名下工位。校验/报表用，调度仍按池与轨道。
+static func _artifacts_lines(artifacts: Dictionary) -> Array:
+	if artifacts.is_empty():
+		return []
+	var L: Array = ["", "# ---- 多产出物类型（回放显示名；空=老配置只有主梁） ----"]
+	for key in artifacts:
+		var d: Dictionary = artifacts[key] as Dictionary
+		L.append("[artifacts.%s]" % repr_str(str(key)))
+		L.append("label = %s" % repr_str(str(d.get("label", key))))
+		L.append("kind = %s" % repr_str(str(d.get("kind", "product"))))
+	return L
+
+
 static func _lines_lines(lines: Dictionary) -> Array:
 	if lines.is_empty():
 		return []
@@ -279,12 +292,20 @@ static func _routes_lines(routes: Dictionary) -> Array:
 				L.append("name = %s" % repr_str(s.name))
 				L.append("process_time = 0")
 				L.append("parallel = %s" % repr_list(s.parallel))
+				if not s.hand_off.is_empty():
+					L.append("hand_off = %s" % repr_list(s.hand_off))
+				if not s.hand_off_bound.is_empty():
+					L.append("hand_off_bound = %s" % repr_list(s.hand_off_bound))
 				L.append("")
 			elif s.is_move():
 				L.append("[[routes.%s]]" % str(typ))
 				L.append("name = %s" % repr_str(s.name))
 				L.append("process_time = 0")
 				L.append("move = { %s }" % _move_body(s.move))
+				if s.load_key != "":
+					L.append("load = %s" % repr_str(s.load_key))
+				if s.produces:
+					L.append("produces = true")
 				L.append("")
 			else:
 				L.append("[[routes.%s]]" % str(typ))
@@ -300,10 +321,20 @@ static func _routes_lines(routes: Dictionary) -> Array:
 					L.append("release_bound = true")
 				if s.release_slot:
 					L.append("release_slot = true")
+				if not s.release_slots.is_empty():
+					L.append("release_slots = %s" % repr_list(s.release_slots))
 				if s.wait_until != "":
 					L.append("wait_until = %s" % repr_str(s.wait_until))
 				if s.wait_free != "":
 					L.append("wait_free = %s" % repr_str(s.wait_free))
+				if s.load_key != "":
+					L.append("load = %s" % repr_str(s.load_key))
+				if not s.produces_loads.is_empty():
+					L.append("produces_loads = %s" % repr_list(s.produces_loads))
+				if not s.consumes_loads.is_empty():
+					L.append("consumes_loads = %s" % repr_list(s.consumes_loads))
+				if s.produces:
+					L.append("produces = true")
 				L.append("")
 	return L
 
@@ -319,6 +350,15 @@ static func _parallel_lines(parallel: Dictionary) -> Array:
 		for subname in subs:
 			for st in subs[subname]:
 				var s := st as RouteStep
+				if s.is_move():
+					L.append("[[parallel.%s.%s]]" % [str(typ), str(subname)])
+					L.append("name = %s" % repr_str(s.name))
+					L.append("process_time = 0")
+					L.append("move = { %s }" % _move_body(s.move))
+					if s.load_key != "":
+						L.append("load = %s" % repr_str(s.load_key))
+					L.append("")
+					continue
 				L.append("[[parallel.%s.%s]]" % [str(typ), str(subname)])
 				L.append("name = %s" % repr_str(s.name))
 				L.append("process_time = %s" % _pt_str(s))
@@ -328,14 +368,24 @@ static func _parallel_lines(parallel: Dictionary) -> Array:
 				L.append("release_at = %s" % repr_str(s.release_at))
 				if s.at != "":
 					L.append("at = %s" % repr_str(s.at))
+				if s.load_key != "":
+					L.append("load = %s" % repr_str(s.load_key))
+				if not s.produces_loads.is_empty():
+					L.append("produces_loads = %s" % repr_list(s.produces_loads))
+				if not s.consumes_loads.is_empty():
+					L.append("consumes_loads = %s" % repr_list(s.consumes_loads))
 				if s.release_bound:
 					L.append("release_bound = true")
 				if s.release_slot:
 					L.append("release_slot = true")
+				if not s.release_slots.is_empty():
+					L.append("release_slots = %s" % repr_list(s.release_slots))
 				if s.wait_until != "":
 					L.append("wait_until = %s" % repr_str(s.wait_until))
 				if s.wait_free != "":
 					L.append("wait_free = %s" % repr_str(s.wait_free))
+				if s.produces:
+					L.append("produces = true")
 				L.append("")
 	return L
 
@@ -576,6 +626,22 @@ static func validate_route(routes: Array) -> PackedStringArray:
 			errs.append("步骤 %s：release_at 应为 end|start" % st.name)
 		if st.wait_until not in ["", "install"]:
 			errs.append("步骤 %s：wait_until 应为 ''|'install'" % st.name)
+		if not st.is_parallel() and not st.hand_off.is_empty():
+			errs.append("步骤 %s：hand_off 只能写在 parallel 步上" % st.name)
+		if not st.is_parallel() and not st.hand_off_bound.is_empty():
+			errs.append("步骤 %s：hand_off_bound 只能写在 parallel 步上" % st.name)
+		if st.is_parallel() and (st.load_key != "" or not st.produces_loads.is_empty()
+				or not st.consumes_loads.is_empty()):
+			errs.append("步骤 %s：parallel 步不允许 load/produces_loads/consumes_loads"
+				% st.name)
+		if st.wait_free != "" and (st.load_key != "" or not st.produces_loads.is_empty()
+				or not st.consumes_loads.is_empty()):
+			errs.append("步骤 %s：wait_free 步不允许 load/produces_loads/consumes_loads"
+				% st.name)
+		if st.is_move() and (not st.produces_loads.is_empty()
+				or not st.consumes_loads.is_empty()):
+			errs.append("步骤 %s：move 步不允许 produces_loads/consumes_loads"
+				% st.name)
 		if st.is_parallel():
 			if st.process_time is float and float(st.process_time) != 0.0:
 				errs.append("步骤 %s：parallel 步 process_time 必须为 0" % st.name)
@@ -598,6 +664,22 @@ static func validate_route(routes: Array) -> PackedStringArray:
 			for p in st.parallel:
 				if p.is_empty():
 					errs.append("步骤 %s：parallel 元素不能为空串" % st.name)
+			var seen_ho := {}
+			for k in st.hand_off:
+				if k.is_empty():
+					errs.append("步骤 %s：hand_off 元素不能为空串" % st.name)
+				elif seen_ho.has(k):
+					errs.append("步骤 %s：hand_off 有重复资源 %s" % [st.name, k])
+				else:
+					seen_ho[k] = true
+			var seen_hob := {}
+			for k in st.hand_off_bound:
+				if k.is_empty():
+					errs.append("步骤 %s：hand_off_bound 元素不能为空串" % st.name)
+				elif seen_hob.has(k):
+					errs.append("步骤 %s：hand_off_bound 有重复 %s" % [st.name, k])
+				else:
+					seen_hob[k] = true
 		elif st.wait_free != "":
 			if not _is_zero_pt(st):
 				errs.append("步骤 %s：wait_free 步不允许带时长" % st.name)
@@ -681,12 +763,15 @@ static func _check_names(st: RouteStep, label: String, arr: Array[String], errs:
 			seen[k] = true
 
 
-## release_bound / release_slot 只用于普通步（后端：不能与 move / parallel 同时出现）
+## release_bound / release_slot / release_slots 只用于普通步
+## （后端：不能与 move / parallel 同时出现）
 static func _check_not_bound_flags(st: RouteStep, kind: String, errs: PackedStringArray) -> void:
 	if st.release_bound:
 		errs.append("步骤 %s：%s 步不允许 release_bound" % [st.name, kind])
 	if st.release_slot:
 		errs.append("步骤 %s：%s 步不允许 release_slot" % [st.name, kind])
+	if not st.release_slots.is_empty():
+		errs.append("步骤 %s：%s 步不允许 release_slots" % [st.name, kind])
 
 
 static func _is_zero_pt(st: RouteStep) -> bool:

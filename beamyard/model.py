@@ -218,6 +218,8 @@ class SimulationEngine:
         # （`_attach` 上车，或 `at` 改到另一个节点）。
         self._place_owner: dict[str, str] = {}
         self._place_waiters: dict[str, list] = {}
+        # 末端 ahead 台座催进缓冲的去重集合（测试会直接调 claim，不经过 run_replication）
+        self._tail_advancing: set[str] = set()
         # 台座停车区：{台座: 停车区资源键}；空 = 旧模型（不建模停车）
         self._pallet_parking: dict[str, str] = {}
         # 线上循环模型（pallet_return_mode = "line_buffer"）的静态计划。
@@ -289,16 +291,30 @@ class SimulationEngine:
 
         for typ, route in self.cfg.routes.items():
             for step in route:
-                for k in (step.acquire + step.hold + step.release):
+                for k in (step.acquire + step.hold + step.release + step.hand_off):
                     if k not in caps:
                         raise ModelConfigError(
                             f"route[{typ}].{step.name} 引用了未注册资源 {k!r}，"
                             f"可用：{sorted(caps)}"
                         )
-                if any(caps[k] < 1 for k in step.acquire + step.hold if k in caps):
-                    bad = [k for k in step.acquire + step.hold if k in caps and caps[k] < 1]
+                # hand_off_bound 允许池名（池不在 scenario 资源表里，但在全量注册表里）。
+                for k in step.hand_off_bound:
+                    if k not in self._caps:
+                        raise ModelConfigError(
+                            f"route[{typ}].{step.name}: hand_off_bound 引用了未注册资源 "
+                            f"{k!r}，可用：{sorted(self._caps)}")
+                if any(caps[k] < 1 for k in step.acquire + step.hold + step.hand_off
+                       if k in caps):
+                    bad = [k for k in step.acquire + step.hold + step.hand_off
+                           if k in caps and caps[k] < 1]
                     raise ModelConfigError(
                         f"route[{typ}].{step.name} 所需资源容量为 0：{bad}")
+                if any(self._caps[k] < 1 for k in step.hand_off_bound
+                       if k in self._caps):
+                    bad = [k for k in step.hand_off_bound
+                           if k in self._caps and self._caps[k] < 1]
+                    raise ModelConfigError(
+                        f"route[{typ}].{step.name} hand_off_bound 容量为 0：{bad}")
             self._check_route_acyclic(typ, route)
 
         # 并行子路线递归校验：不允许嵌套 parallel / wait_until；资源已注册且 cap≥1
@@ -320,7 +336,7 @@ class SimulationEngine:
                             raise ModelConfigError(
                                 f"parallel[{typ}.{sub_name}].{step.name} 所需资源容量为 0：{k}")
                 self._check_route_acyclic(typ, sub_route,
-                                          require_empty_at_end=True,
+                                          require_empty_at_end=False,
                                           scope=f"parallel[{typ}.{sub_name}]")
 
     def _iter_steps(self):
@@ -710,6 +726,28 @@ class SimulationEngine:
             return None
         return self._mover_pos[load.carrier] if load.carrier else load.node
 
+    def _load_id(self, beam: str, key: str) -> str:
+        """产出物 key → 运行时 load id。空 key = 主梁（id 就是梁号）。"""
+        k = (key or "").strip()
+        return beam if k == "" else f"{beam}:{k}"
+
+    def _bound_allowed(self, key: str, allowed: set[str]) -> bool:
+        """绑定实体是否允许交回：声明了池/工位名，或其成员属于已声明的池。"""
+        if key in allowed:
+            return True
+        for pname, members in self.cfg.mover_pools.items():
+            if key in members and pname in allowed:
+                return True
+        return False
+
+    def _required_bound(self, want: set[str]) -> list[str]:
+        """hand_off_bound 里**必须实际交回**的键。
+
+        池名只是"允许该池成员交回"的声明，不要求池槽句柄本身存在：
+        line_buffer 领台座走 `_claim_line_buffer_pallet`，根本不占池槽。
+        """
+        return [k for k in want if k not in self.cfg.mover_pools]
+
     def _load_pickup(self, mv_name: str, load_id: str) -> Optional[str]:
         """取件点 = 荷载此刻的位置，过一道**轨道闸门**。
 
@@ -928,13 +966,14 @@ class SimulationEngine:
         *,
         require_empty_at_end: bool = False,
         scope: Optional[str] = None,
-    ) -> None:
+    ) -> set[str]:
         """静态检查：任何一次新请求的锁序下标必须大于当前所有已持下标。
 
         与运行时语义一致：release_at="start" 在本步获取前释放；
         release_at="end" 的资源在本步（含其 acquire 阶段）仍被持有，步末才释放。
         并行步：进入时不得有继承持有，引用的子路线名必须已定义，不得命名 move；
-        子路线结束时须已释放全部资源（require_empty_at_end）。
+        子路线 hold 到结束的资源必须全部列在 `hand_off` 里 —— join 后由主路线
+        继续持有，主路线再用 release 归还。返回主路线结束时仍持有的资源集合。
         """
         label = scope or f"route[{typ}]"
         held: set[str] = set()
@@ -954,6 +993,28 @@ class SimulationEngine:
                         f"已定义 {sorted(self.cfg.parallel.get(typ, {}))}")
                 if step.name == "move":
                     raise ModelConfigError(f"{label}.{step.name}: 并行步不能命名为 move")
+                hand_off = set(step.hand_off)
+                union: set[str] = set()
+                for name in step.parallel:
+                    sub = self.cfg.parallel[typ][name]
+                    sub_held = self._check_route_acyclic(
+                        typ, sub, require_empty_at_end=False,
+                        scope=f"parallel[{typ}.{name}]")
+                    for k in sub_held:
+                        if k in union:
+                            raise ModelConfigError(
+                                f"{label}.{step.name}: 两个分支都交回资源 {k}；"
+                                f"同一资源不能被两个分支同时 hold")
+                        union.add(k)
+                if union != hand_off:
+                    raise ModelConfigError(
+                        f"{label}.{step.name}: 分支结束时交回 {sorted(union)}，"
+                        f"但 hand_off={sorted(hand_off)}；两边必须一致")
+                for k in hand_off:
+                    if k not in self._idx:
+                        raise ModelConfigError(
+                            f"{label}.{step.name}: hand_off 引用了未注册资源 {k!r}")
+                held |= hand_off
                 continue
             if step.move:
                 continue
@@ -975,6 +1036,7 @@ class SimulationEngine:
         if require_empty_at_end and held:
             raise ModelConfigError(
                 f"{label} 结束时应已释放全部资源，仍有 {sorted(held)}")
+        return held
 
     # ------------------------------------------------------------------
     # 复现执行
@@ -1062,6 +1124,7 @@ class SimulationEngine:
         self._place_waiters = {}
         # 停车区：每复现重建。没有 `_pallet_parking` = 旧模型，下面全是空表。
         self._pallet_state: dict[str, str] = {}
+        self._tail_advancing: set[str] = set()
         self._pallet_claim_ev: dict[str, object] = {}
         self._pallet_return_ev: dict[str, object] = {}
         self._pallet_changed = env.event()
@@ -1249,6 +1312,8 @@ class SimulationEngine:
     # ------------------------------------------------------------------
     def _init_line_buffer(self, env, collector: StatsCollector) -> None:
         self._pallet_at_start = dict(self._start_pallet_plan)
+        # 正在被"等台座的梁"催去返回缓冲的末端 ahead 台座（防重复启动）。
+        self._tail_advancing: set[str] = set()
         self._slot_reserved = {}
         for p, st in self._pallet_initial_state.items():
             self._pallet_state[p] = st
@@ -1716,6 +1781,41 @@ class SimulationEngine:
                 return str(p)
         return ""
 
+    def _tail_ahead_for(self, lid: str) -> str:
+        """本线末端（最后一个槽位）的空 ahead 台座。
+
+        末端台座已经无路可走；有梁在等台座时，应该让它进返回缓冲，
+        而不是等后面有人来推 —— 否则会出现"梁缺台座、台座却空着等"。
+        """
+        slots = self._line_slots.get(lid, [])
+        if not slots:
+            return ""
+        last = len(slots) - 1
+        for p, st in self._pallet_state.items():
+            ps = str(p)
+            if st != "ahead" or ps in self._tail_advancing:
+                continue
+            if ps not in self.cfg.movers:
+                continue
+            if not self._buffered_pallet_ok(lid, ps):
+                continue
+            idx = self._slot_index(lid, self._mover_pos.get(ps, ""))
+            if idx != last:
+                continue
+            # 末端槽位已被别的移动预留时不抢；等下一次 _pallet_changed 再看。
+            if self._slot_reserved.get((lid, idx), "") not in ("", ps):
+                continue
+            return ps
+        return ""
+
+    def _advance_tail_pallet(self, env, lid: str, p: str,
+                             collector: Optional[StatsCollector] = None):
+        """把末端 ahead 台座送进返回缓冲（0h 前进）；失败/被领走都收尾。"""
+        try:
+            yield from self._advance_empty(env, p, collector)
+        finally:
+            self._tail_advancing.discard(p)
+
     def _claim_line_buffer_pallet(self, env, lid: str, target: str = "",
                                   collector: Optional[StatsCollector] = None):
         """新梁领台座：本线起始位 → 同工区返回缓冲 FIFO → 等。
@@ -1777,6 +1877,12 @@ class SimulationEngine:
                     # 先不落位；等 form 资源拿到后由 0h 腿落位。
                     self._notify_pallet(env)
                     return end_p2
+            # 末端还有空 ahead 台座：有梁在等，就把它送进返回缓冲，
+            # 走"末端 → 返回线 → 线头"，而不是等后面有人推它。
+            p_tail = self._tail_ahead_for(lid)
+            if p_tail != "":
+                self._tail_advancing.add(p_tail)
+                env.process(self._advance_tail_pallet(env, lid, p_tail, collector))
             yield self._pallet_changed
 
     def _notify_pallet(self, env) -> None:
@@ -1871,6 +1977,9 @@ class SimulationEngine:
         bound: dict[str, object] = {}
         produce_time: Optional[float] = None
         t_end = 0.0
+        # 产成口径：有显式 `produces` 的路线按字段走；老配置没有该字段时
+        # 继续用步名 "move" 兜底（M02）。不能在两种口径之间逐帧混用。
+        has_produces = any(st.produces for st in route)
 
         for step in route:
             if step.parallel:
@@ -1882,7 +1991,7 @@ class SimulationEngine:
             else:
                 _t_start, t_end = yield from self._exec_step(
                     env, item, step, resources, collector, held, bound)
-            if step.name == "move":
+            if step.produces or (not has_produces and step.name == "move"):
                 produce_time = t_end
 
         # 兜底：路线走完仍握着的运行时绑定（配置漏了 release_* 步骤）在这里还掉，
@@ -1920,7 +2029,16 @@ class SimulationEngine:
         # 0.5) release_bound：释放本梁运行时绑定的实体（bind 的台座 / occupy 的存梁位）。
         # 必须发生在任何 acquire 之前 —— 这些键在锁序里靠后，留着会挡住后面的获取
         # （例如 place_storage 要 acquire storage，而台座的锁序更高）。
-        # 按类型释放：release_bound 只管移动体（含池槽），release_slot 只管目标位资源
+        # 按类型释放：release_bound 只管移动体（含池槽），release_slot 只管目标位资源；
+        # release_slots 只放名单里的那几个 —— 台座从 form4 开到 cure4 后只该放 form4，
+        # 不能把刚占上的 cure4 一起放掉（否则 003 还在 form4 等 cure 时，004 就压上来了）。
+        if step.release_slots:
+            for k in step.release_slots:
+                req = bound.pop(k, None)
+                if req is None:
+                    continue
+                resources[k].release(req)
+                collector.on_release(k, beam, env.now)
         if step.release_bound or step.release_slot:
             for k in sorted(bound):
                 is_moverish = k in self.cfg.movers or k in self.cfg.mover_pools
@@ -1954,6 +2072,18 @@ class SimulationEngine:
             collector.on_acquire(k, beam, env.now)
             held[k] = req
 
+        # 2.4) 多产出物：本步产出新的 Load（如绑扎产出顶板骨架）。
+        #      必须在 `at` 之前创建，`at` 才能把**这个产出物**放到工位上；
+        #      主梁 load（id=梁号）从 t=0 就存在，不在 produces_loads 里。
+        for key in step.produces_loads:
+            lid = self._load_id(beam, key)
+            if lid in self._loads:
+                raise ModelConfigError(
+                    f"[{beam}] {step.name}: 产出物 {key!r} 已经存在"
+                    f"（load={lid}），不能重复创建")
+            self._loads[lid] = Load(id=lid, kind=key, since=env.now)
+            collector.on_load_created(lid, key, env.now)
+
         # 2.5) at：**拿到资源之后**才把荷载放到声明的那个节点上（`Load` 的第三处写入口）。
         #      `at` 陈述的是"真的开工了，骨架在胎架上" —— 排队等胎架的梁还没开工：
         #      胎架容量 1、别人正占着，它的骨架不可能正在那张胎架上。
@@ -1963,12 +2093,17 @@ class SimulationEngine:
         #      时刻取 `env.now`（真拿到资源那一刻），不是 `t_start`（含排队的请求时刻），
         #      否则事件流会把"等了 135h 才轮到我"写成"我从 t=0 就在胎架上"。
         if step.at:
-            ld = self._loads.get(beam)
+            at_lid = self._load_id(beam, step.load)
+            ld = self._loads.get(at_lid)
+            if ld is None:
+                raise ModelConfigError(
+                    f"[{beam}] {step.name}: at 指向的产出物 {step.load!r} 不存在"
+                    f"（load={at_lid}）—— 先在本步或上游 produces_loads 里创建")
             # 已经在载体上时，`_mark_load_at` 只核对载体位置，不占位置账；
             # 没上车才需要等目标位置空出来。
-            if ld is None or ld.carrier is None:
-                yield from self._place_acquire(env, beam, step.at)
-            self._mark_load_at(beam, step.at, env.now, collector)
+            if ld.carrier is None:
+                yield from self._place_acquire(env, at_lid, step.at)
+            self._mark_load_at(at_lid, step.at, env.now, collector)
 
         # 3) 工序节拍（wait_until="install"：等待到该梁架梁时刻，install_h 缺省视为 0）
         if step.wait_until == "install":
@@ -1995,6 +2130,23 @@ class SimulationEngine:
                 resources[k].release(req)
                 collector.on_release(k, beam, t_end)
 
+        # 4.5) 多产出物：本步结束时移除被消耗的产出物（如入模后骨架并入梁体）。
+        for key in step.consumes_loads:
+            lid = self._load_id(beam, key)
+            ld = self._loads.get(lid)
+            if ld is None:
+                raise ModelConfigError(
+                    f"[{beam}] {step.name}: 要消耗的产出物 {key!r} 不存在"
+                    f"（load={lid}）")
+            if ld.carrier is not None:
+                raise ModelConfigError(
+                    f"[{beam}] {step.name}: 产出物 {key!r} 还在 {ld.carrier} 上，"
+                    f"不能在本步消耗；先卸下再装配")
+            if ld.node is not None:
+                self._place_release(lid, ld.node)
+            del self._loads[lid]
+            collector.on_load_consumed(lid, ld.kind, t_end)
+
         collector.on_step(beam, step.name, t_start, t_end)
         return t_start, t_end
 
@@ -2002,7 +2154,11 @@ class SimulationEngine:
     # 并行子工序（fork/join）
     # ------------------------------------------------------------------
     def _run_sub_route(self, env, item, route, sub_name, resources, collector):
-        """执行一条并行子路线：独立 held（空开始，结束必须为空）。"""
+        """执行一条并行子路线：独立 held（空开始）。
+
+        结束时仍持有的资源**交回主路线**（join 后主路线继续持有，直到 release）；
+        绑定的移动体暂不支持交回（主路线的 bound 账本不知道它）。
+        """
         held: dict[str, object] = {}
         bound: dict[str, object] = {}
         for step in route:
@@ -2010,14 +2166,16 @@ class SimulationEngine:
                 yield from self._exec_move(env, item, step, resources, collector, held, bound)
             else:
                 yield from self._exec_step(env, item, step, resources, collector, held, bound)
-        if held or bound:  # 静态校验已保证；运行期兜底
-            raise ModelConfigError(
-                f"[{item.beam_id}] 并行子工序 {sub_name} 结束仍持有资源 "
-                f"{sorted(set(held) | set(bound))}")
-        return env.now
+        # 绑定实体可以交回主路线（C2 的台座/模板位交接）；是否允许由
+        # `_run_parallel` 按 hand_off_bound 判断，这里只把账带回去。
+        return env.now, held, bound
 
     def _run_parallel(self, env, item, step, resources, collector, held, bound):
-        """fork/join：同时启动各子路线进程，全部完成后合拢返回 (t_fork, t_join)。"""
+        """fork/join：同时启动各子路线进程，全部完成后合拢返回 (t_fork, t_join)。
+
+        子路线结束交回的 held 资源并入主路线；`step.hand_off` 必须与
+        各分支实际交回的集合完全一致（静态校验同口径）。
+        """
         beam = item.beam_id
         if held or bound:  # 静态校验已保证主路线到此为空；运行期兜底
             raise ModelConfigError(
@@ -2032,6 +2190,42 @@ class SimulationEngine:
         # join：任一子进程失败 → simpy 4.1.2 AllOf 自动上抛该异常
         yield simpy.events.AllOf(env, procs)
         t_join = env.now
+        got: dict[str, object] = {}
+        got_bound: dict[str, object] = {}
+        for proc in procs:
+            _t_sub, sub_held, sub_bound = proc.value
+            for k, req in sub_held.items():
+                if k in got:
+                    raise ModelConfigError(
+                        f"[{beam}] {step.name}: 两个分支都交回资源 {k}；"
+                        f"同一资源不能被两个分支同时 hold")
+                got[k] = req
+            for k, req in sub_bound.items():
+                if k in got_bound:
+                    raise ModelConfigError(
+                        f"[{beam}] {step.name}: 两个分支都交回绑定实体 {k}")
+                if not self._bound_allowed(k, set(step.hand_off_bound)):
+                    raise ModelConfigError(
+                        f"[{beam}] {step.name}: 分支交回绑定实体 {k}，"
+                        f"但 hand_off_bound={sorted(step.hand_off_bound)} 没声明它"
+                        f"（成员名可借其池名声明）")
+                got_bound[k] = req
+        want = set(step.hand_off)
+        if set(got) != want:
+            raise ModelConfigError(
+                f"[{beam}] {step.name}: 分支交回 {sorted(got)}，"
+                f"但 hand_off={sorted(want)}；两边必须一致")
+        want_bound = set(step.hand_off_bound)
+        # 池名是"允许该池成员交回"的声明，不一定是 bound 里的句柄：
+        # line_buffer 领台座走 `_claim_line_buffer_pallet`，根本不占池槽。
+        missing_bound = [k for k in self._required_bound(want_bound)
+                         if k not in got_bound]
+        if missing_bound:
+            raise ModelConfigError(
+                f"[{beam}] {step.name}: hand_off_bound={sorted(want_bound)}，"
+                f"缺少 {missing_bound}（实际交回 {sorted(got_bound)}）")
+        held.update(got)
+        bound.update(got_bound)
         # 并行步自身不产生占用、不记 StepRecord（子条形即该阶段的可视表达）
         return t_fork, t_join
 
@@ -2200,6 +2394,11 @@ class SimulationEngine:
         段/移动体资源键见 full_capacity_registry；段键 = 轨道名:A-B。
         """
         beam = item.beam_id
+        load_id = self._load_id(beam, step.load)
+        if step.load and load_id not in self._loads:
+            raise ModelConfigError(
+                f"[{beam}] {step.name}: move.load 指向的产出物 {step.load!r} 不存在"
+                f"（load={load_id}）—— 先在上游 produces_loads 里创建")
         pool_name = step.move["mover"]
         want_bind = bool(step.move.get("bind"))
         want_occupy = bool(step.move.get("occupy"))
@@ -2276,8 +2475,13 @@ class SimulationEngine:
                 and bool(step.move.get("empty_by_gantry"))):
             lid, target = self._line_and_node_for_to(to_spec)
             if lid != "":
+                # 回放要能看见"在等台座"：line_buffer 领台座不走池 _req，
+                # 不在这里补 wait 事件，画面上就是梁绑扎完了却一动不动。
+                wait_res = pool_name if pool_name != "" else "line_buffer:" + lid
+                collector.on_wait_start(wait_res, beam, step.name, env.now)
                 mv_name = yield from self._claim_line_buffer_pallet(
                     env, lid, target, collector)
+                collector.on_wait_served(wait_res, beam, env.now)
             else:
                 raise ModelConfigError(
                     f"[{beam}] {step.name}: 找不到目标产线（to={to_spec!r}）")
@@ -2402,7 +2606,7 @@ class SimulationEngine:
             # 卸梁那步荷载在台车上（carrier=p1）；装车那步荷载在存梁位上（node=sto1）
             # —— 同一个开关、同一套解析，不必为每种"从 A 吊到 B"各写一条规则。
             # 与"载体是台车还是别的"无关 —— 荷载记着自己在哪，这里只查表。
-            pickup = self._load_pickup(mv_name, beam) or origin
+            pickup = self._load_pickup(mv_name, load_id) or origin
         elif "from" in step.move:
             pickup = self._pickup_node(mv_name, step.move["from"])
         else:
@@ -2415,11 +2619,11 @@ class SimulationEngine:
         legs: list[Leg] = []
         if has_deadhead:
             legs.append(Leg(to=pickup, kind=LEG_DEADHEAD))
-            legs.append(Leg(to=to, kind=LEG_LADEN, load=beam))
+            legs.append(Leg(to=to, kind=LEG_LADEN, load=load_id))
         elif want_bind:
             legs.append(Leg(to=to, kind=LEG_DEADHEAD))
         else:
-            legs.append(Leg(to=to, kind=LEG_LADEN, load=beam))
+            legs.append(Leg(to=to, kind=LEG_LADEN, load=load_id))
 
         # ③ 逐腿逐边：req 段 → timeout(边长/速度) → release
         mv = self.cfg.movers[mv_name]
@@ -2513,7 +2717,7 @@ class SimulationEngine:
         # 但骨架在 `jigs`，这趟并没有接上它。少了这个条件，荷载会被挂到一台
         # **停在别处**的车上，之后 `load_place` 就跟着那台车漂走了 —— 龙门吊再想
         # 从胎架取件，取到的会是台车停的那个模板位（"吊运"变成原地不动）。
-        ld = self._loads.get(beam)
+        ld = self._loads.get(load_id)
         if ld is not None and to != "":
             if ld.carrier == mv_name:
                 if not keep_mover:

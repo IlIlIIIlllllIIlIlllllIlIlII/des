@@ -99,6 +99,16 @@ beamyard/
 | `hold` | 本步新获取且需**跨步保留**的资源（必须 ⊆ acquire）。未 release 的旧持有自动延续 |
 | `release` | 本步要释放的已在手资源 |
 | `release_at` | 释放时机：`"end"`（默认）本步作业完成后释放（如拆模完成台座才空出）；`"start"` 本步开始前先释放再获取（如装车一开始存梁位就腾出，同时避免与龙门吊的循环等待） |
+| `at` | 本步开工（资源到手）后把荷载放到这个轨道节点（如 `jigs3`）；位置持续到下次搬运。资源释放 ≠ 位置释放 |
+| `produces` | 产成口径：标在**入存梁/交付**那一步，KPI 用它算完工，不再靠步名 `move`。老配置没有该字段时仍按 `name == "move"` 兜底 |
+| `hand_off` | **只用于 parallel 步**：分支结束时交给主路线继续持有的资源（分支里 `hold` 的胎架等）。join 后主路线用 `release` 归还；必须与各分支实际交回的集合一致 |
+| `hand_off_bound` | **只用于 parallel 步**：分支结束时交给主路线继续持有的**绑定实体**（`bind` 的台座/池槽、`occupy` 的模板位）。列池名/工位名即可；运行时成员名借池名放行 |
+| `release_bound` | 普通步：释放 `move.bind` 绑定的移动体（台座），台座卸完梁才回停车区 |
+| `release_slot` | 普通步：释放 `move.occupy` 占住的**全部**目标位资源（存梁位等） |
+| `release_slots` | 普通步：只释放名单里的目标位。台座 `form4→cure4` 后只放 `form4`，不能把刚占上的 `cure4` 一起放掉；与 `release_slot` 二选一 |
+| `load` | 本步 `at`/`move` 作用的产出物 key；空 = 主梁。多产出物时由流程编译器写 `流id/art_key` |
+| `produces_loads` | 本步开始时创建这些产出物 Load（如绑扎产出顶板骨架）；主梁 Load 从 t=0 存在，不在其中 |
+| `consumes_loads` | 本步结束时移除这些产出物 Load（如入模/装配后骨架并入梁体） |
 
 **增删工序、调整先后顺序（如"先拆模再养护"）只改这张表，`model.py`/`monitor.py` 一行不用动。**
 例如把默认"养护占台座 → 拆模释放"改成"先拆模 → 养护为纯延时"：
@@ -454,7 +464,27 @@ python -m beamyard.main run --config config/demo_ring/base.toml -r 1 \
 
 事件类型：`beam_step_start/end`（梁进出工序，含 `move@空驶` 空驶腿）、`occ_acquire/release`
 （资源被占用/释放，含轨道段 `ring:A-B`）、`wait_queued/served`（排队）、`beam_produced/shipped`
-（产成/装车）。
+（产成/装车）、`load_created/placed/attached/detached/consumed`（多产出物的创建/落位/上车/下车/并入）。
+trace 版本 **v7**；v7 之前的 trace 缺 `load_created/load_consumed` 与 `meta.artifacts`，回放会拒绝，
+需要重新导出。
+
+### trace 自检
+
+回放叠位（同一工位上同时出现两片梁）可以在导出后直接查：
+
+```bash
+python -m beamyard.main check-trace results/demo_ring/trace.json --max 20
+```
+
+规则：
+
+1. **资源超容**：同一资源并发占用数 > `meta.resources[key].cap`；
+2. **工位叠梁**：同一轨道节点上同时有两片**不同梁**的荷载（整梁或子骨架都算）；
+3. **载体叠梁**：同一台台座/龙门吊同时挂着两片不同梁。
+
+例外：存梁位等容量 > 1 的节点按 `cap` 放行（例如存梁位配 2 = 能放两层）；
+0 时长占用/落位忽略；`beam_shipped` 之后该梁不再占节点。发现违规时命令退出码为 1，
+可直接进 CI。节点容量取 `meta.resources[node].cap`，没有同名资源时按 1。
 
 **给游戏引擎的建议**：用 `meta` 建场景（资源按 `cap` 布摊、龙门吊按 `tracks/movers` 摆位），
 沿时间轴回放 `events`——`occ_acquire/release` 驱动资源/龙门吊轨道段占用，`beam_step` 驱动

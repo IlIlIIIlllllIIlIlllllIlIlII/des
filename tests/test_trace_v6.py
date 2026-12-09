@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_trace_v6_meta(small_multiline_run) -> None:
     cfg, out = small_multiline_run
     meta = build_trace(cfg, out)["meta"]
-    assert meta["version"] == 6
+    assert meta["version"] == 7
 
     b = meta["beams"][0]
     assert b["line"] in ("L01", "L02")
@@ -34,7 +34,7 @@ def test_export_trace_v6(tmp_path, small_multiline_run) -> None:
     p = tmp_path / "trace.json"
     export_trace(cfg, out, str(p))
     d = json.loads(p.read_text(encoding="utf-8"))
-    assert d["meta"]["version"] == 6
+    assert d["meta"]["version"] == 7
     assert d["meta"]["lines"]["L02"]["zone"] == "Z1"
     assert d["meta"]["resource_meta"]["jig_L01"]["line"] == "L01"
 
@@ -57,4 +57,4 @@ def test_trace_resource_meta_marks_crew_global(small_multiline_run) -> None:
 def test_trace_doc_gate_is_v6() -> None:
     text = (ROOT / "godot" / "scripts" / "trace" / "trace_doc.gd").read_text(
         encoding="utf-8")
-    assert "const MIN_VERSION := 6" in text
+    assert "const MIN_VERSION := 7" in text

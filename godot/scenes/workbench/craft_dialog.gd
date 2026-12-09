@@ -666,7 +666,9 @@ func _flow_panel(t: BeamTypeDef) -> Control:
 
 
 func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
-		num_text: String) -> HBoxContainer:
+		num_text: String) -> Control:
+	var outer := VBoxContainer.new()
+	outer.add_theme_constant_override("separation", 2)
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 6)
 	var no := Label.new()
@@ -744,7 +746,224 @@ func _flow_step_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep, idx: int,
 	rm.custom_minimum_size = Vector2(26, 0)
 	rm.pressed.connect(_delete_step.bind(flow, idx))
 	row.add_child(rm)
-	return row
+	outer.add_child(row)
+	outer.add_child(_io_row(t, flow, step))
+	return outer
+
+
+## 工序的第二行：输入 / 产出 / 位置。默认名由工序名生成，chip 可就地改。
+func _io_row(t: BeamTypeDef, flow: CraftFlow, step: CraftStep) -> HBoxContainer:
+	var box := HBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	var pad := Control.new()
+	pad.custom_minimum_size = Vector2(34, 0)
+	box.add_child(pad)
+
+	var in_lbl := Label.new()
+	in_lbl.text = "输入"
+	in_lbl.custom_minimum_size = Vector2(34, 0)
+	in_lbl.add_theme_font_size_override("font_size", FONT_SMALL)
+	in_lbl.add_theme_color_override("font_color", UiStyle.MUTED)
+	box.add_child(in_lbl)
+	var ins := HBoxContainer.new()
+	ins.add_theme_constant_override("separation", 2)
+	_artifact_editor(ins, flow, step, step.inputs, "input")
+	box.add_child(ins)
+
+	var arrow := Label.new()
+	arrow.text = "→"
+	arrow.add_theme_font_size_override("font_size", FONT_SMALL)
+	arrow.add_theme_color_override("font_color", UiStyle.MUTED)
+	box.add_child(arrow)
+
+	var out_lbl := Label.new()
+	out_lbl.text = "产出"
+	out_lbl.custom_minimum_size = Vector2(34, 0)
+	out_lbl.add_theme_font_size_override("font_size", FONT_SMALL)
+	out_lbl.add_theme_color_override("font_color", UiStyle.MUTED)
+	box.add_child(out_lbl)
+	var outs := HBoxContainer.new()
+	outs.add_theme_constant_override("separation", 2)
+	_artifact_editor(outs, flow, step, step.outputs, "product")
+	box.add_child(outs)
+	if step.outputs.is_empty():
+		# 空产出 = pass-through：拆模/养护/张拉/压浆这类同一件梁体只改状态，
+		# 不要新建“养护后梁体”这种类型；留空即可。
+		var same := Label.new()
+		same.text = "同输入"
+		same.tooltip_text = "产出留空 = 本步不改变输入物；拆模/养护/张拉/压浆这类状态变化应留空"
+		same.add_theme_font_size_override("font_size", FONT_SMALL)
+		same.add_theme_color_override("font_color", UiStyle.MUTED)
+		box.add_child(same)
+
+	var place := CraftFlowCompiler._place_for_row(step, _line_ctxs.get(t.line, {}))
+	var pl := Label.new()
+	if place == "":
+		var cure_pool := false
+		for d0 in step.devices:
+			if str(d0) == "curing_shed":
+				cure_pool = true
+				break
+		if cure_pool:
+			pl.text = "位置：养护棚（运行时选）"
+		elif not step.inputs.is_empty():
+			pl.text = "位置：沿用输入"
+		else:
+			pl.text = "位置：—"
+	else:
+		var auto := step.place.strip_edges() == ""
+		pl.text = "位置：%s%s" % [_resource_label(place), "（自动）" if auto else ""]
+	pl.add_theme_font_size_override("font_size", FONT_SMALL)
+	pl.add_theme_color_override("font_color", UiStyle.MUTED)
+	pl.tooltip_text = "产出物默认落在本步第一个工位型资源对应的站点"
+	box.add_child(pl)
+	var edit := Button.new()
+	edit.text = "改"
+	edit.tooltip_text = "覆盖产出物的位置（默认按本步工位自动推导）"
+	edit.add_theme_font_size_override("font_size", FONT_SMALL)
+	edit.pressed.connect(func() -> void: _choose_place(t, step, edit))
+	box.add_child(edit)
+	return box
+
+
+func _choose_place(t: BeamTypeDef, step: CraftStep, anchor: Button) -> void:
+	var ctx: Dictionary = _line_ctxs.get(t.line, {})
+	var ids: Array[String] = []
+	var pm := PopupMenu.new()
+	pm.add_item("自动（按本步工位）", 0)
+	var n := 1
+	for group in ["forms", "cures", "tensions", "storage", "truck",
+			"jigs_top", "jigs_bottom", "jigs"]:
+		for v in (ctx.get(group, []) as Array):
+			var sid := str(v)
+			if sid == "" or ids.has(sid):
+				continue
+			ids.append(sid)
+			pm.add_item(_resource_label(sid), n)
+			n += 1
+	pm.id_pressed.connect(func(id: int) -> void:
+		step.place = "" if id == 0 else ids[id - 1]
+		_rebuild_flows()
+		pm.queue_free())
+	pm.popup_hide.connect(pm.queue_free)
+	add_child(pm)
+	pm.position = Vector2i(anchor.get_screen_position()) + Vector2i(0, int(anchor.size.y))
+	pm.popup()
+
+
+func _artifact_editor(box: HBoxContainer, flow: CraftFlow, step: CraftStep,
+		arr: Array[String], kind: String) -> void:
+	for key0 in arr:
+		var key := str(key0)
+		var label := flow.artifact_label(key)
+		var chip := Button.new()
+		chip.text = label + " ×"
+		chip.tooltip_text = "点掉移除（%s）" % label
+		chip.add_theme_font_size_override("font_size", FONT_SMALL)
+		chip.pressed.connect(func() -> void:
+			arr.erase(key)
+			_rebuild_flows())
+		box.add_child(chip)
+		var ren := Button.new()
+		ren.text = "✎"
+		ren.tooltip_text = "重命名“%s”：所有引用它的步骤同步改" % label
+		ren.add_theme_font_size_override("font_size", FONT_SMALL)
+		ren.pressed.connect(func() -> void: _rename_artifact_dialog(flow, key))
+		box.add_child(ren)
+	var add := Button.new()
+	add.text = "＋"
+	add.tooltip_text = "添加" + ("产出物" if kind == "product" else "输入物")
+	add.add_theme_font_size_override("font_size", FONT_SMALL)
+	add.pressed.connect(func() -> void: _choose_artifact(flow, step, arr, kind, add))
+	box.add_child(add)
+
+
+func _choose_artifact(flow: CraftFlow, step: CraftStep, arr: Array[String],
+		kind: String, anchor: Button) -> void:
+	var pm := PopupMenu.new()
+	var keys: Array[String] = []
+	for a0 in flow.artifacts:
+		var a := a0 as CraftArtifact
+		if kind == "product" and a.kind != CraftArtifact.KIND_PRODUCT:
+			continue
+		keys.append(a.key)
+		pm.add_item("%s（%s）" % [a.label, a.kind_label()], keys.size() - 1)
+	if not keys.is_empty():
+		pm.add_separator()
+	pm.add_item("＋ 新建" + ("产出物" if kind == "product" else "输入物"), keys.size())
+	pm.id_pressed.connect(func(id: int) -> void:
+		var key := ""
+		if id >= 0 and id < keys.size():
+			key = keys[id]
+		else:
+			var base := _default_output_label(step) if kind == "product" else "新材料"
+			var label := flow.unique_artifact_label(base)
+			var a2 := flow.add_artifact(label,
+				CraftArtifact.KIND_PRODUCT if kind == "product"
+				else CraftArtifact.KIND_MATERIAL)
+			if a2 != null:
+				key = a2.key
+		if key != "" and not arr.has(key):
+			arr.append(key)
+			_rebuild_flows()
+		pm.queue_free())
+	pm.popup_hide.connect(pm.queue_free)
+	add_child(pm)
+	pm.position = Vector2i(anchor.get_screen_position()) + Vector2i(0, int(anchor.size.y))
+	pm.popup()
+
+
+## 默认产出名：只是初始值，用户可改。不追求语义完美，够人看懂即可。
+func _default_output_label(step: CraftStep) -> String:
+	var nm := step.name.strip_edges()
+	if nm == "":
+		return "新产出物"
+	if nm.contains("绑扎"):
+		return nm.replace("绑扎", "骨架")
+	if nm.contains("浇筑"):
+		return "梁体"
+	if nm.contains("模板") and nm.contains("安装"):
+		return "整体钢筋骨架"
+	if nm.contains("张拉") or nm.contains("压浆"):
+		return nm + "后梁体"
+	return nm + "产物"
+
+
+func _rename_artifact_dialog(flow: CraftFlow, key: String) -> void:
+	var a := flow.artifact_by_key(key)
+	if a == null:
+		return
+	var pop := PopupPanel.new()
+	var vb := VBoxContainer.new()
+	vb.add_theme_constant_override("separation", 6)
+	var info := Label.new()
+	info.text = "重命名“%s”（影响 %d 个步骤的引用）" % [a.label, flow.artifact_refs(key)]
+	vb.add_child(info)
+	var le := LineEdit.new()
+	le.text = a.label
+	le.custom_minimum_size = Vector2(280, 0)
+	vb.add_child(le)
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 6)
+	var ok := Button.new()
+	ok.text = "确定"
+	var cancel := Button.new()
+	cancel.text = "取消"
+	bar.add_child(ok)
+	bar.add_child(cancel)
+	vb.add_child(bar)
+	pop.add_child(vb)
+	add_child(pop)
+	ok.pressed.connect(func() -> void:
+		var err := flow.rename_artifact(key, le.text)
+		if err != "":
+			_flow_status.text = err
+			return
+		pop.hide()
+		_rebuild_flows())
+	cancel.pressed.connect(func() -> void: pop.hide())
+	pop.popup_hide.connect(pop.queue_free)
+	pop.popup_centered(Vector2i(360, 150))
 
 
 func _tag_editor(box: HBoxContainer, values: Array[String], options: Array,
@@ -958,9 +1177,16 @@ func _standard_flow(t: BeamTypeDef) -> CraftFlow:
 		var jig_keys: Array = ctx.get("jig_keys", [])
 		jig = str(jig_keys[0]) if not jig_keys.is_empty() else ""
 	var crew_keys: Dictionary = ctx.get("crew_keys", {})
-	_std_row(f, "rebar_bind", jig, str(ctx.get("crew_key", "")))
+	# 默认产出物表：材料 + 产品。用户可改名/新增；这里只是给一个能跑的起点。
+	var steel := f.add_artifact("钢筋", CraftArtifact.KIND_MATERIAL)
+	var concrete := f.add_artifact("混凝土", CraftArtifact.KIND_MATERIAL)
+	var cage := f.add_artifact("钢筋骨架", CraftArtifact.KIND_PRODUCT)
+	var beam := f.add_artifact("梁体", CraftArtifact.KIND_PRODUCT)
+	_std_row(f, "rebar_bind", jig, str(ctx.get("crew_key", "")),
+		[steel.key], [cage.key])
 	_std_row(f, "formwork", form, str(crew_keys.get("form", "")))
-	_std_row(f, "pour", [form, "concrete_placer"], str(crew_keys.get("pour", "")))
+	_std_row(f, "pour", [form, "concrete_placer"], str(crew_keys.get("pour", "")),
+		[cage.key, concrete.key], [beam.key])
 	_std_row(f, "wait_initial", form, "")
 	_std_row(f, "strip", form, str(crew_keys.get("form", "")))
 	_std_row(f, "cure", "curing_shed", "")
@@ -996,7 +1222,8 @@ func _normalize_cure_devices() -> void:
 			s.devices.assign(out)
 
 
-func _std_row(f: CraftFlow, key: String, devices: Variant, crew: String) -> void:
+func _std_row(f: CraftFlow, key: String, devices: Variant, crew: String,
+		inputs: Array = [], outputs: Array = []) -> void:
 	var s := CraftStep.new()
 	s.id = _new_step_id(f)
 	s.name = _step_label(key)
@@ -1009,6 +1236,12 @@ func _std_row(f: CraftFlow, key: String, devices: Variant, crew: String) -> void
 		s.devices.append(str(devices))
 	if crew != "":
 		s.crews.append(crew)
+	for k in inputs:
+		if str(k) != "":
+			s.inputs.append(str(k))
+	for k in outputs:
+		if str(k) != "":
+			s.outputs.append(str(k))
 	f.steps.append(s)
 
 
@@ -1390,6 +1623,7 @@ func _flow_live_users(flow_id: String) -> int:
 
 func _validate_flows() -> void:
 	var errs := PackedStringArray()
+	var hints := PackedStringArray()
 	var caps := {}
 	if _layout_snap != null:
 		caps = ConfigFallback.scenario_params(_layout_snap).build_resource_capacities()
@@ -1406,8 +1640,14 @@ func _validate_flows() -> void:
 			true, true, caps)
 		for e in (res["errors"] as PackedStringArray):
 			errs.append("%s：%s" % [_type_label(t.key), str(e)])
+		for w in (res["warnings"] as PackedStringArray):
+			hints.append("%s：%s" % [_type_label(t.key), str(w)])
 	if errs.is_empty():
-		_flow_status.text = "校验通过：已分配的流程可以生成配置"
+		if hints.is_empty():
+			_flow_status.text = "校验通过：已分配的流程可以生成配置"
+		else:
+			_flow_status.text = "校验通过 · %d 条提示：\n- %s" \
+				% [hints.size(), "\n- ".join(hints)]
 	else:
 		_flow_status.text = "校验失败（%d 条）：\n- %s" % [errs.size(), "\n- ".join(errs)]
 

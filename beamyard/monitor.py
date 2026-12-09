@@ -97,6 +97,7 @@ class LoadEvent:
     t: float
     load_id: str
     # "attach"（吊起/上车）| "detach"（放下/下车）| "placed"（停在某节点，如 `StepDef.at`）
+    # | "created"（产出物被创建）| "consumed"（产出物并入下一阶段）
     action: str
     carrier: Optional[str] = None   # attach 专用：上了谁（移动体名）
     node: Optional[str] = None      # attach = 取件点；detach = 落点；placed = 所在节点
@@ -246,6 +247,18 @@ class StatsCollector:
         self.load_events.append(
             LoadEvent(t=t, load_id=load_id, action="placed",
                       carrier=None, node=node, kind=kind))
+
+    def on_load_created(self, load_id: str, kind: str, t: float) -> None:
+        """产出物 Load 被创建（多产出物：骨架在绑扎步产出）。"""
+        self.load_events.append(
+            LoadEvent(t=t, load_id=load_id, action="created",
+                      carrier=None, node=None, kind=kind))
+
+    def on_load_consumed(self, load_id: str, kind: str, t: float) -> None:
+        """产出物 Load 被消耗（并入梁体/下一阶段）。"""
+        self.load_events.append(
+            LoadEvent(t=t, load_id=load_id, action="consumed",
+                      carrier=None, node=None, kind=kind))
 
     def on_mover_pos(self, mover: str, node: str, t: float,
                      track: str = "", reason: str = "",

@@ -6,7 +6,7 @@ extends RefCounted
 ## 回放认得的最低 trace 版本。**这里是唯一的一份** ——
 ## `parse_gate.gd` 的"试运行到底成没成"也读它。在两处各写一个 `5`，
 ## 下次升版就会漏掉一处，而漏掉的那处**正好是判据**（"假绿灯"的老病）。
-const MIN_VERSION := 6
+const MIN_VERSION := 7
 
 var path := ""
 var meta: Dictionary = {}
@@ -21,6 +21,9 @@ var type_registry: Dictionary = {}  # 梁型 key -> {label,line,zone,kind,qty,..
 var lines: Dictionary = {}          # line_id -> {zone,kind,display_name,stations,...}
 var zones: Dictionary = {}          # zone -> {lines,gantry_pools,storage,truck}
 var resource_meta: Dictionary = {}  # 资源键 -> {line,zone,kind}
+## v7：多产出物类型表 key -> {label, kind}。load id 形如 `梁号:key`，
+## 回放按 key 查标签，不解析字符串。
+var artifacts: Dictionary = {}
 ## 时间轴总长：meta.horizon_h 是"完工口径"的时刻，装车等事件可能在其之后，取两者最大。
 ##
 ## ⚠ **这不是报表里的那个「统计窗口」。** 报表的分母是 `meta.horizon_h`（= makespan，
@@ -115,7 +118,9 @@ func ingest(d: Dictionary) -> void:
 			+ "v5 之前缺 `load_placed`（梁停在哪个节点只能从资源账本反推，"
 			+ "台车已占模板位而骨架还在胎架上时，同一片梁会被画两份）、"
 			+ "v6 之前缺 line/zone/type_label 与 resource_meta"
-			+ "（多梁型/多产线时只能按梁号着色，分组会错）。"
+			+ "（多梁型/多产线时只能按梁号着色，分组会错）、"
+			+ "v7 之前缺 load_created/load_consumed 与 artifacts"
+			+ "（多产出物无法区分创建/消耗，子骨架会永远留在画面上）。"
 			+ " 请重新导出：python -m beamyard.main run ... --export-trace <path>")
 	events = (d.get("events", []) as Array).duplicate()
 	resources = meta.get("resources", {}) as Dictionary
@@ -126,6 +131,7 @@ func ingest(d: Dictionary) -> void:
 	lines = meta.get("lines", {}) as Dictionary
 	zones = meta.get("zones", {}) as Dictionary
 	resource_meta = meta.get("resource_meta", {}) as Dictionary
+	artifacts = meta.get("artifacts", {}) as Dictionary
 	_stable_sort_by_t()
 	horizon_h = float(meta.get("horizon_h", 0.0))
 	# 六套索引**一趟扫描**建完（见 `_build_indexes`），horizon 也在那一趟里顺手取最大。
@@ -349,6 +355,27 @@ func _build_indexes() -> void:
 				if on_p != null:
 					_close_node(lid_p, on_p as Dictionary, t)
 				node_open[lid_p] = {"node": nd_p, "t0": t}
+			"load_created":
+				# 产出物出生：位置由随后的 load_placed/attach 写；这里只保留事件本身。
+				# 回放靠 meta.artifacts + load_nodes/load_carriers 判断它是否存在。
+				pass
+			"load_consumed":
+				# 产出物并入下一阶段：把它当前的节点/载体区间收口，之后不再出现在画面上。
+				var lid_c := str(e.get("load", ""))
+				if lid_c == "":
+					continue
+				var on_c = node_open.get(lid_c)
+				if on_c != null:
+					_close_node(lid_c, on_c as Dictionary, t)
+					node_open.erase(lid_c)
+				var oc_c = carrier_open.get(lid_c)
+				if oc_c != null:
+					carrier_open.erase(lid_c)
+					var odc := oc_c as Dictionary
+					var lst_c: Array = load_carriers.get(lid_c, [])
+					lst_c.append({"carrier": str(odc["carrier"]),
+						"t0": float(odc["t0"]), "t1": t})
+					load_carriers[lid_c] = lst_c
 			"mover_pos":
 				# 0h 位移之后的停靠快照。同刻去重：连续相同 node+track+… 只留第一条，
 				# 避免 ahead 逐格前进时攒一堆无意义锚点。
@@ -488,6 +515,44 @@ func load_node_at(load_id: String, t: float) -> String:
 		if t < float(r["t1"]):
 			return str(r["node"])
 	return ""
+
+
+## load id 形如 `梁号:产出物 key`（多产出物）。主梁 id 没有冒号。
+func is_artifact(load_id: String) -> bool:
+	var i := load_id.find(":")
+	if i <= 0:
+		return false
+	return artifacts.has(load_id.substr(i + 1))
+
+
+func artifact_key(load_id: String) -> String:
+	var i := load_id.find(":")
+	return "" if i <= 0 else load_id.substr(i + 1)
+
+
+func artifact_parent(load_id: String) -> String:
+	var i := load_id.find(":")
+	return "" if i <= 0 else load_id.substr(0, i)
+
+
+func artifact_label(load_id: String) -> String:
+	var k := artifact_key(load_id)
+	var d: Variant = artifacts.get(k, null)
+	if d is Dictionary:
+		return str((d as Dictionary).get("label", k))
+	return k
+
+
+## 所有出现过位置/载体的子产出物 id（去重）。回放画格位/乘客用。
+func artifact_ids() -> Array:
+	var out: Array = []
+	for lid in load_nodes:
+		if is_artifact(str(lid)):
+			out.append(str(lid))
+	for lid in load_carriers:
+		if is_artifact(str(lid)) and not out.has(str(lid)):
+			out.append(str(lid))
+	return out
 
 
 ## 占用区间收尾：未闭合的补到**统计窗口末**（不是时间轴末）—— 与后端 trace.py

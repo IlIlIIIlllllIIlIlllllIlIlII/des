@@ -1127,6 +1127,33 @@ func _update_slots() -> void:
 		station_has[sd5.id] = has5
 		_slot_map[sd5.id] = arr5
 		_slot_reserved[sd5.id] = resv5
+	# 多产出物：子骨架按 `load_node_at` 画到对应站点的格位里（先填空格，再追加）。
+	# 它们不是资源占用者，不能靠 occ 账本；位置账才是权威。
+	if not _rc.doc.artifacts.is_empty():
+		var art_by_node: Dictionary = {}
+		for lid0 in _rc.doc.artifact_ids():
+			var nd0 := _rc.doc.load_node_at(str(lid0), _rc.h)
+			if nd0 == "":
+				continue
+			var lst0: Array = art_by_node.get(nd0, [])
+			lst0.append(str(lid0))
+			art_by_node[nd0] = lst0
+		for s6 in _layout.stations:
+			var sd6 := s6 as StationDef
+			var here: Array = art_by_node.get(sd6.id, [])
+			if here.is_empty():
+				continue
+			var arr6: Array = _slot_map.get(sd6.id, [])
+			for lid6 in here:
+				var put := false
+				for i6 in arr6.size():
+					if str(arr6[i6]) == "":
+						arr6[i6] = str(lid6)
+						put = true
+						break
+				if not put:
+					arr6.append(str(lid6))
+			_slot_map[sd6.id] = arr6
 	_update_riders(carried, placed_any)
 
 
@@ -1159,6 +1186,17 @@ func _update_riders(carried: Dictionary, placed: Dictionary) -> void:
 			rs.append(bid)
 		if not rs.is_empty():
 			_riders[mv] = rs
+	# 多产出物：子骨架按 load carrier 挂在龙门吊上（它们不是 mover 的资源占用者，
+	# 资源账本只记"这片梁占了龙门吊"，所以不能靠 res_occupants 找）。
+	var carried_art := _rc.carried_by()
+	for lid0 in carried_art:
+		var carrier := str(carried_art[lid0])
+		if carrier == "":
+			continue
+		var rs2: Array = _riders.get(carrier, [])
+		if not rs2.has(str(lid0)):
+			rs2.append(str(lid0))
+		_riders[carrier] = rs2
 
 
 ## 900 片梁一次建完约 1.3 s（每行 2 个 Label + 每个并行分支一组 Label+ProgressBar）。
@@ -2280,6 +2318,20 @@ func _build_beam_meta() -> void:
 			"line": str(b.get("line", "")),
 			"zone": str(b.get("zone", "")),
 		}
+	# 多产出物：给每个「梁号:产出物 key」预先备一份 meta，画布写字/上色直接用。
+	if not _doc.artifacts.is_empty():
+		for b0 in _doc.beams:
+			var bm := b0 as Dictionary
+			var bid := str(bm.get("id", ""))
+			if bid == "":
+				continue
+			for key in _doc.artifacts:
+				var ad: Dictionary = _doc.artifacts[key] as Dictionary
+				_beam_meta["%s:%s" % [bid, str(key)]] = {
+					"type_label": str(ad.get("label", key)),
+					"line": str(bm.get("line", "")),
+					"zone": str(bm.get("zone", "")),
+				}
 
 
 func _rebuild_beam_colors() -> void:
@@ -2586,6 +2638,9 @@ class StationLayer:
 		var line := str(meta.get("line", ""))
 		var zone := str(meta.get("zone", ""))
 		var short := ReplayPanel.short_beam_id(id)
+		# 多产出物：`梁号:产出物key` 的短号用父梁号，上面一行写产出物名。
+		if id.contains(":"):
+			short = ReplayPanel.short_beam_id(id.split(":")[0])
 		var x := cell.position.x + 2.0
 		var w := cell.size.x - 4.0
 		var y := cell.position.y
@@ -2615,7 +2670,10 @@ class StationLayer:
 			draw_string(font, Vector2(x, y), sub, HORIZONTAL_ALIGNMENT_LEFT, w, fs_sub, ink)
 
 	func _bcolor(id: String) -> Color:
-		return _colors.get(id, Color(0.6, 0.62, 0.68)) as Color
+		var is_art := id.contains(":")
+		var base_id := id.split(":")[0] if is_art else id
+		var base := _colors.get(base_id, Color(0.6, 0.62, 0.68)) as Color
+		return base.lightened(0.18) if is_art else base
 
 
 class LabelLayer:
@@ -2852,6 +2910,8 @@ class MoverLayer:
 		var left := p.x - box.x * 0.5 + 3.0
 		var w := box.x - 6.0
 		var short := ReplayPanel.short_beam_id(id)
+		if id.contains(":"):
+			short = ReplayPanel.short_beam_id(id.split(":")[0])
 		if box.x >= 60.0:
 			var meta: Dictionary = _beam_meta.get(id, {}) as Dictionary
 			var tl := str(meta.get("type_label", ""))
@@ -2897,7 +2957,10 @@ class MoverLayer:
 		return mover
 
 	func _bcolor(id: String) -> Color:
-		return _colors.get(id, Color(0.6, 0.62, 0.68)) as Color
+		var is_art := id.contains(":")
+		var base_id := id.split(":")[0] if is_art else id
+		var base := _colors.get(base_id, Color(0.6, 0.62, 0.68)) as Color
+		return base.lightened(0.18) if is_art else base
 
 	func _kind(mover: String) -> String:
 		if _layout != null:
