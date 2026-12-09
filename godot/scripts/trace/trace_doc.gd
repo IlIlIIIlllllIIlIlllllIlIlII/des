@@ -128,22 +128,32 @@ func ingest(d: Dictionary) -> void:
 	resource_meta = meta.get("resource_meta", {}) as Dictionary
 	_stable_sort_by_t()
 	horizon_h = float(meta.get("horizon_h", 0.0))
-	for e0 in events:
-		horizon_h = maxf(horizon_h, float((e0 as Dictionary).get("t", 0.0)))
-	_build_step_intervals()
-	_build_mover_segs()
+	# 六套索引**一趟扫描**建完（见 `_build_indexes`），horizon 也在那一趟里顺手取最大。
+	_build_indexes()
 	_build_mover_legs()
-	_build_load_carriers()
-	_build_load_nodes()
-	_build_occ_intervals()
-	_build_mover_positions()
 
 
 
 ## 按 t 稳定排序（同 t 保持后端给的顺序）。
 ## 必须稳定：同一时刻的 beam_step_start / beam_step_end 若被打乱，
 ## 工序区间就配不成对（后端已按 (t, 类型稳定序, beam) 排好，这里只是兜底）。
+##
+## **先做一趟 O(n) 有序检查**（2026-12-08）：后端导出的 trace 本来就是排好的，
+## 这里只是兜底。而 `sort_custom` 的比较器是 GDScript lambda —— 29 万事件时
+## 约 500 万次调用，实测 **5.5 s**，点击「施工回放」光排序就占掉一半卡顿。
+## 有序时直接返回，既省时间又天然保持原顺序（正是稳定排序要的结果）。
 func _stable_sort_by_t() -> void:
+	var prev := -INF
+	for e0 in events:
+		var t := float((e0 as Dictionary).get("t", 0.0))
+		if t < prev:
+			_sort_by_t()
+			return
+		prev = t
+
+
+## 真正的重排（只在输入确实无序时走）。同 t 用原始下标做 tie-break —— 稳定。
+func _sort_by_t() -> void:
 	var idx: Array = []
 	for i in events.size():
 		idx.append(i)
@@ -159,71 +169,223 @@ func _stable_sort_by_t() -> void:
 	events = out
 
 
-## 移动体逐段行程：段 acquire/release → 归到**引擎在事件里点名的**那台移动体名下。
+## 一趟扫描建**全部**索引（2026-12-08）。
 ##
-## v4 之前这里靠"这片梁此刻占着哪台移动体"反推归属（本函数里那个 `beam_mover`）。
-## 那个反推默认**一片梁同时只占一台移动体**，而 `bind` 的台车是长期占着的、
-## 龙门吊又来吊运一趟 —— 龙门吊一释放就把台车那条记录抹了，紧接着台车开去养护棚的
-## 轨道段**整段丢失**（回放里台车瞬移）。同一轨道上有多台车（p1/p2 共跑返回线）时，
-## 反推更本就是猜。现在 `occ_acquire` 直接带 `mover`，归属不用推 ——
-## 与 v2 的 step/frm/to、v3 的 dh 同一个做法（见 godot/TODO.md 第 12 / 13 条）。
-func _build_mover_segs() -> void:
+## 从前是六个 `_build_*()` 各扫一遍 `events`，合计约 5.8 s（29 万事件）。真正贵的不是
+## 遍历本身，而是**每个函数都先对所有事件取一遍字段 / 拼一遍键**（`_build_step_intervals`
+## 甚至对 29 万条事件都先拼 `"%s|%s|%d"`）。这里改成按 `type` 分发、**用到什么才取什么**，
+## 六个索引在同一趟里建完；收尾（补未闭合区间、排序、算并行度）仍在各自的 `_finalize_*`。
+##
+## 语义与六个旧函数逐条一致：FIFO 配对、段键双投影（`mover_segs` + `occ_intervals`）、
+## `synth` 标记、`load_detached` 同时关载体与节点……那些"为什么"的论证留在下面分支里。
+##
+## **移动体归属不再反推**（v4 之前那个坑）：从前靠"这片梁此刻占着哪台移动体"推，
+## 默认一片梁同时只占一台移动体；而 `bind` 的台车是长期占着的、龙门吊又来吊运一趟 ——
+## 龙门吊一释放就把台车那条记录抹了，紧接着台车开去养护棚的轨道段**整段丢失**
+## （回放里台车瞬移）。同一轨道上有多台车（p1/p2 共跑返回线）时，反推更本就是猜。
+## 现在 `occ_acquire` 直接带 `mover`，归属不用推 —— 与 v2 的 step/frm/to、v3 的 dh
+## 同一个做法（见 godot/TODO.md 第 12 / 13 条）。
+func _build_indexes() -> void:
+	step_intervals.clear()
 	mover_segs.clear()
+	mover_positions.clear()
+	load_carriers.clear()
+	load_nodes.clear()
+	occ_intervals.clear()
 	for mv in movers:
 		mover_segs[str(mv)] = []
-	# "res|beam" -> **队列**（不是单条目）：同一根梁可以对同一段键连续取两次
-	# （空驶腿最后一段还没释放，载运腿的第一段又是同一个键 —— 尤其直线轨的段键与方向无关，
-	#  来回走都落到同一个键上）。取-放是 FIFO 的（采集端也按 FIFO 配对），
-	# 用单条目会在第二次取时覆盖第一次，导致前一段永远拿不到 t_out、
-	# 移动体的位置就永远停在它的起点（实测龙门吊"卡在 2#养护棚"）。
-	var open: Dictionary = {}   # "res|beam" -> Array[{mover, idx}]
+		mover_positions[str(mv)] = []
+
+	# 配对队列（**全部 FIFO，不是单条目**）：同一 (资源,梁) / (梁,步,dh) 可以连续取两次，
+	# 单条目会在第二次取时覆盖第一次，前一段永远拿不到结束时刻 —— 静默少一段，不报错。
+	var step_open: Dictionary = {}      # "beam|step|dh" -> Array[{beam,step,start,work_start,dh}]
+	var seg_open: Dictionary = {}       # "res|beam" -> Array[{mover, idx}]
+	var carrier_open: Dictionary = {}   # load_id -> {carrier, t0}
+	var node_open: Dictionary = {}      # load_id -> {node, t0}
+	var occ_open: Dictionary = {}       # "res|beam" -> Array[{res, beam, t0}]
+
+	var max_t := horizon_h
 	for e0 in events:
 		var e := e0 as Dictionary
 		var ty := str(e.get("type", ""))
-		var res := str(e.get("resource", ""))
-		var beam := str(e.get("beam", ""))
 		var t := float(e.get("t", 0.0))
-		if ty == "occ_acquire":
-			if is_segment(res):
-				# **哪台车走的**也由引擎直接给出（v4 起带 `mover`）—— 不再从
-				# "梁此刻占着谁"反推。缺这个字段的就是 v4 之前的 trace，
-				# `ingest` 的版本闸门已经拦掉了；这里安静跳过即可（不静默按老语义推）。
-				var mv := str(e.get("mover", ""))
-				if mv == "" or not mover_segs.has(mv):
+		if t > max_t:
+			max_t = t
+		match ty:
+			"beam_step_start":
+				# start = 发起请求的时刻（**含排队**，后端 StepRecord 就是这样定义的）；
+				# work_start = 真正开始作业的时刻，取该步最后一次 wait_served
+				# （= 本步要的资源都拿到手了）。算进度必须用 work_start，
+				# 否则"等了 136h 才拿到胎架、刚开工"会显示成 90%（实测 B32-004）。
+				# 键带 dh：v3 起腿名是裸步名，空驶腿与载运腿同名，只按名字配对会串。
+				var beam := str(e.get("beam", ""))
+				var step := str(e.get("step", ""))
+				var dh := bool(e.get("dh", false))
+				var key := "%s|%s|%d" % [beam, step, int(dh)]
+				var q: Array = step_open.get(key, [])
+				q.append({"beam": beam, "step": step, "start": t, "work_start": t, "dh": dh})
+				step_open[key] = q
+			"wait_served":
+				# 同名并行分支在 trace 里没有分支 id 可分；按先进先出记到最早那条上。
+				# 不同名的并行分支（生成器默认）没有这个歧义。
+				var beam_w := str(e.get("beam", ""))
+				var step_w := str(e.get("step", ""))
+				var key_w := "%s|%s|%d" % [beam_w, step_w,
+					int(bool(e.get("dh", false)))]
+				var qw: Array = step_open.get(key_w, [])
+				if not qw.is_empty():
+					var owd := qw[0] as Dictionary
+					owd["work_start"] = maxf(float(owd["work_start"]), t)
+			"beam_step_end":
+				var beam_e := str(e.get("beam", ""))
+				var step_e := str(e.get("step", ""))
+				var key_e := "%s|%s|%d" % [beam_e, step_e,
+					int(bool(e.get("dh", false)))]
+				var qe: Array = step_open.get(key_e, [])
+				if qe.is_empty():
 					continue
-				var lst: Array = mover_segs[mv]
-				# 段的方向、腿名、空不空**全由引擎直接给出**：v2 起 occ_acquire 带
-				# step/frm/to，v3 起再带 `dh`。段键本身与方向无关（同一条物理段两向互斥），
-				# 所以不再靠"这一段起点 == 上一段的终点"还原走向；腿名也不再靠
-				# "这一刻梁处在哪个工序区间"去猜 —— 后者会猜错，把空车画成载着梁
-				# （见 godot/TODO.md 第 12 / 13 条）。
-				var ends := segment_ends(res)
-				var lfrm := str(e.get("frm", ends[0]))
-				var lto := str(e.get("to", ends[1]))
-				var lstep := str(e.get("step", ""))
-				lst.append({"a": lfrm, "b": lto, "t_in": t, "t_out": INF,
-					"beam": beam, "step": lstep, "dh": bool(e.get("dh", false)),
-					# 段键里自带轨道名。回放画路径要用**这一段实际所在的轨道**，
-					# 不能读 meta.movers.track 的静态 home track —— line_buffer
-					# 会把台座从返回缓冲调到别的线。
-					"track": segment_track(res)})
-				var key0 := "%s|%s" % [res, beam]
-				var q0: Array = open.get(key0, [])
-				q0.append({"mover": mv, "idx": lst.size() - 1})
-				open[key0] = q0
-		elif ty == "occ_release":
-			if is_segment(res):
-				var key := "%s|%s" % [res, beam]
-				var q: Array = open.get(key, [])
-				if q.is_empty():
+				var od := qe.pop_front() as Dictionary
+				step_open[key_e] = qe
+				var lst: Array = step_intervals.get(beam_e, [])
+				lst.append({"step": step_e, "start": float(od["start"]),
+					"work_start": float(od["work_start"]), "end": t,
+					"dh": bool(od.get("dh", false))})
+				step_intervals[beam_e] = lst
+			"occ_acquire":
+				var res := str(e.get("resource", ""))
+				if res == "":
 					continue
-				var od := q.pop_front() as Dictionary   # 关**最早**那次取的
-				open[key] = q
-				var lst2: Array = mover_segs.get(str(od["mover"]), [])
-				var idx := int(od["idx"])
-				if idx >= 0 and idx < lst2.size():
-					(lst2[idx] as Dictionary)["t_out"] = t
-	# 未闭合的（trace 截断）补到时间轴末尾，否则该段永远"在进行中"
+				var beam_o := str(e.get("beam", ""))
+				# 占用区间：**所有**资源都收（含段键）—— 监视器按它画整条时间轴。
+				var k := "%s|%s" % [res, beam_o]
+				var qo: Array = occ_open.get(k, [])
+				qo.append({"res": res, "beam": beam_o, "t0": t})
+				occ_open[k] = qo
+				# 行程段：只有段键进 `mover_segs`。**哪台车走的**由引擎直接给出
+				# （v4 起带 `mover`）；缺这个字段的是 v4 之前的 trace，版本闸门已拦。
+				if is_segment(res):
+					var mv := str(e.get("mover", ""))
+					if mv == "" or not mover_segs.has(mv):
+						continue        # 只跳过行程段；上面的占用区间已经记下了
+					var lst_m: Array = mover_segs[mv]
+					# 段的方向、腿名、空不空**全由引擎直接给出**：v2 起带 step/frm/to，
+					# v3 起再带 `dh`。段键本身与方向无关（同一条物理段两向互斥），
+					# 所以不再靠"这一段起点 == 上一段的终点"还原走向；腿名也不再靠
+					# "这一刻梁处在哪个工序区间"去猜 —— 后者会猜错，把空车画成载着梁
+					#（见 godot/TODO.md 第 12 / 13 条）。
+					var ends := segment_ends(res)
+					var lfrm := str(e.get("frm", ends[0]))
+					var lto := str(e.get("to", ends[1]))
+					var lstep := str(e.get("step", ""))
+					lst_m.append({"a": lfrm, "b": lto, "t_in": t, "t_out": INF,
+						"beam": beam_o, "step": lstep, "dh": bool(e.get("dh", false)),
+						# 段键里自带轨道名。回放画路径要用**这一段实际所在的轨道**，
+						# 不能读 meta.movers.track 的静态 home track —— line_buffer
+						# 会把台座从返回缓冲调到别的线。
+						"track": segment_track(res)})
+					var key0 := "%s|%s" % [res, beam_o]
+					var q0: Array = seg_open.get(key0, [])
+					q0.append({"mover": mv, "idx": lst_m.size() - 1})
+					seg_open[key0] = q0
+			"occ_release":
+				var res_r := str(e.get("resource", ""))
+				if res_r == "":
+					continue
+				var beam_r := str(e.get("beam", ""))
+				var k_r := "%s|%s" % [res_r, beam_r]
+				var qr: Array = occ_open.get(k_r, [])
+				if not qr.is_empty():
+					var od_o := qr.pop_front() as Dictionary
+					occ_open[k_r] = qr
+					_append_occ(str(od_o["res"]), str(od_o["beam"]),
+						float(od_o["t0"]), t)
+				if is_segment(res_r):
+					var qs: Array = seg_open.get(k_r, [])
+					if qs.is_empty():
+						continue
+					var ods := qs.pop_front() as Dictionary   # 关**最早**那次取的
+					seg_open[k_r] = qs
+					var lst_s: Array = mover_segs.get(str(ods["mover"]), [])
+					var idx := int(ods["idx"])
+					if idx >= 0 and idx < lst_s.size():
+						(lst_s[idx] as Dictionary)["t_out"] = t
+			"load_attached":
+				# 上了车 = 有人载着；同时**不在任何节点上**（位置改从载体读）。
+				var lid_a := str(e.get("load", ""))
+				if lid_a == "":
+					continue
+				carrier_open[lid_a] = {"carrier": str(e.get("carrier", "")), "t0": t}
+				var on_a = node_open.get(lid_a)
+				if on_a != null:
+					_close_node(lid_a, on_a as Dictionary, t)
+				node_open.erase(lid_a)
+			"load_detached":
+				# 放下：载体区间到此收口；带节点的话，节点区间也收口并改设新节点。
+				var lid_d := str(e.get("load", ""))
+				if lid_d == "":
+					continue
+				var oc = carrier_open.get(lid_d)
+				if oc != null:
+					carrier_open.erase(lid_d)
+					var odc := oc as Dictionary
+					var lst_c: Array = load_carriers.get(lid_d, [])
+					lst_c.append({"carrier": str(odc["carrier"]),
+						"t0": float(odc["t0"]), "t1": t})
+					load_carriers[lid_d] = lst_c
+				var nd_d := str(e.get("node", ""))
+				if nd_d == "":
+					continue        # 没带节点的事件没资格陈述位置
+				var on_d = node_open.get(lid_d)
+				if on_d != null:
+					_close_node(lid_d, on_d as Dictionary, t)   # 覆盖式：前一段到此为止
+				node_open[lid_d] = {"node": nd_d, "t0": t}
+			"load_placed":
+				# 工序陈述"骨架在胎架上"：**覆盖式**写节点，前一段收口而不是丢弃。
+				var lid_p := str(e.get("load", ""))
+				var nd_p := str(e.get("node", ""))
+				if lid_p == "" or nd_p == "":
+					continue
+				var on_p = node_open.get(lid_p)
+				if on_p != null:
+					_close_node(lid_p, on_p as Dictionary, t)
+				node_open[lid_p] = {"node": nd_p, "t0": t}
+			"mover_pos":
+				# 0h 位移之后的停靠快照。同刻去重：连续相同 node+track+… 只留第一条，
+				# 避免 ahead 逐格前进时攒一堆无意义锚点。
+				var mv_p := str(e.get("mover", ""))
+				var node_p := str(e.get("node", ""))
+				if mv_p == "" or node_p == "" or not mover_positions.has(mv_p):
+					continue
+				var lst_p: Array = mover_positions[mv_p]
+				var track_p := str(e.get("track", ""))
+				var buf_p := str(e.get("buffer", ""))
+				var off_p := float(e.get("offset_m", -1.0))
+				var lm_p := float(e.get("length_m", 0.0))
+				var last = lst_p.back() if not lst_p.is_empty() else null
+				if last != null and str((last as Dictionary)["node"]) == node_p \
+						and str((last as Dictionary)["track"]) == track_p \
+						and str((last as Dictionary).get("buffer", "")) == buf_p \
+						and absf(float((last as Dictionary).get("offset_m", -1.0)) - off_p) < 1e-9 \
+						and absf(float((last as Dictionary).get("length_m", 0.0)) - lm_p) < 1e-9:
+					continue
+				lst_p.append({"node": node_p, "t": t, "track": track_p,
+					"buffer": buf_p, "offset_m": off_p, "length_m": lm_p})
+
+	horizon_h = max_t
+	_finalize_step_intervals(step_open)
+	_finalize_mover_segs(seg_open)
+	_finalize_load_carriers(carrier_open)
+	_finalize_load_nodes(node_open)
+	_finalize_occ(occ_open)
+	_finalize_mover_positions()
+
+
+## 行程段收尾：未闭合的（trace 截断）补到时间轴末尾，否则该段永远"在进行中"。
+##
+## 这里原本还有两段"反推"：① 靠"这一段起点 == 上一段的终点"还原走向；
+## ② 靠 `current_step(beam, t_in)` 猜腿名、据此标空驶腿。
+## trace v2 起 `occ_acquire` 直接带 step/frm/to，两段都删了。
+func _finalize_mover_segs(open: Dictionary) -> void:
 	for key2 in open:
 		for od2 in (open[key2] as Array):
 			var odd := od2 as Dictionary
@@ -231,41 +393,12 @@ func _build_mover_segs() -> void:
 			var i2 := int(odd["idx"])
 			if i2 >= 0 and i2 < lst3.size():
 				(lst3[i2] as Dictionary)["t_out"] = horizon_h
-	# 这里原本有两段"反推"：① 靠"这一段起点 == 上一段的终点"还原走向；
-	# ② 靠 `current_step(beam, t_in)` 猜腿名、据此标空驶腿。
-	# trace v2 起，occ_acquire 直接带 step/frm/to，两段都删了 —— 见上面的建段处。
 
 
-## 移动体瞬时位置快照（`mover_pos`，可选事件）。
+## 移动体瞬时位置快照收尾：同刻/同位置的去重已在扫描时做掉，这里只按 t 兜底排序。
 ##
 ## 与 `mover_segs` 是**两种投影**：段答"正在怎么走"，快照答"0h 位移之后停在哪"。
-## 同刻去重（连续相同 node+track 只留第一条），避免 ahead 逐格前进时攒一堆无意义锚点。
-func _build_mover_positions() -> void:
-	mover_positions.clear()
-	for mv in movers:
-		mover_positions[str(mv)] = []
-	for e0 in events:
-		var e := e0 as Dictionary
-		if str(e.get("type", "")) != "mover_pos":
-			continue
-		var mv := str(e.get("mover", ""))
-		var node := str(e.get("node", ""))
-		if mv == "" or node == "" or not mover_positions.has(mv):
-			continue
-		var lst: Array = mover_positions[mv]
-		var track := str(e.get("track", ""))
-		var buf := str(e.get("buffer", ""))
-		var off := float(e.get("offset_m", -1.0))
-		var lm := float(e.get("length_m", 0.0))
-		var last = lst.back() if not lst.is_empty() else null
-		if last != null and str((last as Dictionary)["node"]) == node \
-				and str((last as Dictionary)["track"]) == track \
-				and str((last as Dictionary).get("buffer", "")) == buf \
-				and absf(float((last as Dictionary).get("offset_m", -1.0)) - off) < 1e-9 \
-				and absf(float((last as Dictionary).get("length_m", 0.0)) - lm) < 1e-9:
-			continue
-		lst.append({"node": node, "t": float(e.get("t", 0.0)), "track": track,
-			"buffer": buf, "offset_m": off, "length_m": lm})
+func _finalize_mover_positions() -> void:
 	# 事件已按 t 稳定排序；这里再兜一层，防止同 t 的快照顺序被后端改掉。
 	for mv2 in mover_positions:
 		(mover_positions[mv2] as Array).sort_custom(
@@ -298,36 +431,16 @@ func _build_mover_legs() -> void:
 		mover_legs[str(mv)] = legs
 
 
-## 荷载 → 载体区间。后端每片梁的事件**严格交替**（attach / detach / attach …，
-## 换载体时 `_attach` 会先补一条 detach），所以成对配即可。
-func _build_load_carriers() -> void:
-	load_carriers.clear()
-	var open: Dictionary = {}   # load_id -> {carrier, t0}
-	for e0 in events:
-		var e := e0 as Dictionary
-		var ty := str(e.get("type", ""))
-		if ty != "load_attached" and ty != "load_detached":
-			continue
-		var lid := str(e.get("load", ""))
-		if lid == "":
-			continue
-		var t := float(e.get("t", 0.0))
-		if ty == "load_attached":
-			open[lid] = {"carrier": str(e.get("carrier", "")), "t0": t}
-		else:
-			var o = open.get(lid)
-			if o == null:
-				continue            # 没配上的 detach：不是交替序列，忽略（不该发生）
-			open.erase(lid)
-			var od := o as Dictionary
-			var lst: Array = load_carriers.get(lid, [])
-			lst.append({"carrier": str(od["carrier"]), "t0": float(od["t0"]), "t1": t})
-			load_carriers[lid] = lst
-	# 未闭合的（trace 截断 / 仿真结束时还在车上）补到时间轴末尾
+## 载体区间收尾：未闭合的（trace 截断 / 仿真结束时还在车上）补到时间轴末尾。
+##
+## 荷载 → 载体区间由扫描时成对配出：后端每片梁的事件**严格交替**
+## （attach / detach / attach …，换载体时 `_attach` 会先补一条 detach）。
+func _finalize_load_carriers(open: Dictionary) -> void:
 	for lid2 in open:
 		var od2 := open[lid2] as Dictionary
 		var lst2: Array = load_carriers.get(lid2, [])
-		lst2.append({"carrier": str(od2["carrier"]), "t0": float(od2["t0"]), "t1": horizon_h})
+		lst2.append({"carrier": str(od2["carrier"]), "t0": float(od2["t0"]),
+			"t1": horizon_h})
 		load_carriers[lid2] = lst2
 
 
@@ -344,38 +457,15 @@ func load_carrier_at(load_id: String, t: float) -> String:
 	return ""
 
 
-## 荷载 → "停在哪个节点"区间。三种事件：`load_placed`（工序陈述）与 `load_detached`
-## （落点）都**设**节点，`load_attached`（上了车）**清**节点。
+## 节点区间收尾：未闭合的（trace 截断 / 仿真结束时还停着）补到时间轴末尾。
+##
+## 节点区间由扫描时三种事件维护：`load_placed`（工序陈述）与 `load_detached`（落点）
+## 都**设**节点，`load_attached`（上了车）**清**节点。
 ##
 ## 与载体那套的区别：attach/detach **严格交替**，成对配即可；而 `placed` 是**覆盖式**写
 ## （`_mark_load_at` 直接盖掉 `Load.node`），两次设之间可以没有清 ——
-## 所以这里来一次新设就把前一段**收口**，不是丢弃。
-func _build_load_nodes() -> void:
-	load_nodes.clear()
-	var open: Dictionary = {}   # load_id -> {node, t0}
-	for e0 in events:
-		var e := e0 as Dictionary
-		var ty := str(e.get("type", ""))
-		if ty != "load_placed" and ty != "load_detached" and ty != "load_attached":
-			continue
-		var lid := str(e.get("load", ""))
-		if lid == "":
-			continue
-		var t := float(e.get("t", 0.0))
-		var o = open.get(lid)
-		if ty == "load_attached":
-			# 上了车 = 不在任何节点上（位置改从载体读）。此前那段到此收口。
-			if o != null:
-				_close_node(lid, o as Dictionary, t)
-			open.erase(lid)
-			continue
-		var nd := str(e.get("node", ""))
-		if nd == "":
-			continue            # 没带节点的事件没资格陈述位置
-		if o != null:
-			_close_node(lid, o as Dictionary, t)   # 覆盖式：前一段到此为止
-		open[lid] = {"node": nd, "t0": t}
-	# 未闭合的（trace 截断 / 仿真结束时还停着）补到时间轴末尾
+## 所以扫描时来一次新设就把前一段**收口**，不是丢弃。
+func _finalize_load_nodes(open: Dictionary) -> void:
 	for lid2 in open:
 		_close_node(str(lid2), open[lid2] as Dictionary, horizon_h)
 
@@ -400,11 +490,12 @@ func load_node_at(load_id: String, t: float) -> String:
 	return ""
 
 
-## 逐资源占用区间：occ_acquire / occ_release 按 `(resource, beam)` 配对。
+## 占用区间收尾：未闭合的补到**统计窗口末**（不是时间轴末）—— 与后端 trace.py
+## 用 makespan 收口一致；再给每个资源按 `t0` 排序（`occ_count_at()` 靠这个提前 break）。
 ##
-## **必须用队列，不能用单条目映射** —— 与 `_build_mover_segs` 踩过的是同一个坑：
-## 同一根梁可以对同一个键**连续取两次**（段键来回走最典型；台账侧对两种情况都要成立，
-## 见 `replay_controller.gd::_hold` 的那段论证）。单条目会在第二次取时覆盖第一次，
+## 配对在扫描时做，**必须用队列，不能用单条目映射** —— 同一根梁可以对同一个键
+## **连续取两次**（段键来回走最典型；台账侧对两种情况都要成立，见
+## `replay_controller.gd::_hold` 的那段论证）。单条目会在第二次取时覆盖第一次，
 ## 前一段永远拿不到结束时刻 —— 区间表里凭空少一段，而**没有任何地方会报错**。
 ##
 ## 配对口径与后端 `beamyard/monitor.py` 的 `_open_occ: dict[(res, beam), deque]`
@@ -414,40 +505,12 @@ func load_node_at(load_id: String, t: float) -> String:
 ## （按移动体键、给位置插值用），不是同一份真相；两种表示的一致性由
 ## `tests/test_replay_monitors.gd` 的逐键交叉断言钉着。
 ##
-## 未闭合的（trace 截断 / 仿真结束时还占着）补到 `meta_horizon_h()` ——
-## 与后端 `trace.py` 拿 `out.makespan_h` 收口是同一个口径。
-##
 ## 这些**补出来的**区间带 `synth = true`，与真配对出来的区分开。它俩有一条**真实的语义差**：
 ## 事件流里根本没有那条 release，所以**逐帧账本 `_hold` 会一直认为还占着**，而统计口径
 ## 认为它在 W 那一刻就结束了。两个都不算错（一个答"此刻占没占"，一个答"算进窗口多少"），
 ## 但**消费方得知道** —— 见 `occ_count_at()` 的说明与
 ## `tests/test_replay_monitors.gd` 里"账本 vs 区间表"那一条怎么让开。
-func _build_occ_intervals() -> void:
-	occ_intervals.clear()
-	var open: Dictionary = {}   # "res|beam" -> Array[{res, beam, t0}]
-	for e0 in events:
-		var e := e0 as Dictionary
-		var ty := str(e.get("type", ""))
-		if ty != "occ_acquire" and ty != "occ_release":
-			continue
-		var res := str(e.get("resource", ""))
-		if res == "":
-			continue
-		var beam := str(e.get("beam", ""))
-		var t := float(e.get("t", 0.0))
-		var k := "%s|%s" % [res, beam]
-		var q: Array = open.get(k, [])
-		if ty == "occ_acquire":
-			# 队列（不是单条目）：同一 (资源,梁) 可以连续取两次
-			q.append({"res": res, "beam": beam, "t0": t})
-			open[k] = q
-			continue
-		if q.is_empty():
-			continue            # 没配上的 release：不是交替序列，忽略（不该发生）
-		var od := q.pop_front() as Dictionary
-		open[k] = q
-		_append_occ(str(od["res"]), str(od["beam"]), float(od["t0"]), t)
-	# 未闭合的补到**统计窗口末**（不是时间轴末）—— 与后端 trace.py 用 makespan 收口一致
+func _finalize_occ(open: Dictionary) -> void:
 	var w := meta_horizon_h()
 	for k2 in open:
 		for od2 in (open[k2] as Array):
@@ -580,49 +643,13 @@ func mover_track_at(mover_name: String, t: float) -> String:
 	return str(info.get("track", mover_track(mover_name)))
 
 
-func _build_step_intervals() -> void:
-	step_intervals.clear()
-	# 「键 -> **队列**」，不是单条目：并行分支允许同名（用户可能把 2a/2b 都叫
-	# 「钢筋绑扎」）。单条目会让第二条 start 覆盖第一条，第一条 end 时又把第二条的
-	# 区间收掉 —— 最终只剩一条，**不报任何错**。配对口径与 `_build_occ_intervals`
-	# 一致（FIFO）。
-	var open: Dictionary = {}   # "beam|step|dh" -> Array[{beam, step, start, work_start, dh}]
-	for e0 in events:
-		var e := e0 as Dictionary
-		var ty := str(e.get("type", ""))
-		var beam := str(e.get("beam", ""))
-		var step := str(e.get("step", ""))
-		var t := float(e.get("t", 0.0))
-		var key := "%s|%s|%d" % [beam, step, int(bool(e.get("dh", false)))]
-		match ty:
-			"beam_step_start":
-				# start = 发起请求的时刻（**含排队**，后端 StepRecord 就是这样定义的）；
-				# work_start = 真正开始作业的时刻，取该步最后一次 wait_served
-				# （= 本步要的资源都拿到手了）。算进度必须用 work_start，
-				# 否则"等了 136h 才拿到胎架、刚开工"会显示成 90%（实测 B32-004）。
-				# 键带 dh：v3 起腿名是裸步名，空驶腿与载运腿同名，只按名字配对会串。
-				var q: Array = open.get(key, [])
-				q.append({"beam": beam, "step": step, "start": t, "work_start": t,
-					"dh": bool(e.get("dh", false))})
-				open[key] = q
-			"wait_served":
-				# 同名并行分支在 trace 里没有分支 id 可分；按先进先出记到最早那条上。
-				# 不同名的并行分支（生成器默认）没有这个歧义。
-				var qw: Array = open.get(key, [])
-				if not qw.is_empty():
-					var owd := qw[0] as Dictionary
-					owd["work_start"] = maxf(float(owd["work_start"]), t)
-			"beam_step_end":
-				var qe: Array = open.get(key, [])
-				if qe.is_empty():
-					continue
-				var od := qe.pop_front() as Dictionary
-				open[key] = qe
-				var lst: Array = step_intervals.get(beam, [])
-				lst.append({"step": step, "start": float(od["start"]),
-					"work_start": float(od["work_start"]), "end": t,
-					"dh": bool(od.get("dh", false))})
-				step_intervals[beam] = lst
+## 工序区间收尾：未闭合的补到时间轴末尾；每梁按 start/work_start/step 排序；
+## 算 `max_parallel`（梁行按它预建进度行）。
+##
+## 配对在扫描时做，**键 -> 队列**，不是单条目：并行分支允许同名（用户可能把 2a/2b
+## 都叫「钢筋绑扎」）。单条目会让第二条 start 覆盖第一条，第一条 end 时又把第二条的
+## 区间收掉 —— 最终只剩一条，**不报任何错**。配对口径与 `_finalize_occ` 一致（FIFO）。
+func _finalize_step_intervals(open: Dictionary) -> void:
 	# 未闭合的（trace 截断）补一个到时间轴末尾的区间，避免查不到
 	for key2 in open:
 		for od2 in (open[key2] as Array):

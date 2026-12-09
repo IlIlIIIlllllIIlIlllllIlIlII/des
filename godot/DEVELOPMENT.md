@@ -674,7 +674,7 @@ API：
 | 中文渲染 | SystemFont 微软雅黑主题，不打包字体 |
 | AI 改坏硬约束 | prompt 钉死 + 落盘 scanner 校验 + 后端运行时校验 |
 | 模型/API 漂移 | schema 文档固化；默认 `claude-opus-4-8`；不发送已移除采样参数 |
-| 大 trace 性能 | 解析+索引一次；seek O(N) 重放；`_draw()` 仅脏刷新；万级事件/百级梁无压力 |
+| 大 trace 性能 | 解析+索引**一趟扫描**（已排序时跳过重排，见 `TraceDoc._build_indexes` / `_stable_sort_by_t`）；>4 MB 的 trace 走**后台线程**，主线程只建界面（`ReplayPanel.async_min_bytes`）；梁行分帧建（`BEAM_ROWS_PER_FRAME`）；seek O(N) 重放；`_draw()` 仅脏刷新。实测 29 万事件 / 900 梁：解析+索引 ~2.2 s（后台），点「施工回放」立即返回 |
 | 对话上下文随轮次增长 | `history` 仅保留最近 N 轮（如 12 条）；system 恒定不受影响；长修订建议 AI 只输出变更段 + 完整 fenced（AI 输出完整三份即可，不强求 diff） |
 
 ---

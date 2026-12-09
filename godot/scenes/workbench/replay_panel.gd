@@ -140,6 +140,43 @@ var _speed_opt: OptionButton
 @onready var _split_main: VSplitContainer = %SplitMain
 @onready var _split_lower: VSplitContainer = %SplitLower
 var _trace_paths: PackedStringArray = PackedStringArray()
+
+# ---------------------------------------------------------------------------
+# trace 载入（2026-12-08）
+# ---------------------------------------------------------------------------
+## 后台线程载入大 trace。
+##
+## `TraceDoc.load_file` 对 29 万事件 / 50 MB 的 trace 实测 ~3.4 s（读 + JSON + 索引），
+## 原来在主线程同步跑 —— 窗口 5 秒不泵消息，Windows 直接标「未响应」。
+## 现在大文件丢线程，主线程只做 `_apply_trace()`（把结果装到界面上）。
+##
+## **线程里只允许 `TraceDoc.load_file`**：它是纯 `FileAccess` + `JSON` + `RefCounted`，
+## 不碰任何 Node/UI。界面工作全部回到主线程。
+##
+## 小文件仍同步解析：测试与样例都是小的，行为不变，也省掉线程开销。
+static var async_min_bytes := 4 * 1024 * 1024
+var _load_thread: Thread = null
+var _load_path := ""
+## 每次请求 +1。线程回来时对不上 = 用户已经换了 trace / 切了模式 → 结果丢弃。
+var _load_seq := 0
+var _load_start_seq := 0
+## 加载中又点了一份：排队，不并发（两份 50 MB 同时解析只会更卡）。
+var _pending_path := ""
+## 已解析 doc 的文件签名（长度 + mtime），同路径同签名直接复用，不重复解析。
+var _doc_sig := ""
+## `_build_beam_rows()` 建的是哪份 trace / 哪种着色。同一条目重进时不重建 900 行。
+var _rows_for_path := ""
+var _rows_doc_sig := ""
+var _rows_group_mode := -1
+## 面板当前是否在回放模式（载入轮询要在离场后继续收线程）。
+var _active := false
+## 上一次 `_refresh()` 发生在哪一帧：`bind()` 与工作台会在**同一帧**里
+## 连着调好几次 `set_active(true)`，每次 `_refresh()` 对 900 梁都是 ~0.3 s。
+## 同一帧只刷一次（`_apply_trace()` 里的 `_seek(0)` 也算一次）。
+var _refresh_frame := -1
+## 载入完成（成功或失败）。测试用它等异步结果，不用猜帧数。
+signal trace_loaded(ok: bool, path: String)
+
 ## 「对比…」要工作台去干（换布局是它的知识），所以只转发信号。
 signal restore_layout_requested(run_dir: String)
 var _compare: RunCompareDialog = null
@@ -378,7 +415,11 @@ func _ensure_layers(session: WorkbenchMode.CanvasSession) -> void:
 
 ## 离场：图层藏起来、仿真停下。**不销毁。**
 func unbind() -> void:
-	set_process(false)
+	# 载入线程不 join（切模式不该被一份 50 MB 的解析卡住）；令牌 +1 让它回来时被丢弃，
+	# 但 `_process` 要保持开着，否则线程对象没人收。
+	_load_seq += 1
+	_pending_path = ""
+	set_process(_load_thread != null or _rows_build_active)
 	_playing = false
 	# 兜底保存一次。用 `bind()` 捕获的 `_project_root`，**不读 `AppState`** ——
 	# `_apply_scheme()` 是先改 `AppState.scheme_root`、再调这里（workbench.gd:3383），
@@ -389,9 +430,19 @@ func unbind() -> void:
 		_monitor_layer.visible = false
 
 
+## 面板被销毁时兜底收线程。`wait_to_finish()` 会等到解析完（最多几秒），
+## 但总比让线程在引擎退出时悬着好。
+func _exit_tree() -> void:
+	if _load_thread != null:
+		_load_thread.wait_to_finish()
+		_load_thread = null
+
+
 ## 进出模式时由工作台调。**`visible` 管不了 `_process`，必须显式开合。**
 func set_active(on: bool) -> void:
-	set_process(on)
+	_active = on
+	# 载入中即使离场也要继续轮询 —— 不然线程对象没人收、结果也丢不干净。
+	set_process(on or _load_thread != null or _rows_build_active)
 	for n in [_station_layer, _mover_layer, _label_layer]:
 		if n != null:
 			(n as Node2D).visible = on
@@ -401,7 +452,9 @@ func set_active(on: bool) -> void:
 	if _monitor_layer != null:
 		_monitor_layer.visible = on
 	if on:
-		_refresh()
+		# `bind()` 与工作台会在同一帧里连着调好几次 `set_active(true)`；
+		# 同一帧只刷一次，否则 900 梁时一次进入要白刷好几遍。
+		_refresh_once_this_frame()
 		_sync_split_defaults.call_deferred()
 		_reclamp_all_deferred()
 
@@ -484,11 +537,118 @@ func _on_pick(idx: int) -> void:
 	_load_trace_abs(tp)
 
 
+## 载入一份 trace 的入口：小文件/缓存同步，大文件丢后台线程。
 func _load_trace_abs(path: String) -> void:
-	var doc := TraceDoc.load_file(path)
+	# 已经在解析：记排队，等这一份回来再开下一份。
+	# **同一份也排队** —— 离场再回来时令牌已经作废，旧线程的结果会被丢弃；
+	# 不重排的话这次进入就永远停在"载入中"（实测容易漏的边界）。
+	if _load_thread != null:
+		_load_seq += 1
+		_pending_path = path
+		return
+	_load_seq += 1
+	if not FileAccess.file_exists(path):
+		_apply_trace(null, path)
+		return
+	# **同一份文件直接复用**：切回编辑再进回放、或下拉里重选同一份，不该再解析一遍。
+	# 判据是路径 + 文件签名（长度/mtime），不是"内存里有 doc"。
+	var sig := _file_sig(path)
+	if _doc != null and _doc.path == path and _doc_sig == sig:
+		_apply_trace(_doc, path)
+		return
+	var bytes := _file_length(path)
+	if bytes >= 0 and bytes < async_min_bytes:
+		# 小 trace 同步解析：几十毫秒，线程开销反而更大；测试与样例也走这条。
+		_apply_trace(TraceDoc.load_file(path), path)
+		return
+	_start_async_load(path, bytes)
+
+
+## 后台解析：线程里**只跑** `TraceDoc.load_file`（纯数据，不碰 Node/UI）。
+func _start_async_load(path: String, bytes: int) -> void:
+	_load_path = path
+	_load_start_seq = _load_seq
+	_playing = false
+	if _play_btn != null:
+		_play_btn.text = "▶ 播放"
+	_set_load_controls(false)
+	var mb := float(maxi(bytes, 0)) / (1024.0 * 1024.0)
+	_show_empty("正在载入 trace（%.1f MB）…\n解析在后台进行，界面可以继续操作。" % mb)
+	_push_status("正在载入 trace…")
+	set_process(true)
+	_load_thread = Thread.new()
+	var err := _load_thread.start(TraceDoc.load_file.bind(path))
+	if err != OK:
+		# 线程起不来：退回同步（会卡，但至少不是"永远转圈"）。
+		_load_thread = null
+		_apply_trace(TraceDoc.load_file(path), path)
+		_set_load_controls(true)
+
+
+## 轮询后台线程。在 `_process()` 每帧最前面调用。
+##
+## 三条去向：① 有排队的下一份 → 本次作废、开下一份；② 令牌过期（切模式/换方案）
+## → 结果丢弃；③ 正常 → `_apply_trace()`（主线程建 UI）。
+func _poll_trace_load() -> void:
+	if _load_thread == null:
+		return
+	if _load_thread.is_alive():
+		return
+	var doc: Variant = _load_thread.wait_to_finish()
+	_load_thread = null
+	var path := _load_path
+	_load_path = ""
+	if _pending_path != "":
+		var next := _pending_path
+		_pending_path = ""
+		_load_trace_abs(next)
+		# 下一份可能很小/命中缓存 → 同步装完了；控件得在这里恢复，
+		# 否则会一直停在"载入中"的禁用状态（异步那条路会在 `_poll` 里自己恢复）。
+		if _load_thread == null:
+			_set_load_controls(true)
+			set_process(_active or _rows_build_active)
+		return
+	if _load_start_seq != _load_seq:
+		# 用户切了模式 / 换了方案：结果丢掉，别再动界面。
+		_set_load_controls(true)
+		set_process(_active or _rows_build_active)
+		return
+	_set_load_controls(true)
+	var applied := _apply_trace(doc as TraceDoc, path)
+	set_process(_active or _rows_build_active)
+	trace_loaded.emit(applied, path)
+
+
+## 载入期间禁掉会改变"当前时间/当前数据"的控件；完成或失败后恢复。
+## `_monitor_add` 的最终状态由 `_apply_monitor_empty_state()` 按 doc 决定。
+func _set_load_controls(on: bool) -> void:
+	if _play_btn != null:
+		_play_btn.disabled = not on
+	if _slider != null:
+		_slider.editable = on
+	if _monitor_add != null:
+		_monitor_add.disabled = (not on) or _doc == null
+
+
+static func _file_length(path: String) -> int:
+	var f := FileAccess.open(path, FileAccess.READ)
+	return f.get_length() if f != null else -1
+
+
+## 文件签名：长度 + mtime。用来判断"同一条目还是同一份文件"。
+static func _file_sig(path: String) -> String:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return ""
+	return "%d|%d" % [f.get_length(), FileAccess.get_modified_time(path)]
+
+
+## 把一份**已解析**的 doc 装到界面上。**全部在主线程跑。**
+## 返回是否真的装上了（`layout.json` 缺失等情况下是 false）。
+func _apply_trace(doc: TraceDoc, path: String) -> bool:
 	if doc == null:
 		_show_empty("trace 读不出来：%s" % path)
-		return
+		return false
 	# **布局跟着 trace 走**：读它**旁边**那份 `layout.json`。
 	#
 	# **只剩这一条规则了**（从前还有一条“退回同名落盘配置 `config/<名>/`”的回退，已删）。
@@ -504,13 +664,15 @@ func _load_trace_abs(path: String) -> void:
 			% beside + "重新跑一次试运行就会带上它。")
 		_doc = null
 		_rc = null
-		return
+		_doc_sig = ""
+		return false
 	var l := LayoutIO.load(beside)
 	if l != null:
 		_layout = l
 		_rp = RailPath.build(_layout)
 		_build_res_groups()
 	_doc = doc
+	_doc_sig = _file_sig(path)
 	_build_beam_meta()
 	_rc = ReplayController.new(doc)
 	_rebuild_beam_colors()
@@ -522,7 +684,11 @@ func _load_trace_abs(path: String) -> void:
 		_slider.max_value = maxf(doc.horizon_h, 0.01)
 	_build_res_groups()
 	_rebuild_static()
-	_build_beam_rows()
+	# **同一条目重进时不重建 900 行**（~1.3 s）：行里的梁号/梁型/颜色只由
+	# doc + 着色模式决定，两者都没变时重建是纯浪费。换了 trace 或换了着色模式才建。
+	if _rows_for_path != path or _rows_doc_sig != _doc_sig \
+			or _rows_group_mode != _beam_group_mode:
+		_build_beam_rows_deferred()
 	# 监视器与梁行**同一个位置、同一个理由**：先把"有哪些可看"重算出来，
 	# 再按用户的清单重建卡片。顺序不能反 —— `_prune_monitors()` 得起作用。
 	_apply_monitor_empty_state()
@@ -553,6 +719,7 @@ func _load_trace_abs(path: String) -> void:
 	# 下次进来不该又冒出来）。放在 `_push_status` 之后：写盘失败时错误信息
 	# 不会被上面那条 trace 摘要盖掉。
 	_save_monitors_state()
+	return true
 
 
 ## 空态/横幅：一句话说明"现在为什么没东西可看"。空串 = 藏起来。
@@ -751,6 +918,10 @@ func _seek(t: float) -> void:
 
 
 func _process(delta: float) -> void:
+	# 后台载入先收尾（不管播不播放、甚至已经离场都要轮询 —— 线程对象得有人收）。
+	_poll_trace_load()
+	# 梁行分批：载入完成后每帧再建一小批，别在主线程一口气建完 900 行。
+	_continue_beam_rows()
 	if _playing and _rc != null:
 		# 动作慢放：一次移动只占 0.0x 小时（龙门吊一趟 ~150m / 0.5 m·s⁻¹ ≈ 5 分钟），
 		# 而时间轴动辄几百小时 —— 按选定倍速播就是"瞬移"。所以**有移动体在走时把速度压下来**
@@ -769,12 +940,22 @@ func _process(delta: float) -> void:
 func _refresh() -> void:
 	if _rc == null:
 		return
+	_refresh_frame = Engine.get_process_frames()
 	_time_lbl.text = "t = %.1f h（第 %.0f 天）" % [_rc.h, floorf(_rc.h / 24.0) + 1.0]
 	_update_slots()
 	for n in [_station_layer, _mover_layer]:
 		(n as Node2D).queue_redraw()
 	_update_beam_rows()
 	_update_monitors()
+
+
+## 同一帧里只刷一次。`set_active(true)` 在一次模式切换里会被调到两次
+##（`_enter_replay()` 里一次、`_apply_mode()` 末尾一次），而 `_apply_trace()`
+## 的 `_seek(0)` 已经刷过 —— 900 梁时每次 `_refresh()` 约 0.3 s。
+func _refresh_once_this_frame() -> void:
+	if _refresh_frame == Engine.get_process_frames():
+		return
+	_refresh()
 
 
 ## 占用格：**每个站点的格位数 = 它自己的容量**（一个实体站就是一格，如每个存梁台座 1 格），
@@ -861,11 +1042,19 @@ func _update_slots() -> void:
 					# 胎架/台座：资源占用仍是"梁在这"的一个来源（并行顶/底两个资源
 					# 各画一份）；但 jig 资源可能在骨架被吊走前就释放了，下面会再按
 					# `load_node_at` 补画 —— **资源释放 ≠ 位置释放**。
-					# 如果这个站有位置账，则反过来以位置为准：只占资源、还在等位置的
-					# 梁不画（否则 009 还停在 jigs5、010 刚拿到资源就会被画成重叠）。
+					# 如果这个站有位置账，则反过来以位置为准：只占资源、还没落位的梁
+					# **画成"预留"**，而不是藏起来。
+					#
+					# 藏起来会让用户以为胎架空着（实测 002 t=26.3：顶板胎架 16.60h
+					# 就已 acquire，但 `at` 要等 57.57h 钢筋班组到位才落位；同一时刻
+					# 底板胎架因为没有位置账、按资源占用画成实体 —— 两边看起来不一致）。
+					# 预留格是低透明度 + 描边，仍然明确"账本占着，梁还没到"。
+					#
+					# 009/010 那种重叠也还是"一片实体 + 一片预留"：比把 010 藏掉更诚实
+					# —— 藏掉会让读者以为 jigs5 空出来了。
 					if placed_nodes.has(sd3.id):
 						present = _rc.doc.load_node_at(bid, _rc.h) == sd3.id
-						reserved = false
+						reserved = not present and not carried.has(bid)
 					else:
 						reserved = not present
 				elif _is_position_station(sd3):
@@ -972,13 +1161,29 @@ func _update_riders(carried: Dictionary, placed: Dictionary) -> void:
 			_riders[mv] = rs
 
 
-func _build_beam_rows() -> void:
+## 900 片梁一次建完约 1.3 s（每行 2 个 Label + 每个并行分支一组 Label+ProgressBar）。
+## 分批到每帧 60 行，单帧 ~90 ms —— 不再一口气冻住界面。
+const BEAM_ROWS_PER_FRAME := 60
+var _rows_build_active := false
+var _rows_build_i := 0
+var _rows_build_max_lines := 1
+
+
+## 清空四个面板里的梁行。**只清自己建的** —— 面板里以后若还有别的东西，别误伤。
+func _clear_beam_rows() -> void:
 	for box in [_active_box, _pending_box, _storage_box, _shipped_box]:
 		for c in (box as VBoxContainer).get_children():
 			c.queue_free()
 	_beam_rows.clear()
 	_beam_order = PackedStringArray()
+
+
+## 同步全量重建（测试与"必须立刻有行"的调用点用）。
+func _build_beam_rows() -> void:
+	_clear_beam_rows()
+	_rows_build_active = false
 	if _doc == null:
+		_mark_beam_rows_empty()
 		_apply_beam_counts([0, 0, 0, 0])
 		return
 	# **算一次就够**：`_max_step_lines()` 会遍历全部梁的区间，
@@ -986,67 +1191,140 @@ func _build_beam_rows() -> void:
 	var max_lines := _max_step_lines()
 	for b0 in _doc.beams:
 		var b := b0 as Dictionary
-		var id := str(b.get("id", ""))
-		var row := VBoxContainer.new()
-		row.add_theme_constant_override("separation", 0)
-		var head := Label.new()
-		head.text = id
-		head.add_theme_font_size_override("font_size", 14)
-		head.add_theme_color_override("font_color", _beam_color(id))
-		row.add_child(head)
-		# v6：梁型 / 产线 / 工区（老 trace 没有这些字段时只显示梁型）
-		var sub := Label.new()
-		var tl := str(b.get("type_label", b.get("type", "")))
-		var ln := str(b.get("line", ""))
-		var zn := str(b.get("zone", ""))
-		# 梁号里已经带着产线（`L01_30m_box-001`）时不再重复写一次产线。
-		var line_in_id := ln != "" and (id.contains(ln + "_") or id.contains(ln + "-"))
-		var tail := ""
-		if line_in_id:
-			tail = zn
-		elif ln != "" and zn != "":
-			tail = "%s/%s" % [ln, zn]
-		elif ln != "":
-			tail = ln
-		else:
-			tail = zn
-		sub.text = ("%s · %s" % [tl, tail]) if tail != "" else tl
-		sub.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
-		sub.add_theme_color_override("font_color", UiStyle.MUTED)
-		row.add_child(sub)
-		var lines_box := VBoxContainer.new()
-		lines_box.add_theme_constant_override("separation", 0)
-		var step_lines: Array = []
-		# 并行分支各占一条进度行。条数由 trace 里**单梁最大并行度**决定，
-		# 一次性预建 —— 每帧动态增删控件会让滚动位置和排版抖。
-		for _li in max_lines:
-			var line := HBoxContainer.new()
-			line.add_theme_constant_override("separation", 8)
-			var step_lbl := Label.new()
-			step_lbl.text = "—"
-			step_lbl.add_theme_font_size_override("font_size", 13)
-			# 文字紧挨进度条：标签只占它自己的宽度，**进度条吃掉剩下的空间**。
-			# （反过来让标签 EXPAND 会把条推到最右边，中间留一大片空白）
-			step_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-			line.add_child(step_lbl)
-			var bar := ProgressBar.new()
-			bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			bar.custom_minimum_size = Vector2(60, 14)
-			bar.max_value = 1.0
-			bar.show_percentage = false
-			line.add_child(bar)
-			line.visible = false
-			lines_box.add_child(line)
-			step_lines.append({"line": line, "step": step_lbl, "bar": bar})
-		row.add_child(lines_box)
-		# 先挂在第一桶，紧接着的 `_update_beam_rows()` 会把它搬到该去的面板
-		_active_box.add_child(row)
-		_beam_rows[id] = {"row": row, "lines": step_lines}
-		_beam_order.append(id)
+		var made := _make_beam_row(b, max_lines)
+		_active_box.add_child(made["row"])
+		_beam_rows[str(b.get("id", ""))] = made
+		_beam_order.append(str(b.get("id", "")))
+	_mark_beam_rows_built()
 	if _rc != null:
 		_update_beam_rows()
 	else:
 		_apply_beam_counts([0, 0, 0, 0])
+
+
+## 分批重建：每帧建 `BEAM_ROWS_PER_FRAME` 行，建完再刷新计数/分桶。
+## **只用于载入路径与切换着色模式** —— 测试仍然调同步版，断言不用等帧。
+func _build_beam_rows_deferred() -> void:
+	_clear_beam_rows()
+	_rows_build_active = false
+	if _doc == null:
+		_mark_beam_rows_empty()
+		_apply_beam_counts([0, 0, 0, 0])
+		return
+	_rows_build_active = true
+	_rows_build_i = 0
+	_rows_build_max_lines = _max_step_lines()
+	_continue_beam_rows()
+	if _rows_build_active:
+		set_process(true)
+
+
+func _continue_beam_rows() -> void:
+	if not _rows_build_active:
+		return
+	if _doc == null:
+		# 建到一半 doc 被清掉（残缺 run / 换项目）：收工，别让 `_process` 空转。
+		_rows_build_active = false
+		_clear_beam_rows()
+		_mark_beam_rows_empty()
+		_apply_beam_counts([0, 0, 0, 0])
+		set_process(_active or _load_thread != null)
+		return
+	var end := mini(_rows_build_i + BEAM_ROWS_PER_FRAME, _doc.beams.size())
+	for i in range(_rows_build_i, end):
+		var b := _doc.beams[i] as Dictionary
+		var made := _make_beam_row(b, _rows_build_max_lines)
+		# **建行期间先藏着**：新行一律先挂 `_active_box`，分桶要等全部建完。
+		# 不藏的话用户会看到"900 片梁先全在产、0.5 秒后集体跳去待产"的假象
+		# （数据没错，是分批建行暴露了中间态）。
+		(made["row"] as Control).visible = false
+		_active_box.add_child(made["row"])
+		_beam_rows[str(b.get("id", ""))] = made
+		_beam_order.append(str(b.get("id", "")))
+	_rows_build_i = end
+	if _rows_build_i < _doc.beams.size():
+		return
+	_rows_build_active = false
+	_mark_beam_rows_built()
+	if _rc != null:
+		_update_beam_rows()
+	else:
+		_apply_beam_counts([0, 0, 0, 0])
+	# 分桶完成后再露出来：此时每行已经在对的面板、对的位置。
+	for id in _beam_order:
+		((_beam_rows[id] as Dictionary)["row"] as Control).visible = true
+	set_process(_active or _load_thread != null)
+
+
+## 建一条梁行。**不挂树** —— 由同步/分批两条路各自 add_child。
+func _make_beam_row(b: Dictionary, max_lines: int) -> Dictionary:
+	var id := str(b.get("id", ""))
+	var row := VBoxContainer.new()
+	row.add_theme_constant_override("separation", 0)
+	var head := Label.new()
+	head.text = id
+	head.add_theme_font_size_override("font_size", 14)
+	head.add_theme_color_override("font_color", _beam_color(id))
+	row.add_child(head)
+	# v6：梁型 / 产线 / 工区（老 trace 没有这些字段时只显示梁型）
+	var sub := Label.new()
+	var tl := str(b.get("type_label", b.get("type", "")))
+	var ln := str(b.get("line", ""))
+	var zn := str(b.get("zone", ""))
+	# 梁号里已经带着产线（`L01_30m_box-001`）时不再重复写一次产线。
+	var line_in_id := ln != "" and (id.contains(ln + "_") or id.contains(ln + "-"))
+	var tail := ""
+	if line_in_id:
+		tail = zn
+	elif ln != "" and zn != "":
+		tail = "%s/%s" % [ln, zn]
+	elif ln != "":
+		tail = ln
+	else:
+		tail = zn
+	sub.text = ("%s · %s" % [tl, tail]) if tail != "" else tl
+	sub.add_theme_font_size_override("font_size", UiStyle.FONT_SMALL)
+	sub.add_theme_color_override("font_color", UiStyle.MUTED)
+	row.add_child(sub)
+	var lines_box := VBoxContainer.new()
+	lines_box.add_theme_constant_override("separation", 0)
+	var step_lines: Array = []
+	# 并行分支各占一条进度行。条数由 trace 里**单梁最大并行度**决定，
+	# 一次性预建 —— 每帧动态增删控件会让滚动位置和排版抖。
+	for _li in max_lines:
+		var line := HBoxContainer.new()
+		line.add_theme_constant_override("separation", 8)
+		var step_lbl := Label.new()
+		step_lbl.text = "—"
+		step_lbl.add_theme_font_size_override("font_size", 13)
+		# 文字紧挨进度条：标签只占它自己的宽度，**进度条吃掉剩下的空间**。
+		# （反过来让标签 EXPAND 会把条推到最右边，中间留一大片空白）
+		step_lbl.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+		line.add_child(step_lbl)
+		var bar := ProgressBar.new()
+		bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		bar.custom_minimum_size = Vector2(60, 14)
+		bar.max_value = 1.0
+		bar.show_percentage = false
+		line.add_child(bar)
+		line.visible = false
+		lines_box.add_child(line)
+		step_lines.append({"line": line, "step": step_lbl, "bar": bar})
+	row.add_child(lines_box)
+	return {"row": row, "lines": step_lines}
+
+
+## 梁行建完/清空后记下"这批行代表哪份 trace、哪种着色"，供 `_apply_trace()` 判缓存。
+func _mark_beam_rows_built() -> void:
+	_rows_for_path = _doc.path
+	_rows_doc_sig = _doc_sig
+	_rows_group_mode = _beam_group_mode
+
+
+func _mark_beam_rows_empty() -> void:
+	_rows_for_path = ""
+	_rows_doc_sig = ""
+	_rows_group_mode = -1
 
 
 ## 梁此刻属于哪个面板桶。纯函数，headless 测试直接调。
@@ -1090,6 +1368,9 @@ func _apply_step_entries(lines: Array, entries: Array) -> void:
 
 
 func _update_beam_rows() -> void:
+	# 分批建行期间不刷新：`_beam_rows` 只有半批，分桶会把没建出来的梁当"不存在"。
+	if _rows_build_active:
+		return
 	if _doc == null or _rc == null:
 		return
 	var buckets: Array = [[], [], [], []]
@@ -2028,7 +2309,8 @@ func _on_beam_group_changed(i: int) -> void:
 	_beam_group_mode = i
 	_update_beam_head()
 	_rebuild_beam_colors()
-	_build_beam_rows()
+	# 换着色模式要重画每一行：900 行同步重建 1.3 s，改成分批。
+	_build_beam_rows_deferred()
 	if _doc != null and _layout != null and _rc != null:
 		_rebuild_static()
 

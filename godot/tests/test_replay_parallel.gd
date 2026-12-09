@@ -375,7 +375,8 @@ func _test_pool_position_after_resource_release() -> void:
 	await process_frame
 
 
-## 占着胎架资源、但位置还没拿到 → 不能画成"已经在胎架上"。
+## 占着胎架资源、但位置还没拿到 → 不能画成"梁已经在胎架上"，但也不能藏起来：
+## 应画成**预留**（账本占着、梁还没落位）。
 ## t=680 的 010 就是这种：623.859 拿到 top_jig_25_t，可 009 还停在 jigs5，
 ## 010 的 `at` 等到 686.843 才成功。旧口径拿资源占用当位置，于是两片梁重叠。
 func _test_pool_occupant_waiting_for_place_not_drawn() -> void:
@@ -411,23 +412,30 @@ func _test_pool_occupant_waiting_for_place_not_drawn() -> void:
 	panel.set("_layout", l)
 	panel.call("_build_res_groups")
 
-	# t=4.5：P-002 占着资源，但位置还没拿到；P-001 已经上车。胎架上应为空。
+	# t=4.5：P-002 占着资源，但位置还没拿到；P-001 已经上车。
+	# 胎架上**不能画成"梁已到"**，但要画成"预留"—— 藏起来会让人以为胎架空出来了。
 	rc.seek(4.5)
 	panel.call("_update_slots")
 	var slots := panel.get("_slot_map") as Dictionary
+	var resv := panel.get("_slot_reserved") as Dictionary
 	var here: Array = slots.get("jigs5", [])
 	_ok(not here.has("P-002"),
-		"只占资源、还在等位置的梁不能画在胎架上（实际 %s）" % str(here))
+		"只占资源、还在等位置的梁不能画成'梁在上面'（实际 %s）" % str(here))
+	_ok((resv.get("jigs5", []) as Array).has("P-002"),
+		"只占资源、位置未到：应画成'预留'（实际 %s）" % str(resv.get("jigs5", [])))
 	_ok(not here.has("P-001"),
 		"已被吊走的梁也不该还在胎架上（实际 %s）" % str(here))
 
-	# t=6：P-002 真正落到 jigs5，才画出来。
+	# t=6：P-002 真正落到 jigs5，才画成实体；预留清掉。
 	rc.seek(6.0)
 	panel.call("_update_slots")
 	slots = panel.get("_slot_map") as Dictionary
 	here = slots.get("jigs5", [])
+	resv = panel.get("_slot_reserved") as Dictionary
 	_ok(here.has("P-002"),
 		"位置到手后应正常画在胎架上（实际 %s）" % str(here))
+	_ok(not (resv.get("jigs5", []) as Array).has("P-002"),
+		"位置到手后不该再是'预留'（实际 %s）" % str(resv.get("jigs5", [])))
 
 	panel.queue_free()
 	await process_frame

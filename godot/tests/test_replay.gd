@@ -9,6 +9,7 @@ var _fails: PackedStringArray = []
 
 func _initialize() -> void:
 	_test_mover_pos_anchor()
+	_test_sort_robustness()
 	var doc := TraceDoc.load_file(TRACE)
 	if doc == null:
 		printerr("（磁盘上没有 results/raceway_demo/trace.json，改用合成 trace）")
@@ -189,6 +190,64 @@ func _test_synthetic(doc: TraceDoc) -> void:
 	_expect(rc.res_occupants("A").is_empty(), "合成 trace：A 已释放")
 	var p := rc.mover_at("m1", 3.0)
 	_expect(str(p["from"]) == "A" and str(p["to"]) == "B", "合成 trace：m1 正在 A→B")
+
+
+## 排序快路径（2026-12-08）：后端导出的 trace 本来就按 t 排好，`_stable_sort_by_t`
+## 先做一趟 O(n) 有序检查，有序就**不重排**。这条牙钉两件事：
+##   ① 无序输入仍会被排好（兜底不能因为快路径而失效）；
+##   ② 已排序输入（含同 t 事件）**顺序原样保留** —— 这就是稳定排序要的结果，
+##      也是"快路径没有偷偷打乱同刻事件"的唯一可观测证据。
+func _test_sort_robustness() -> void:
+	# ① 故意逆序：end 在 start 之前。
+	var unsorted := TraceDoc.from_dict({
+		"meta": {"version": TraceDoc.MIN_VERSION, "horizon_h": 10.0,
+			"beams": [{"id": "A", "type": "X"}, {"id": "B", "type": "X"}],
+			"resources": {}, "tracks": {}, "movers": {}},
+		"events": [
+			{"t": 4.0, "type": "beam_step_end", "beam": "B", "step": "s"},
+			{"t": 0.0, "type": "beam_step_start", "beam": "B", "step": "s"},
+			{"t": 2.0, "type": "beam_step_end", "beam": "A", "step": "s"},
+			{"t": 0.0, "type": "beam_step_start", "beam": "A", "step": "s"},
+		],
+	})
+	var prev := -INF
+	var ordered := true
+	for e0 in unsorted.events:
+		var t := float((e0 as Dictionary).get("t", 0.0))
+		if t < prev:
+			ordered = false
+		prev = t
+	_expect(ordered, "逆序输入必须被排好（t 非降）")
+	var ib: Array = unsorted.step_intervals.get("B", [])
+	var ia: Array = unsorted.step_intervals.get("A", [])
+	_expect(ib.size() == 1 and ia.size() == 1,
+		"逆序输入仍能配成工序区间（B=%d, A=%d）" % [ib.size(), ia.size()])
+	if ib.size() == 1:
+		_expect(absf(float((ib[0] as Dictionary)["start"]) - 0.0) < 1e-9
+			and absf(float((ib[0] as Dictionary)["end"]) - 4.0) < 1e-9,
+			"B 的区间该是 0→4，实得 %s" % str(ib[0]))
+	if ia.size() == 1:
+		_expect(absf(float((ia[0] as Dictionary)["start"]) - 0.0) < 1e-9
+			and absf(float((ia[0] as Dictionary)["end"]) - 2.0) < 1e-9,
+			"A 的区间该是 0→2，实得 %s" % str(ia[0]))
+
+	# ② 已排序 + 同 t：顺序必须原样保留（B1 在 B2 前，B2 在 B3 前）。
+	var sorted_doc := TraceDoc.from_dict({
+		"meta": {"version": TraceDoc.MIN_VERSION, "horizon_h": 10.0,
+			"beams": [{"id": "B1", "type": "X"}, {"id": "B2", "type": "X"},
+				{"id": "B3", "type": "X"}],
+			"resources": {}, "tracks": {}, "movers": {}},
+		"events": [
+			{"t": 0.0, "type": "beam_produced", "beam": "B1"},
+			{"t": 0.0, "type": "beam_produced", "beam": "B2"},
+			{"t": 5.0, "type": "beam_shipped", "beam": "B3"},
+		],
+	})
+	var ids: Array = []
+	for e0 in sorted_doc.events:
+		ids.append(str((e0 as Dictionary).get("beam", "")))
+	_expect(ids == ["B1", "B2", "B3"],
+		"已排序输入（含同 t）顺序必须原样保留，实得 %s" % str(ids))
 
 
 ## `mover_pos` 是位置快照，不是运动：段内永远压过快照；段外取更晚的那个。
