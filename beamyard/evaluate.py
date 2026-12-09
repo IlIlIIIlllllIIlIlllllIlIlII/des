@@ -358,11 +358,15 @@ def _risks(sr: ScenarioResult, cfg: RunConfig, res: dict[str, dict],
         risks.append({"level": "warn", "code": "LOW_REPS",
                       "text": "复现次数 n=1，无法判断结果波动；建议 -r 10~30 复核"})
     # 没用过的资源：容量>0、作业数=0；只列非段/非支持资源。
+    # **移动体池不算**：line_buffer 领台座走 `_claim_line_buffer_pallet`，根本不占
+    # 池槽，于是 `pallet_Z1_30_box` 这类池的 job_count 恒为 0 —— 把它列成
+    # "从未使用"是账本口径错位，不是真的闲置（台座明明在跑）。
     unused = [k for k, v in res.items() if v["job_count"] <= 0]
     # `_aggregate_resources` 已滤掉 job_count=0；从原始 stats 补一遍，用于风险提示。
     if sr.rep_outputs:
         for k, v in sr.rep_outputs[0].resource_stats.items():
-            if _is_segment(k) or _is_support(k) or v.cap < 1 or v.job_count > 0:
+            if (_is_segment(k) or _is_support(k)
+                    or k in cfg.mover_pools or v.cap < 1 or v.job_count > 0):
                 continue
             if k not in unused:
                 unused.append(k)

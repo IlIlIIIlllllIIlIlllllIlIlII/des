@@ -74,6 +74,9 @@ func _test_full(path: String) -> void:
 		"等级该显示「C 关注」，实得「%s」" % ("" if dlg.grade_label == null else dlg.grade_label.text))
 	_expect(dlg.headline_label != null and dlg.headline_label.text.contains("养护棚"),
 		"结论该显示后端 headline")
+	_expect(dlg.grade_label.get_theme_font_size("font_size") >= 28,
+		"等级字号该比第一版大（>=28），实得 %d"
+			% dlg.grade_label.get_theme_font_size("font_size"))
 	# ★ 版面：ScrollContainer 里的 Body 必须有宽度，否则每个 Label 会**逐字换行**
 	#   （用户截图里的“1 / 1 / 9”竖排就是这么来的）。
 	var body: VBoxContainer = dlg.get_node("%Body")
@@ -100,6 +103,15 @@ func _test_full(path: String) -> void:
 	_expect(dlg.suggestions_box != null and dlg.suggestions_box.get_child_count() >= 1,
 		"建议区该有内容")
 	_expect(dlg.lines_box != null, "产线区该有内容")
+	# 导出 Markdown：写到 report.json 同目录的 report.md，内容可读。
+	var md_path: String = str(dlg.call("_export_markdown"))
+	_expect(md_path.ends_with("report.md") and FileAccess.file_exists(md_path),
+		"导出 Markdown 该生成同目录 report.md，实得「%s」" % md_path)
+	if FileAccess.file_exists(md_path):
+		var md := FileAccess.get_file_as_string(md_path)
+		_expect(md.contains("# 方案总评") and md.contains("C 关注")
+				and md.contains("阻塞链") and md.contains("1号产线 · 养护棚"),
+			"Markdown 该包含标题/等级/阻塞链/卡点，实得前 200 字：%s" % md.substr(0, 200))
 	dlg.queue_free()
 	await process_frame
 
@@ -116,6 +128,8 @@ func _test_legacy(tmp: String) -> void:
 	_expect(dlg.grade_label != null and dlg.grade_label.text.contains("没有方案总评"),
 		"旧 report.json 该明说没有总评，实得「%s」"
 			% ("" if dlg.grade_label == null else dlg.grade_label.text))
+	var eb: Button = dlg.get("_export_btn") as Button
+	_expect(eb != null and eb.disabled, "旧 run 没有 evaluation 时导出 Markdown 该禁用")
 	dlg.queue_free()
 	await process_frame
 

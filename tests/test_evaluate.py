@@ -23,6 +23,8 @@ def _cfg() -> RunConfig:
             line_id="L01", display_name="1号产线", zone="Z1",
             stations=("form4", "cure4"), storage=("storage3",),
             pallet_pool="pallet_Z1_30_box")},
+        # line_buffer 领取台座不占池槽；池的 job_count=0 不代表闲置。
+        mover_pools={"pallet_Z1_30_box": ("p1",)},
         beam_types={"T": BeamTypeDef(key="T", label="30m小箱梁", line="L01", qty=1)},
     )
 
@@ -47,6 +49,8 @@ def _result() -> ScenarioResult:
             "bed": _rs("bed", 16, 0.14, 1, 0.0, 0.0, 0, 3),
             # 容量>0 但一次都没用过：应进 UNUSED_RESOURCES 风险。
             "idle_resource": _rs("idle_resource", 1, 0.0, 0, 0.0),
+            # 移动体池：job_count=0 是正常口径，不进"从未使用"。
+            "pallet_Z1_30_box": _rs("pallet_Z1_30_box", 4, 0.0, 0, 0.0),
         },
         steps=(),
         occupancy=(OccRecord("top_jig_30_box", "B1", 0.0, 10.0),
@@ -94,6 +98,9 @@ def test_evaluation_risks_and_text():
     codes = {r["code"] for r in ev["risks"]}
     assert "LOW_REPS" in codes
     assert "UNUSED_RESOURCES" in codes
+    unused_text = next(r["text"] for r in ev["risks"]
+                       if r["code"] == "UNUSED_RESOURCES")
+    assert "台座池" not in unused_text, unused_text
     lines = evaluation_lines(ev)
     text = "\n".join(lines)
     assert "-- 方案总评 --" in text
