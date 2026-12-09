@@ -206,7 +206,10 @@ const MONITOR_CASCADE := 24.0
 ## `Paths.read_ui_state()`）；`_project_root` 在 `bind()` 里捕获，保存时**不现读**
 ## `AppState` —— 切方案时 `_apply_scheme()` 先改 `AppState` 再 `unbind()`。
 var _monitors: Array = []
-## 下拉的「下标 → 资源键」。下标 0 = `""`（全部资源的柱状总览）。
+## 本份 trace 里**至少被占用过一次**的资源键（`TraceDoc.used_resources()`）。
+## 监视器下拉与"全部资源"柱状卡都只列这些 —— 一次没用过的资源不显示。
+var _used_keys: Dictionary = {}
+## 下拉的「下标 → 资源键」。下标 0 = `""`（已使用资源的柱状总览）。
 ##
 ## **必须靠下标映射，不能拿条目文本反查键**：`res_label()` 对没有 label 的资源
 ## 直接返回键本身，于是"文本当键"在部分资源上恰好对、在另一些上**悄悄错**。
@@ -379,6 +382,7 @@ func bind(session: WorkbenchMode.CanvasSession, layout: YardLayout, trace_path: 
 	if trace_path == "" or not FileAccess.file_exists(trace_path):
 		_doc = null
 		_rc = null
+		_used_keys.clear()
 		_beam_meta.clear()
 		# 监视器那块也要跟着清 —— 不清的话上一份 trace 的卡片会挂在空态上继续画
 		_apply_monitor_empty_state()
@@ -664,6 +668,7 @@ func _apply_trace(doc: TraceDoc, path: String) -> bool:
 			% beside + "重新跑一次试运行就会带上它。")
 		_doc = null
 		_rc = null
+		_used_keys.clear()
 		_doc_sig = ""
 		return false
 	var l := LayoutIO.load(beside)
@@ -673,6 +678,7 @@ func _apply_trace(doc: TraceDoc, path: String) -> bool:
 		_build_res_groups()
 	_doc = doc
 	_doc_sig = _file_sig(path)
+	_used_keys = doc.used_resources()
 	_build_beam_meta()
 	_rc = ReplayController.new(doc)
 	_rebuild_beam_colors()
@@ -1543,7 +1549,7 @@ func _apply_beam_counts(n: Array) -> void:
 # ---------------------------------------------------------------------------
 #
 # 两种图，一张卡装一种（"一卡一事"）：
-#   · `bars`  —— 全部资源的**全程平均**利用率（静态量，整场回放一个像素都不变）
+#   · `bars`  —— 已使用资源的**全程平均**利用率（静态量，整场回放一个像素都不变）
 #   · `curve` —— 单个资源的**瞬时**占用/容量随时间（已播的亮、未播的暗 + 游标）
 #
 # ⚠ **两个"窗口"不是一回事，卡片上必须写清楚**：
@@ -1690,9 +1696,12 @@ func _save_monitors_state() -> void:
 		_push_status("监视器布局没存上（错误 %d）" % err)
 
 
-## 下拉条目：下标 0 是「全部资源（柱状总览）」，之后每个**非段键**一条曲线。
+## 下拉条目：下标 0 是「已使用资源（柱状总览）」，之后每个**被用过、非段键**
+## 的资源一条曲线。
 ##
-## **段键不进下拉，柱状卡也略过** —— `"轨道:a-b"` 的占用是台车/龙门吊的走行占位，
+## **没用过的资源不进下拉，柱状卡也略过**：`meta.resources` 里 100 多个资源，
+## 一次都没占用的占大多数；全列出来 0% 行会把真正用到的淹没。
+## **段键也不进** —— `"轨道:a-b"` 的占用是台车/龙门吊的走行占位，
 ## 在"资源使用率"意义上不是工位资源（实测 raceway_demo 里 20 个段键合计
 ## 3.461 h / 480 h ≈ 0.7%，映到榜上就是 20 行 0%）。**略过几个要写在卡片上**，
 ## 不许静默少画。
@@ -1703,13 +1712,14 @@ func _rebuild_monitor_options() -> void:
 	_monitor_keys = PackedStringArray()
 	if _doc == null:
 		return
-	_monitor_pick.add_item("全部资源 · 平均利用率")
+	_monitor_pick.add_item("已使用资源 · 平均利用率")
 	_monitor_keys.append("")
 	var keys: Array = []
 	for k0 in _doc.resources:
 		var k := str(k0)
-		if not _doc.is_segment(k):
-			keys.append(k)
+		if _doc.is_segment(k) or not _used_keys.has(k):
+			continue
+		keys.append(k)
 	keys.sort()
 	for k1 in keys:
 		var k := str(k1)
@@ -1790,7 +1800,7 @@ func _fill_card(card: MonitorCard, m: Dictionary) -> void:
 		for r0 in rows:
 			if float((r0 as Dictionary)["raw"]) > 1.0 + 1e-9:
 				overs += 1
-		card.show_bars("全部资源 · 平均利用率", _bars_caption(rows.size(), overs), rows)
+		card.show_bars("已使用资源 · 平均利用率", _bars_caption(rows.size(), overs), rows)
 	else:
 		var k := str(m.get("key", ""))
 		var lb := _doc.res_label(k)
@@ -1842,7 +1852,7 @@ func _rebuild_monitor_list() -> void:
 
 func _monitor_spec_label(m: Dictionary) -> String:
 	if str(m.get("kind", "")) == "bars":
-		return "全部资源 · 平均利用率"
+		return "已使用资源 · 平均利用率"
 	var k := str(m.get("key", ""))
 	return _doc.res_label(k) if _doc != null else k
 
@@ -1988,7 +1998,8 @@ func _util_rows() -> Array:
 	var rows: Array = []
 	for k0 in _doc.resources:
 		var k := str(k0)
-		if _doc.is_segment(k):
+		# 一次没用过的资源不画 0% 柱：它们只会把真正用到的挤在一起。
+		if _doc.is_segment(k) or not _used_keys.has(k):
 			continue
 		rows.append({"key": k, "label": _doc.res_label(k),
 			"util": UtilSeries.mean_utilization(_doc, k),
@@ -2004,10 +2015,16 @@ func _util_rows() -> Array:
 
 func _bars_caption(n: int, overs: int) -> String:
 	var segs := 0
-	for k in _doc.resources:
-		if _doc.is_segment(str(k)):
+	var unused := 0
+	for k0 in _doc.resources:
+		var k := str(k0)
+		if _doc.is_segment(k):
 			segs += 1
+		elif not _used_keys.has(k):
+			unused += 1
 	var cap := "窗口 0–%.1f h（完工口径 makespan）｜%d 项" % [_doc.meta_horizon_h(), n]
+	if unused > 0:
+		cap += "｜已略过 %d 个未使用资源" % unused
 	if segs > 0:
 		cap += "｜已略过 %d 个轨道段键（走行占位，非工位资源）" % segs
 	if overs > 0:

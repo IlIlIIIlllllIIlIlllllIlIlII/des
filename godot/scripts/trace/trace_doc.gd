@@ -915,3 +915,17 @@ func segment_keys() -> Array:
 		if is_segment(str(k)):
 			out.append(str(k))
 	return out
+
+
+## 至少被占用过一次的资源键（含 0 时长占用）。
+##
+## 监视器只列这些：`meta.resources` 里有 100 多个资源，真正常用的往往只有
+## 十几个；把一次都没用过的也列出来，0% 行会把真正用到的淹没。
+## 判据是 `occ_intervals` 里有没有非空区间 —— 不能拿 `meta.resources` 反推
+##（那会把布局里"存在但没安排"的资源也算进来）。
+func used_resources() -> Dictionary:
+	var out := {}
+	for k in occ_intervals:
+		if not (occ_intervals[k] as Array).is_empty():
+			out[str(k)] = true
+	return out

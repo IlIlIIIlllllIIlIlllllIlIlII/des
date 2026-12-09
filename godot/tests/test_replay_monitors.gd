@@ -73,6 +73,10 @@ func _synthetic(drop: Array = []) -> Dictionary:
 	ev.append(_rel(140.0, "d", "b1"))
 	# e：**未闭合**的 acquire —— 后端 trace.py 拿 makespan 收口，这里必须补到 W
 	ev.append(_acq(70.0, "e", "b1"))
+	# gone：第一份 trace 用过；`drop=["gone"]` 的第二份里**资源和事件都没有**
+	#（换 trace 后 `_prune_monitors` 必须拿掉它的卡片）
+	ev.append(_acq(60.0, "gone", "b1"))
+	ev.append(_rel(65.0, "gone", "b1"))
 	# 段键：同一段键来回走两次（连续取两次），且事件带 mover/frm/to 供 mover_segs 消费
 	ev.append(_seg_acq(25.0, "t1:x-y", "b1", "m1", "x", "y"))
 	ev.append(_rel(35.0, "t1:x-y", "b1"))
@@ -139,6 +143,11 @@ func _test_coverage(doc: TraceDoc) -> void:
 		_expect(doc.occ_intervals.has(k), "acquire 过的「%s」没进区间表" % k)
 	_expect(not doc.occ_intervals.has("idle"),
 		"一次都没 acquire 的资源不该凭空有区间（照 meta.resources 建表就会这样）")
+	# 监视器过滤用这份集合：用过的 a/b/c/d/e/gone 在，没用过的 idle 不在。
+	var used := doc.used_resources()
+	for k in ["a", "b", "c", "d", "e", "gone"]:
+		_expect(used.has(k), "用过的「%s」应进 used_resources" % k)
+	_expect(not used.has("idle"), "一次没用过的「idle」不该进 used_resources")
 
 
 # ---------------------------------------------------------------------------
@@ -474,14 +483,20 @@ func _test_panel_wiring() -> void:
 		await process_frame
 		_wipe(tmp)
 		return
-	# 默认选中的那份（下标 0）非段资源是 a/b/c/d/e/idle/gone（7 个）
-	# → 1（全部）+ 7（逐资源）= 8 条。
-	# ⚠ 条目来自 **`meta.resources`**，不是 `occ_intervals` —— 所以**一次都没用过的
-	# `idle` 也在**，利用率 0。这样柱状卡的行数才与 `report.txt` 的资源表对得上
-	#（报表就是按 cap>=1 全列）。照区间表建的话它会凭空少一行，**不报错**。
-	_expect(pick.item_count == 8, "下拉该有 1 + 7 = 8 条，实得 %d" % pick.item_count)
+	# 默认选中的那份（下标 0）**用过**的非段资源是 a/b/c/d/e/gone（6 个）；
+	# 一次没用过的 `idle` **不列**，否则 0% 行会把真正用到的淹没。
+	# → 1（已使用资源）+ 6（逐资源）= 7 条。
+	_expect(pick.item_count == 7, "下拉该有 1 + 6 = 7 条，实得 %d" % pick.item_count)
 	_expect(not add.disabled, "有 trace 时「＋ 添加」该是能按的")
-	_expect(pick.get_item_text(0).contains("全部资源"), "第 0 条该是柱状总览")
+	_expect(pick.get_item_text(0).contains("已使用资源"), "第 0 条该是柱状总览")
+	var mkeys: PackedStringArray = v.get("_monitor_keys")
+	_expect(not mkeys.has("idle"), "一次没用过的 idle 不该出现在下拉里：%s" % str(mkeys))
+	# 柱状卡的数据行同样只含用过的资源（a/b/c/d/e/gone）。
+	var urows: Array = v.call("_util_rows")
+	_expect(urows.size() == 6, "柱状卡该只有 6 个用过的资源，实得 %d" % urows.size())
+	for r0 in urows:
+		_expect(str((r0 as Dictionary).get("key", "")) != "idle",
+			"柱状卡不该出现没使用过的 idle")
 
 	# ★ **空态提示**：有 trace、一张卡都没有时要明说怎么加。
 	#   用户报"监视器里没有图"时，画面就是这样 —— 一块空白，没有任何指引。
@@ -544,7 +559,9 @@ func _test_panel_wiring() -> void:
 		_expect(c0.caption_text().contains("窗口"),
 			"柱状卡该写明统计窗口，实得「%s」" % c0.caption_text())
 		_expect(c0.caption_text().contains("略过"),
-			"柱状卡该**明说**略过了轨道段键（不许静默少画），实得「%s」" % c0.caption_text())
+			"柱状卡该**明说**略过了轨道段键/未使用资源（不许静默少画），实得「%s」" % c0.caption_text())
+		_expect(c0.caption_text().contains("未使用"),
+			"柱状卡该明说略过了没使用过的资源，实得「%s」" % c0.caption_text())
 		# ★ 夹具里的 `c` 是跨窗口的（raw = 1.10），报表会把它钳成 100% ——
 		#   卡片**不许跟着钳**，要标 `>100%` 并**在看得见的地方**说明为什么。
 		_expect(c0.caption_text().contains(">100%"),
@@ -570,7 +587,9 @@ func _test_panel_wiring() -> void:
 	v.call("_on_pick", 1)
 	await process_frame
 	_expect(v.get("_doc") != null, "换到第二份 trace 了")
-	_expect(pick.item_count == 7, "下拉也该按新 trace 重建，实得 %d 条" % pick.item_count)
+	# 新 trace 里用过的非段资源是 a/b/c/d/e（5 个，gone 连资源都没了）
+	# → 1（已使用资源）+ 5 = 6 条。
+	_expect(pick.item_count == 6, "下拉也该按新 trace 重建，实得 %d 条" % pick.item_count)
 	var kept: Array = v.get("_monitors")
 	_expect(kept.size() == 1, "新 trace 里没有「gone」了，那条监视器该被拿掉，实得 %d 条" % kept.size())
 	_expect(kept.size() == 1 and str((kept[0] as Dictionary).get("kind", "")) == "bars",
