@@ -33,6 +33,7 @@ func _initialize() -> void:
 	_test_no_over_capacity(doc)
 	_test_utilization_hand_computed(doc)
 	_test_series(doc)
+	_test_display_names()
 	_test_degenerate()
 	await _test_chart_sizing(doc)
 	await _test_panel_wiring()
@@ -342,6 +343,61 @@ func _test_series(doc: TraceDoc) -> void:
 # ⑦ 退化输入：一条断言都不许变成 NaN 或崩
 # ---------------------------------------------------------------------------
 
+## 监视器选项的可读名：不再把内部 id 拼在名字后面。
+## 依据是 `meta.resource_meta`（line/kind）+ `meta.lines.display_name`。
+func _test_display_names() -> void:
+	var d := {
+		"meta": {
+			"version": 7,
+			"resources": {
+				"form4": {"cap": 1, "label": "模板"},
+				"cure2": {"cap": 1, "label": "养护棚"},
+				"storage2": {"cap": 1, "label": "存梁台座"},
+				"storage": {"cap": 1, "label": "存梁台座"},
+				"pallet_Z1_30_box": {"cap": 4, "label": "Z1_30_box 台座池"},
+				"gantry_Z1": {"cap": 1, "label": "gantry_Z1"},
+				"bed": {"cap": 16, "label": "移动台座"},
+				"pallet4": {"cap": 1, "label": "移动台座"},
+				"pallet5": {"cap": 1, "label": "移动台座"},
+				"top_jig_30_box": {"cap": 1, "label": "30m小箱梁 顶板胎架"},
+			},
+			"resource_meta": {
+				"form4": {"line": "L01", "kind": "station"},
+				"cure2": {"line": "L02", "kind": "station"},
+				"pallet4": {"line": "L01", "kind": "station"},
+				"pallet5": {"line": "L01", "kind": "station"},
+				"storage2": {"line": "L04", "kind": "storage"},
+				"storage": {"line": "L04", "kind": "storage"},
+				"pallet_Z1_30_box": {"line": "L01", "kind": "pallet_pool"},
+			},
+			"lines": {
+				"L01": {"display_name": "1号产线"},
+				"L02": {"display_name": "2号产线"},
+			},
+		},
+		"events": [],
+	}
+	var doc := TraceDoc.from_dict(d)
+	_expect(doc.res_display_name("form4") == "1号产线 · 模板",
+		"form4 该显示「1号产线 · 模板」，实得「%s」" % doc.res_display_name("form4"))
+	_expect(doc.res_display_name("cure2") == "2号产线 · 养护棚",
+		"cure2 该显示「2号产线 · 养护棚」，实得「%s」" % doc.res_display_name("cure2"))
+	_expect(doc.res_display_name("storage2") == "存梁台座 2",
+		"storage2 该显示「存梁台座 2」，实得「%s」" % doc.res_display_name("storage2"))
+	_expect(doc.res_display_name("pallet_Z1_30_box") == "1号产线 · 台座池",
+		"台座池该按线显示，实得「%s」" % doc.res_display_name("pallet_Z1_30_box"))
+	_expect(doc.res_display_name("gantry_Z1") == "龙门吊（Z1）",
+		"gantry_Z1 该显示「龙门吊（Z1）」，实得「%s」" % doc.res_display_name("gantry_Z1"))
+	_expect(doc.res_display_name("bed") == "移动台座（槽位）",
+		"bed 该显示「移动台座（槽位）」，实得「%s」" % doc.res_display_name("bed"))
+	_expect(doc.res_display_name("pallet4") == "1号产线 · 移动台座 4",
+		"同线多个台座位该带尾号，实得「%s」" % doc.res_display_name("pallet4"))
+	_expect(doc.res_display_name("pallet5") != doc.res_display_name("pallet4"),
+		"同线两个台座位不能显示成同一个名字")
+	_expect(doc.res_display_name("top_jig_30_box") == "30m小箱梁 顶板胎架",
+		"胎架名该原样保留，实得「%s」" % doc.res_display_name("top_jig_30_box"))
+
+
 func _test_degenerate() -> void:
 	# 空 doc（没有 meta.horizon_h、没有任何事件）→ 时间轴 0，**除零**
 	var empty := TraceDoc.from_dict({"meta": {"version": 5}, "events": []})
@@ -489,6 +545,12 @@ func _test_panel_wiring() -> void:
 	_expect(pick.item_count == 7, "下拉该有 1 + 6 = 7 条，实得 %d" % pick.item_count)
 	_expect(not add.disabled, "有 trace 时「＋ 添加」该是能按的")
 	_expect(pick.get_item_text(0).contains("已使用资源"), "第 0 条该是柱状总览")
+	# **选项文本不再拼内部 id**（用户反馈"资源名称——id 不直观"）；
+	# 键只放在 tooltip 里供排查。
+	_expect(not pick.get_item_text(1).contains("——"),
+		"资源选项不该再拼「名称 —— id」，实得「%s」" % pick.get_item_text(1))
+	_expect(pick.get_item_tooltip(1).contains("内部键"),
+		"原始资源键该在 tooltip 里，实得「%s」" % pick.get_item_tooltip(1))
 	var mkeys: PackedStringArray = v.get("_monitor_keys")
 	_expect(not mkeys.has("idle"), "一次没用过的 idle 不该出现在下拉里：%s" % str(mkeys))
 	# 柱状卡的数据行同样只含用过的资源（a/b/c/d/e/gone）。

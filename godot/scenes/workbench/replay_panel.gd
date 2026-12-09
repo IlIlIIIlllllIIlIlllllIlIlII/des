@@ -209,6 +209,9 @@ var _monitors: Array = []
 ## 本份 trace 里**至少被占用过一次**的资源键（`TraceDoc.used_resources()`）。
 ## 监视器下拉与"全部资源"柱状卡都只列这些 —— 一次没用过的资源不显示。
 var _used_keys: Dictionary = {}
+## 资源键 → 监视器里显示的**唯一中文名**。由 `_rebuild_monitor_options()` 现算：
+## 优先 `TraceDoc.res_display_name()`（线名 + 工位类型），只有重名时才补内部键。
+var _monitor_titles: Dictionary = {}
 ## 下拉的「下标 → 资源键」。下标 0 = `""`（已使用资源的柱状总览）。
 ##
 ## **必须靠下标映射，不能拿条目文本反查键**：`res_label()` 对没有 label 的资源
@@ -1710,9 +1713,11 @@ func _rebuild_monitor_options() -> void:
 		return
 	_monitor_pick.clear()
 	_monitor_keys = PackedStringArray()
+	_monitor_titles.clear()
 	if _doc == null:
 		return
 	_monitor_pick.add_item("已使用资源 · 平均利用率")
+	_monitor_pick.set_item_tooltip(0, "柱状总览：只统计本份 trace 用过的资源")
 	_monitor_keys.append("")
 	var keys: Array = []
 	for k0 in _doc.resources:
@@ -1720,12 +1725,30 @@ func _rebuild_monitor_options() -> void:
 		if _doc.is_segment(k) or not _used_keys.has(k):
 			continue
 		keys.append(k)
-	keys.sort()
+	# 先算可读名，再处理重名：布局里可能真有两个同名工位；只有这时才补内部键，
+	# 平常不再把 id 挂在名字后面（用户反馈"资源名称——id 不直观"）。
+	var labels := {}
+	var counts := {}
 	for k1 in keys:
 		var k := str(k1)
-		var lb := _doc.res_label(k)
-		# 文本故意长得跟键**不像**：这样"拿文本反查键"的实现会当场露馅
-		_monitor_pick.add_item(("%s —— %s" % [lb, k]) if lb != k else k)
+		var nm := _doc.res_display_name(k)
+		labels[k] = nm
+		counts[nm] = int(counts.get(nm, 0)) + 1
+	# 按**可读名**排序（不是内部键）：同一条线的模板/养护/台座会排在一起，
+	# 不会在 cure4 → form4 → pallet4 这种键序里来回跳。
+	keys.sort_custom(func(a, b):
+		var la := str(labels[str(a)])
+		var lb := str(labels[str(b)])
+		return la < lb if la != lb else str(a) < str(b))
+	for k1 in keys:
+		var k := str(k1)
+		var nm := str(labels[k])
+		if int(counts.get(nm, 0)) > 1:
+			nm = "%s（%s）" % [nm, k]
+		_monitor_titles[k] = nm
+		# **文本与键的映射只靠 `_monitor_keys`**；tooltip 保留原始键给排查用。
+		_monitor_pick.add_item(nm)
+		_monitor_pick.set_item_tooltip(_monitor_keys.size(), "内部键：%s" % k)
 		_monitor_keys.append(k)
 
 
@@ -1803,7 +1826,7 @@ func _fill_card(card: MonitorCard, m: Dictionary) -> void:
 		card.show_bars("已使用资源 · 平均利用率", _bars_caption(rows.size(), overs), rows)
 	else:
 		var k := str(m.get("key", ""))
-		var lb := _doc.res_label(k)
+		var lb := _monitor_title(k)
 		card.show_curve("%s · 利用率曲线" % lb, _curve_caption(k), _doc, k, lb)
 	card.set_cursor(_rc.h if _rc != null else 0.0)
 
@@ -1854,7 +1877,15 @@ func _monitor_spec_label(m: Dictionary) -> String:
 	if str(m.get("kind", "")) == "bars":
 		return "已使用资源 · 平均利用率"
 	var k := str(m.get("key", ""))
-	return _doc.res_label(k) if _doc != null else k
+	return _monitor_title(k)
+
+
+## 资源键 → 监视器里的唯一可读名。`_monitor_titles` 由下拉重建时算好；
+## 清单里若有当前 trace 未使用/未列出的旧卡，回退到 `res_display_name()`。
+func _monitor_title(k: String) -> String:
+	if _monitor_titles.has(k):
+		return str(_monitor_titles[k])
+	return _doc.res_display_name(k) if _doc != null else k
 
 
 func _focus_card(card: MonitorCard) -> void:
@@ -2001,7 +2032,7 @@ func _util_rows() -> Array:
 		# 一次没用过的资源不画 0% 柱：它们只会把真正用到的挤在一起。
 		if _doc.is_segment(k) or not _used_keys.has(k):
 			continue
-		rows.append({"key": k, "label": _doc.res_label(k),
+		rows.append({"key": k, "label": _monitor_title(k),
 			"util": UtilSeries.mean_utilization(_doc, k),
 			"raw": UtilSeries.mean_utilization_raw(_doc, k)})
 	rows.sort_custom(func(a, b):

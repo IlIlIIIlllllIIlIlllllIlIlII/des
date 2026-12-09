@@ -862,6 +862,54 @@ func res_label(key: String) -> String:
 	return lb if lb != "" else key
 
 
+## 资源在监视器/图表里给人看的中文名。
+##
+## 后端 `meta.resources[key].label` 多数只是**类型名**（4 条线的模板都叫“模板”、
+## 4 个存梁位都叫“存梁台座”），所以旧版把内部 id 拼在名字后面（`模板 —— form4`）。
+## 这里用 `meta.resource_meta` 的 line/kind 和 `meta.lines.display_name` 补出
+## “哪条线 + 什么工位”：`1号产线 · 模板`、`存梁台座 2`、`1号产线 · 台座池`。
+## **id 不丢**：监视器下拉的 tooltip 里仍写原始键，需要排查时能看到。
+##
+## 老 trace 没有 `resource_meta`/`lines` 时退回 label；label 也缺失才用 key。
+func res_display_name(key: String) -> String:
+	var label := res_label(key)
+	var rm := resource_meta.get(key, {}) as Dictionary
+	var kind := str(rm.get("kind", ""))
+	var line := str(rm.get("line", ""))
+	var line_label := ""
+	if line != "":
+		var ld := lines.get(line, {}) as Dictionary
+		line_label = str(ld.get("display_name", ""))
+		if line_label == "":
+			line_label = line
+	if kind == "station" and line_label != "":
+		# 同一条线上有多个“移动台座”站位（pallet4/5/6/7）；只写线名会重名。
+		# 用键尾数字区分成「移动台座 4」，比「移动台座（pallet4）」好读。
+		if label == "移动台座":
+			var digits := ""
+			for i in range(key.length() - 1, -1, -1):
+				var ch := key[i]
+				if ch >= "0" and ch <= "9":
+					digits = ch + digits
+				else:
+					break
+			return ("%s · 移动台座 %s" % [line_label, digits]) if digits != "" \
+				else "%s · 移动台座" % line_label
+		return "%s · %s" % [line_label, label]
+	if kind == "storage":
+		var suf := key.trim_prefix("storage")
+		return "%s %s" % [label, suf] if suf != "" else label
+	if kind == "pallet_pool" and line_label != "":
+		return "%s · 台座池" % line_label
+	if kind == "jig" or kind == "crew":
+		return label
+	if key.begins_with("gantry_"):
+		return "龙门吊（%s）" % key.trim_prefix("gantry_")
+	if key == "bed":
+		return "移动台座（槽位）"
+	return label
+
+
 func track_positions(track_name: String) -> Array:
 	var t := tracks.get(track_name, {}) as Dictionary
 	return t.get("positions", []) as Array
